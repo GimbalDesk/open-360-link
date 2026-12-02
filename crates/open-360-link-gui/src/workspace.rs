@@ -1,12 +1,12 @@
-use egui::{self, Align, Color32, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Ui, Vec2};
 use open_360_link_protocol::{list_connected_cameras, CameraModel, VideoMode};
 
 use crate::right_panel::render_right_settings_panel;
-use crate::state::{ToolbarPopup, UiMode, VideoFormatPreset};
+use crate::state::VideoFormatPreset;
 use crate::theme::InsTheme;
 use crate::transport::DeviceSelection;
 use crate::video_engine::CaptureStatus;
-use crate::workspace_controls::{icon_button, Icon};
+use crate::workspace_controls::{icon_button, mode_button, Icon};
 use crate::{simulators_visible, Insta360App};
 use std::time::Instant;
 
@@ -158,14 +158,7 @@ impl Insta360App {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Compact, "Compact controls").clicked() {
-                            self.state.ui_mode = UiMode::Toolbar;
-                            self.state.toolbar_popup = ToolbarPopup::None;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(
-                                520., 68.,
-                            )));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
-                                760., 76.,
-                            )));
+                            self.enter_compact_mode(ctx);
                         }
                         let (label, color) = match status {
                             _ if !self.state.preview_open => ("Paused", theme.text03),
@@ -179,7 +172,7 @@ impl Insta360App {
                         ui.painter().circle_filled(dot.center(), 3., color);
                     });
                 });
-                let height = (ui.available_height() - 84.).max(60.);
+                let height = (ui.available_height() - 101.).max(60.);
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width(), height),
                     Layout::top_down(Align::Min),
@@ -299,7 +292,9 @@ impl Insta360App {
         });
         ui.add_space(7.);
         ui.separator();
-        ui.horizontal(|ui| {
+        let wide = ui.available_width() >= 790.;
+        ui.horizontal_centered(|ui| {
+            ui.set_height(if wide { 56. } else { 38. });
             ui.spacing_mut().interact_size.y = 34.;
             let connected = self.has_camera_controls();
             let live = matches!(status, CaptureStatus::Live { .. });
@@ -332,9 +327,37 @@ impl Insta360App {
                     .response
                     .on_hover_text("Preview resolution and frame rate");
             });
-            ui.separator();
+            if wide {
+                let cap = self.controller.capabilities();
+                let tracking = if cap.support_auto_track {
+                    VideoMode::AutoTracking
+                } else {
+                    VideoMode::AutoFraming
+                };
+                let gap = ((ui.available_width() - 530.) / 2.).clamp(0., 80.);
+                ui.add_space(gap);
+                ui.add_enabled_ui(connected, |ui| {
+                    for (mode, icon, name) in [
+                        (tracking, Icon::Framing, "Tracking"),
+                        (VideoMode::WhiteBoard, Icon::Board, "Whiteboard"),
+                        (VideoMode::OverheadShot, Icon::Overhead, "Overhead"),
+                        (VideoMode::DeskView, Icon::Desk, "Desk view"),
+                    ] {
+                        if mode == VideoMode::OverheadShot
+                            && self.controller.model() != CameraModel::Link
+                        {
+                            continue;
+                        }
+                        if mode_button(ui, icon, name, self.state.video_mode == mode, theme)
+                            .clicked()
+                        {
+                            self.set_video_mode(mode);
+                        }
+                    }
+                });
+            }
             ui.add_enabled_ui(connected, |ui| {
-                self.mode_picker(ui);
+                self.mode_picker(ui, wide);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(live || self.state.is_recording, |ui| {
@@ -373,7 +396,7 @@ impl Insta360App {
         });
     }
 
-    fn mode_picker(&mut self, ui: &mut Ui) {
+    fn mode_picker(&mut self, ui: &mut Ui, wide: bool) {
         let current = self.state.video_mode;
         let label = if current == VideoMode::Normal {
             "Manual"
@@ -381,8 +404,8 @@ impl Insta360App {
             current.name()
         };
         egui::ComboBox::from_id_salt("framing.mode")
-            .width(113.)
-            .selected_text(label)
+            .width(if wide { 55. } else { 113. })
+            .selected_text(if wide { "Modes" } else { label })
             .show_ui(ui, |ui| {
                 for mode in [
                     VideoMode::Normal,

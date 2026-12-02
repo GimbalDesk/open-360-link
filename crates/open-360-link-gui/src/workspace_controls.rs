@@ -1,5 +1,5 @@
 use egui::{
-    Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, WidgetType,
+    Color32, Painter, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
 #[derive(Clone, Copy)]
@@ -14,6 +14,9 @@ pub(crate) enum Icon {
     Stop,
     Offline,
     Framing,
+    Board,
+    Overhead,
+    Desk,
 }
 
 impl Icon {
@@ -99,6 +102,33 @@ impl Icon {
                     color,
                 );
             }
+            Self::Board => {
+                painter.rect_stroke(
+                    Rect::from_min_max(p(3., 4.), p(21., 16.)),
+                    2. * scale,
+                    stroke,
+                );
+                path(&[(12., 16.), (12., 20.)]);
+                path(&[(8., 20.), (16., 20.)]);
+                path(&[(7., 12.), (10., 9.), (13., 11.), (17., 7.)]);
+            }
+            Self::Overhead => {
+                path(&[(3., 19.), (21., 19.)]);
+                path(&[(6., 14.), (6., 4.), (16., 4.), (16., 8.)]);
+                painter.rect_stroke(
+                    Rect::from_min_max(p(12., 8.), p(20., 13.)),
+                    2. * scale,
+                    stroke,
+                );
+                path(&[(16., 14.), (16., 16.)]);
+            }
+            Self::Desk => {
+                path(&[(3., 18.), (21., 18.)]);
+                path(&[(5., 18.), (5., 21.)]);
+                path(&[(19., 18.), (19., 21.)]);
+                path(&[(5., 13.), (5., 5.), (11., 5.), (13., 7.)]);
+                path(&[(12., 9.), (15., 6.), (19., 10.), (16., 13.), (12., 9.)]);
+            }
             Self::Framing => {
                 path(&[(3., 9.), (3., 4.), (8., 4.)]);
                 path(&[(16., 4.), (21., 4.), (21., 9.)]);
@@ -126,6 +156,60 @@ pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     response.on_hover_text(label)
 }
 
+pub(crate) fn mode_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    theme: &crate::theme::InsTheme,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(73., 56.), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), active, label)
+    });
+    let center = egui::pos2(rect.center().x, rect.top() + 18.);
+    let fill = if active {
+        theme.brand_light
+    } else if response.hovered() {
+        theme.bg04
+    } else {
+        theme.bg02
+    };
+    let ink = if active {
+        theme.brand_text
+    } else if ui.is_enabled() {
+        theme.text02
+    } else {
+        theme.text04
+    };
+    ui.painter().circle(
+        center,
+        18.,
+        fill,
+        Stroke::new(
+            1.,
+            if response.has_focus() {
+                theme.brand_text
+            } else {
+                theme.border01
+            },
+        ),
+    );
+    icon.paint(
+        ui.painter(),
+        Rect::from_center_size(center, Vec2::splat(21.)),
+        ink,
+    );
+    ui.painter().text(
+        rect.center_bottom(),
+        egui::Align2::CENTER_BOTTOM,
+        label,
+        egui::FontId::proportional(12.),
+        ink,
+    );
+    response.on_hover_text(label)
+}
+
 pub(crate) fn fit_frame(bounds: Rect, aspect: f32) -> Rect {
     let width = bounds.width().min(bounds.height() * aspect).max(0.);
     Rect::from_center_size(bounds.center(), Vec2::new(width, width / aspect))
@@ -138,7 +222,7 @@ mod tests {
     #[test]
     fn preview_preserves_the_frame_and_fits_both_dimensions() {
         for size in [Vec2::new(920., 330.), Vec2::new(510., 740.)] {
-            let bounds = Rect::from_min_size(Pos2::new(20., 30.), size);
+            let bounds = Rect::from_min_size(egui::Pos2::new(20., 30.), size);
             for aspect in [16. / 9., 9. / 16., 4. / 3.] {
                 let fit = fit_frame(bounds, aspect);
                 assert!(bounds.expand(0.01).contains_rect(fit));

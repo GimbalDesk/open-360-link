@@ -1,8 +1,6 @@
-use std::{fs, io, path::Path};
-
 use serde::{Deserialize, Serialize};
 
-use crate::state::PersistedAppSettings;
+use crate::preference_file::LocalPreference;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -12,37 +10,25 @@ pub enum AppIcon {
     GreenWebcam,
 }
 
+impl LocalPreference for AppIcon {
+    const FILE_NAME: &'static str = "app-icon.json";
+}
+
 impl AppIcon {
-    pub fn load() -> Self {
-        Self::load_from(&PersistedAppSettings::config_path().with_file_name("app-icon.json"))
-    }
-
-    pub fn save(self) -> io::Result<()> {
-        self.save_to(&PersistedAppSettings::config_path().with_file_name("app-icon.json"))
-    }
-
-    fn load_from(path: &Path) -> Self {
-        let result = fs::read(path).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?));
-        match result {
-            Ok(icon) => icon,
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    tracing::warn!(%error, "Could not load the app icon preference");
-                }
-                Self::default()
-            }
+    pub fn thumbnail(self, ctx: &egui::Context) -> egui::TextureHandle {
+        let key = egui::Id::new(("settings-icon", self as u8));
+        if let Some(texture) = ctx.data(|data| data.get_temp(key)) {
+            return texture;
         }
-    }
-
-    fn save_to(self, path: &Path) -> io::Result<()> {
-        let directory = path
-            .parent()
-            .expect("app icon preference has a config directory");
-        fs::create_dir_all(directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(&mut file, &self)?;
-        file.persist(path).map_err(|error| error.error)?;
-        Ok(())
+        let image = image::load_from_memory_with_format(self.png(), image::ImageFormat::Png)
+            .expect("bundled app icon must be a valid PNG")
+            .thumbnail(96, 96)
+            .into_rgba8();
+        let size = [image.width() as usize, image.height() as usize];
+        let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+        let texture = ctx.load_texture(format!("{self:?}"), pixels, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(key, texture.clone()));
+        texture
     }
 
     fn png(self) -> &'static [u8] {
@@ -98,7 +84,7 @@ mod tests {
         let path = directory.path().join("app-icon.json");
         assert_eq!(AppIcon::load_from(&path), AppIcon::OrbitLens);
 
-        fs::write(&path, "\"unknown_icon\"").unwrap();
+        std::fs::write(&path, "\"unknown_icon\"").unwrap();
         assert_eq!(AppIcon::load_from(&path), AppIcon::OrbitLens);
     }
 

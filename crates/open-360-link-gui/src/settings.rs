@@ -1,0 +1,582 @@
+use egui::{
+    pos2, vec2, Align, Align2, Button, Color32, Context, FontId, Frame, Id, Layout, Rect, RichText,
+    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    app_icon::AppIcon,
+    preference_file::LocalPreference,
+    state::{CameraAppState, PreferenceTab},
+    theme::InsTheme,
+};
+
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl LocalPreference for Appearance {
+    const FILE_NAME: &'static str = "appearance.json";
+}
+
+impl Appearance {
+    pub fn palette(self, ctx: &Context) -> InsTheme {
+        let preference = match self {
+            Self::System => egui::ThemePreference::System,
+            Self::Light => egui::ThemePreference::Light,
+            Self::Dark => egui::ThemePreference::Dark,
+        };
+        ctx.set_theme(preference);
+        InsTheme::new(ctx.theme() == egui::Theme::Light)
+    }
+}
+
+const TABS: [(PreferenceTab, &str); 4] = [
+    (PreferenceTab::General, "General"),
+    (PreferenceTab::Hotkeys, "Controls"),
+    (PreferenceTab::GetLog, "Camera logs"),
+    (PreferenceTab::About, "About"),
+];
+
+pub fn set_notice(ctx: &Context, message: String) {
+    ctx.data_mut(|data| data.insert_temp(Id::new("settings-notice"), message));
+}
+
+fn sheet(screen: Rect) -> Rect {
+    let margin = if screen.width() < 600.0 || screen.height() < 460.0 {
+        8.0
+    } else {
+        32.0
+    };
+    let available = (screen.size() - Vec2::splat(2.0 * margin)).max(Vec2::splat(1.0));
+    Rect::from_center_size(screen.center(), available.min(vec2(780.0, 570.0)))
+}
+
+fn choice(ui: &mut Ui, label: &str, active: bool, width: f32, theme: &InsTheme) -> bool {
+    let button = Button::new(RichText::new(label).color(if active {
+        theme.brand_text
+    } else {
+        theme.text01
+    }))
+    .selected(active)
+    .fill(if active {
+        theme.brand_light
+    } else {
+        theme.bg02
+    })
+    .stroke(Stroke::new(
+        1.0_f32,
+        if active {
+            theme.brand_text
+        } else {
+            theme.border02
+        },
+    ))
+    .rounding(7.0)
+    .min_size(vec2(width, 34.0));
+    ui.add(button).clicked()
+}
+
+fn icon_choice(
+    ui: &mut Ui,
+    icon: AppIcon,
+    name: &str,
+    active: bool,
+    width: f32,
+    theme: &InsTheme,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 88.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, name));
+    let hovered = response.hovered() || response.has_focus();
+    let fill = if active {
+        theme.brand_light
+    } else if hovered {
+        theme.bg03
+    } else {
+        theme.bg02
+    };
+    let border = if active || hovered {
+        theme.brand_text
+    } else {
+        theme.border02
+    };
+    ui.painter().rect(
+        rect,
+        9.0,
+        fill,
+        Stroke::new(
+            if response.has_focus() {
+                2.0_f32
+            } else {
+                1.0_f32
+            },
+            border,
+        ),
+    );
+    let texture = icon.thumbnail(ui.ctx());
+    let icon_rect =
+        Rect::from_center_size(pos2(rect.center().x, rect.top() + 29.0), Vec2::splat(40.0));
+    ui.painter().image(
+        texture.id(),
+        icon_rect,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    ui.painter().text(
+        pos2(rect.center().x, rect.bottom() - 19.0),
+        Align2::CENTER_CENTER,
+        name,
+        FontId::proportional(14.0),
+        if active {
+            theme.brand_text
+        } else {
+            theme.text01
+        },
+    );
+    if active {
+        let center = rect.right_top() + vec2(-13.0, 13.0);
+        ui.painter().circle_filled(center, 6.0, theme.brand_text);
+        ui.painter().add(egui::Shape::line(
+            vec![
+                center + vec2(-3.0, 0.0),
+                center + vec2(-0.7, 2.1),
+                center + vec2(3.0, -2.0),
+            ],
+            Stroke::new(1.4_f32, theme.bg02),
+        ));
+    }
+    response.clicked()
+}
+
+fn heading(ui: &mut Ui, title: &str, theme: &InsTheme) {
+    ui.label(RichText::new(title).size(18.0).strong().color(theme.text01));
+    ui.add_space(4.0);
+}
+
+fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
+    heading(ui, "Appearance", theme);
+    let width = ((ui.available_width() - 16.0) / 3.0).min(100.0);
+    ui.horizontal_wrapped(|ui| {
+        for (value, label) in [
+            (Appearance::System, "System"),
+            (Appearance::Light, "Light"),
+            (Appearance::Dark, "Dark"),
+        ] {
+            if choice(ui, label, value == state.appearance, width, theme)
+                && value != state.appearance
+            {
+                match value.save() {
+                    Ok(()) => {
+                        state.appearance = value;
+                        value.palette(ui.ctx());
+                        ui.ctx().request_repaint();
+                    }
+                    Err(error) => {
+                        set_notice(ui.ctx(), format!("Could not save appearance: {error}"))
+                    }
+                }
+            }
+        }
+    });
+    ui.add_space(14.0);
+    heading(ui, "App icon", theme);
+    let width = ((ui.available_width() - 8.0) / 2.0).min(148.0);
+    ui.horizontal_wrapped(|ui| {
+        for (icon, label) in [
+            (AppIcon::OrbitLens, "Orbit Lens"),
+            (AppIcon::GreenWebcam, "Green Webcam"),
+        ] {
+            if icon_choice(ui, icon, label, icon == state.app_icon, width, theme)
+                && icon != state.app_icon
+            {
+                match icon.save() {
+                    Ok(()) => {
+                        state.app_icon = icon;
+                        icon.apply(ui.ctx());
+                    }
+                    Err(error) => set_notice(ui.ctx(), format!("Could not save app icon: {error}")),
+                }
+            }
+        }
+    });
+    #[cfg(target_os = "macos")]
+    ui.label(
+        RichText::new("Shown in the Dock while the app is running.")
+            .small()
+            .color(theme.text02),
+    );
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(8.0);
+    heading(ui, "Capture folders", theme);
+    for (name, path) in [
+        ("Screenshots", &state.screenshot_dir),
+        ("Recordings", &state.recording_dir),
+    ] {
+        ui.label(RichText::new(name).color(theme.text01));
+        ui.add(
+            egui::Label::new(RichText::new(path.display().to_string()).color(theme.text02))
+                .wrap()
+                .selectable(true),
+        );
+        ui.add_space(4.0);
+    }
+}
+
+fn section(
+    ctx: &Context,
+    ui: &mut Ui,
+    state: &mut CameraAppState,
+    connected: bool,
+    theme: &InsTheme,
+) -> bool {
+    match state.preference_tab {
+        PreferenceTab::General => general(ui, state, theme),
+        PreferenceTab::Hotkeys => {
+            heading(ui, "Controls", theme);
+            let settings_shortcut = if cfg!(target_os = "macos") {
+                "Command + ,"
+            } else {
+                "Ctrl + ,"
+            };
+            for (action, gesture) in [
+                ("Pan and tilt", "Drag the preview"),
+                ("Zoom", "Scroll over the preview"),
+                ("Open Settings", settings_shortcut),
+                ("Close Settings", "Esc"),
+                ("Move keyboard focus", "Tab / Shift + Tab"),
+                ("Activate a focused control", "Enter or Space"),
+            ] {
+                ui.label(RichText::new(action).strong());
+                ui.label(RichText::new(gesture).color(theme.text02));
+                ui.add_space(5.0);
+            }
+        }
+        PreferenceTab::GetLog => {
+            heading(ui, "Camera logs", theme);
+            ui.label("The camera restarts as a read-only USB drive. Copy the Log folder from the drive, then reconnect the camera to resume video.");
+            ui.add_space(8.0);
+            if ui
+                .add_enabled(connected, Button::new("Restart camera in USB log mode"))
+                .clicked()
+            {
+                return true;
+            }
+            if !connected {
+                ui.label(
+                    RichText::new("Connect a Link camera to access its logs.").color(theme.text02),
+                );
+            }
+        }
+        PreferenceTab::About => {
+            heading(ui, "Open 360 Link", theme);
+            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.add_space(16.0);
+            heading(ui, "Camera", theme);
+            if connected {
+                for (title, value) in [
+                    ("Model", &state.device_info.device_name),
+                    ("Firmware", &state.device_info.firmware_version),
+                    ("Serial number", &state.device_info.serial_number),
+                    ("Gimbal firmware", &state.ptz_info.version),
+                ] {
+                    if !value.is_empty() {
+                        ui.label(RichText::new(title).small().color(theme.text02));
+                        ui.label(value);
+                        ui.add_space(3.0);
+                    }
+                }
+            } else {
+                ui.label("No camera connected");
+            }
+        }
+    }
+    if let Some(message) = ctx.data(|d| d.get_temp::<String>(Id::new("settings-notice"))) {
+        ui.add_space(8.0);
+        ui.label(message);
+    }
+    false
+}
+
+/// Returns true only for the explicit camera log action. Appearance has no capture or USB handle.
+pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &InsTheme) -> bool {
+    let screen = ctx.screen_rect();
+    let card = sheet(screen);
+    let compact = card.width() < 640.0;
+    let padding = if compact { 16.0 } else { 24.0 };
+    let mut close =
+        ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let mut logs = false;
+    egui::Area::new(Id::new("settings-sheet"))
+        .fixed_pos(screen.min)
+        .order(egui::Order::Foreground)
+        .movable(false)
+        .constrain(false)
+        .default_size(screen.size())
+        .show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            let backdrop = ui.interact(screen, ui.id().with("backdrop"), Sense::click_and_drag());
+            if backdrop.clicked()
+                && backdrop
+                    .interact_pointer_pos()
+                    .is_some_and(|p| !card.contains(p))
+            {
+                close = true;
+            }
+            ui.painter()
+                .rect_filled(screen, 0.0, Color32::from_black_alpha(94));
+            ui.painter().rect_filled(
+                card.translate(vec2(0.0, 3.0)),
+                14.0,
+                Color32::from_black_alpha(32),
+            );
+            ui.painter()
+                .rect(card, 14.0, theme.bg02, Stroke::new(1.0_f32, theme.border02));
+
+            let header_bottom = card.top() + 62.0;
+            let header = Rect::from_min_max(
+                card.min + vec2(padding, 0.0),
+                pos2(card.right() - padding, header_bottom),
+            );
+            let mut head = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(header)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            head.label(
+                RichText::new("Settings")
+                    .size(23.0)
+                    .strong()
+                    .color(theme.text01),
+            );
+            head.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(Button::new("Done").min_size(vec2(60.0, 32.0)).rounding(8.0))
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+            ui.painter().hline(
+                card.x_range(),
+                header_bottom,
+                Stroke::new(1.0_f32, theme.border01),
+            );
+
+            let body = Rect::from_min_max(
+                pos2(card.left() + padding, header_bottom + 16.0),
+                card.max - vec2(padding, 16.0),
+            );
+            let (nav_rect, content_rect) = if compact {
+                let split = body.top() + if body.width() < 340.0 { 84.0 } else { 46.0 };
+                (
+                    Rect::from_min_max(body.min, pos2(body.right(), split)),
+                    Rect::from_min_max(pos2(body.left(), split), body.max),
+                )
+            } else {
+                let split = body.left() + 150.0;
+                ui.painter()
+                    .vline(split, body.y_range(), Stroke::new(1.0_f32, theme.border01));
+                (
+                    Rect::from_min_max(body.min, pos2(split - 16.0, body.bottom())),
+                    Rect::from_min_max(pos2(split + 24.0, body.top()), body.max),
+                )
+            };
+            let mut nav = ui.new_child(UiBuilder::new().max_rect(nav_rect));
+            let mut tabs = |ui: &mut Ui| {
+                for (tab, label) in TABS {
+                    let active = state.preference_tab == tab;
+                    let response = ui.add(
+                        Button::new(RichText::new(label).color(if active {
+                            theme.brand_text
+                        } else {
+                            theme.text02
+                        }))
+                        .min_size(vec2(if compact { 0.0 } else { nav_rect.width() }, 33.0))
+                        .selected(active)
+                        .fill(if active {
+                            theme.brand_light
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .rounding(7.0),
+                    );
+                    if response.clicked() {
+                        state.preference_tab = tab;
+                        ctx.data_mut(|data| data.remove::<String>(Id::new("settings-notice")));
+                    }
+                }
+            };
+            if compact {
+                nav.horizontal_wrapped(tabs);
+            } else {
+                tabs(&mut nav);
+            }
+            let mut content = ui.new_child(UiBuilder::new().max_rect(content_rect));
+            content.set_clip_rect(content_rect);
+            ScrollArea::vertical()
+                .id_salt(("settings-content", state.preference_tab as u8))
+                .auto_shrink([false, false])
+                .show(&mut content, |ui| {
+                    Frame::none()
+                        .inner_margin(egui::Margin::symmetric(2.0, 1.0))
+                        .show(ui, |ui| {
+                            logs = section(ctx, ui, state, connected, theme);
+                        });
+                });
+        });
+    if close {
+        state.show_preferences = false;
+        ctx.data_mut(|data| data.remove::<String>(Id::new("settings-notice")));
+    }
+    logs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Theme};
+
+    #[test]
+    fn appearance_defaults_to_system_and_persists_without_camera_preferences() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(Appearance::FILE_NAME);
+        assert_eq!(Appearance::load_from(&file), Appearance::System);
+        for value in [Appearance::Dark, Appearance::Light, Appearance::System] {
+            value.save_to(&file).unwrap();
+            assert_eq!(Appearance::load_from(&file), value);
+        }
+        assert!(!directory.path().join("settings.json").exists());
+    }
+
+    #[test]
+    fn system_changes_and_explicit_overrides_keep_the_preview_texture() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let texture = ctx.load_texture(
+            "camera",
+            egui::ColorImage::new([2, 1], Color32::BLUE),
+            Default::default(),
+        );
+        let id = texture.id();
+        for (os, choice, expected) in [
+            (Theme::Dark, Appearance::System, Theme::Dark),
+            (Theme::Light, Appearance::System, Theme::Light),
+            (Theme::Dark, Appearance::Light, Theme::Light),
+            (Theme::Light, Appearance::Dark, Theme::Dark),
+            (Theme::Light, Appearance::System, Theme::Light),
+        ] {
+            let frame = ctx.run(
+                RawInput {
+                    system_theme: Some(os),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let palette = choice.palette(ctx);
+                    assert_eq!(ctx.theme(), expected);
+                    assert_eq!(ctx.style().visuals.dark_mode, expected == Theme::Dark);
+                    assert_eq!(palette.is_light_mode, expected == Theme::Light);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.image((id, vec2(200.0, 100.0)));
+                    });
+                },
+            );
+            assert!(!frame.textures_delta.free.contains(&id));
+            assert!(ctx.tessellate(frame.shapes, frame.pixels_per_point).iter().any(|primitive|
+                matches!(&primitive.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == id)
+            ));
+        }
+    }
+
+    fn key_event(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn sheet_resizes_navigates_and_intercepts_clicks_before_camera_controls() {
+        for size in [vec2(440.0, 390.0), vec2(1160.0, 720.0)] {
+            let ctx = Context::default();
+            crate::theme::configure(&ctx);
+            let mut state = CameraAppState {
+                show_preferences: true,
+                ..Default::default()
+            };
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let panel = sheet(screen);
+            assert!(screen.contains_rect(panel));
+            let outside = pos2(3.0, 3.0);
+            let mut clicked_behind = false;
+            let mut frame = |state: &mut CameraAppState, events: Vec<Event>| {
+                let output = ctx.run(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let theme = state.appearance.palette(ctx);
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            clicked_behind |= ui
+                                .interact(screen, Id::new("camera-controls"), Sense::click())
+                                .clicked();
+                        });
+                        assert!(!show(ctx, state, false, &theme));
+                    },
+                );
+                output
+                    .shapes
+                    .into_iter()
+                    .filter_map(|s| match s.shape {
+                        egui::Shape::Text(t) => Some((
+                            t.galley.text().to_owned(),
+                            t.visual_bounding_rect().center(),
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            frame(&mut state, vec![]);
+            let labels = frame(&mut state, vec![]);
+            let target = labels
+                .iter()
+                .find(|(label, _)| label == "Controls")
+                .unwrap()
+                .1;
+            assert!(panel.contains(target));
+            let click = |p, pressed| Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(
+                &mut state,
+                vec![Event::PointerMoved(target), click(target, true)],
+            );
+            frame(&mut state, vec![click(target, false)]);
+            assert_eq!(state.preference_tab, PreferenceTab::Hotkeys);
+            frame(&mut state, vec![key_event(Key::Escape)]);
+            assert!(!state.show_preferences);
+            state.show_preferences = true;
+            frame(&mut state, vec![]);
+            frame(
+                &mut state,
+                vec![Event::PointerMoved(outside), click(outside, true)],
+            );
+            frame(&mut state, vec![click(outside, false)]);
+            assert!(!state.show_preferences);
+            assert!(!clicked_behind);
+        }
+    }
+}

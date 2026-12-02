@@ -149,7 +149,7 @@ pub const SHUTTER_DENOM_LIST: [u32; 20] = [
 /// Shared UI & camera state used across `main.rs`, `right_panel.rs`, and `video_engine.rs`.
 pub struct CameraAppState {
     // Theme & window mode
-    pub is_light_mode: bool,
+    pub appearance: crate::settings::Appearance,
     pub app_icon: crate::app_icon::AppIcon,
     pub ui_mode: UiMode,
     pub right_tab: RightSidebarTab,
@@ -372,7 +372,7 @@ impl Default for CameraAppState {
             .unwrap_or_else(|_| PathBuf::from("."));
 
         Self {
-            is_light_mode: false,
+            appearance: Default::default(),
             ui_mode: UiMode::MainWindow,
             app_icon: Default::default(),
             right_tab: RightSidebarTab::View,

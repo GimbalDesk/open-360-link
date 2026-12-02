@@ -5,7 +5,7 @@ use egui::{
     RichText, Rounding, Sense, Stroke, Style, Ui, Vec2, Visuals, WidgetInfo, WidgetType,
 };
 
-/// Official Insta360 Link Controller v2.0.2 theme palette (`InsUI.qml`).
+/// Workspace surfaces, text and camera-control accents for both appearances.
 #[derive(Debug, Clone, Copy)]
 pub struct InsTheme {
     pub is_light_mode: bool,
@@ -39,22 +39,22 @@ impl InsTheme {
         if is_light_mode {
             Self {
                 is_light_mode: true,
-                brand_green: Color32::from_rgb(18, 219, 139),
-                brand_green_lighter: Color32::from_rgb(81, 245, 179),
-                brand_light: Color32::from_rgb(240, 255, 249),
-                brand_text: Color32::from_rgb(0, 178, 107),
-                bg01: Color32::from_rgb(229, 229, 229),
-                bg02: Color32::from_rgb(240, 240, 240),
-                bg03: Color32::from_rgb(250, 250, 250),
+                brand_green: Color32::from_rgb(24, 166, 126),
+                brand_green_lighter: Color32::from_rgb(58, 184, 145),
+                brand_light: Color32::from_rgb(218, 243, 234),
+                brand_text: Color32::from_rgb(6, 105, 78),
+                bg01: Color32::from_rgb(241, 244, 245),
+                bg02: Color32::from_rgb(255, 255, 255),
+                bg03: Color32::from_rgb(233, 239, 238),
                 bg04: Color32::from_rgb(255, 255, 255),
-                bg05: Color32::from_rgb(255, 255, 255),
+                bg05: Color32::from_rgb(220, 229, 227),
                 border01: Color32::from_rgba_unmultiplied(0, 0, 0, 26),
                 border02: Color32::from_rgba_unmultiplied(0, 0, 0, 46),
                 border03: Color32::from_rgba_unmultiplied(0, 0, 0, 66),
-                text01: Color32::from_rgb(41, 41, 41),
-                text02: Color32::from_rgb(82, 82, 82),
-                text03: Color32::from_rgb(153, 153, 153),
-                text04: Color32::from_rgb(191, 191, 191),
+                text01: Color32::from_rgb(29, 42, 43),
+                text02: Color32::from_rgb(67, 83, 85),
+                text03: Color32::from_rgb(87, 105, 107),
+                text04: Color32::from_rgb(133, 146, 148),
                 overlay01: Color32::from_rgba_unmultiplied(255, 255, 255, 255),
                 overlay02: Color32::from_rgba_unmultiplied(255, 255, 255, 255),
                 overlay03: Color32::from_rgba_unmultiplied(255, 255, 255, 255),
@@ -66,22 +66,22 @@ impl InsTheme {
         } else {
             Self {
                 is_light_mode: false,
-                brand_green: Color32::from_rgb(42, 235, 158),
-                brand_green_lighter: Color32::from_rgb(26, 255, 163),
-                brand_light: Color32::from_rgb(47, 51, 49),
-                brand_text: Color32::from_rgb(15, 184, 116),
-                bg01: Color32::from_rgb(33, 33, 33),
-                bg02: Color32::from_rgb(43, 43, 43),
-                bg03: Color32::from_rgb(51, 51, 51),
-                bg04: Color32::from_rgb(56, 56, 56),
-                bg05: Color32::from_rgb(71, 71, 71),
+                brand_green: Color32::from_rgb(76, 213, 168),
+                brand_green_lighter: Color32::from_rgb(127, 231, 193),
+                brand_light: Color32::from_rgb(29, 61, 52),
+                brand_text: Color32::from_rgb(125, 231, 193),
+                bg01: Color32::from_rgb(20, 27, 30),
+                bg02: Color32::from_rgb(28, 37, 40),
+                bg03: Color32::from_rgb(40, 50, 54),
+                bg04: Color32::from_rgb(46, 57, 61),
+                bg05: Color32::from_rgb(57, 69, 73),
                 border01: Color32::from_rgba_unmultiplied(255, 255, 255, 20),
                 border02: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
                 border03: Color32::from_rgba_unmultiplied(255, 255, 255, 51),
-                text01: Color32::from_rgb(235, 235, 235),
-                text02: Color32::from_rgb(184, 184, 184),
-                text03: Color32::from_rgb(138, 138, 138),
-                text04: Color32::from_rgb(89, 89, 89),
+                text01: Color32::from_rgb(239, 246, 245),
+                text02: Color32::from_rgb(190, 204, 204),
+                text03: Color32::from_rgb(155, 176, 176),
+                text04: Color32::from_rgb(117, 135, 136),
                 overlay01: Color32::from_rgba_unmultiplied(216, 231, 245, 15),
                 overlay02: Color32::from_rgba_unmultiplied(235, 245, 255, 26),
                 overlay03: Color32::from_rgba_unmultiplied(235, 245, 255, 38),
@@ -100,11 +100,23 @@ impl Default for InsTheme {
     }
 }
 
-/// Configures `egui::Style` and `egui::Visuals` with the official Insta360 Link Controller palette
-/// (`bg01`, `bg02`, `bg03`, `brand_green` accents) and returns the configured `InsTheme`.
+/// Install the offline typeface and both palettes once, before creating the first window.
+pub fn configure(ctx: &Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "Inter".into(),
+        egui::FontData::from_static(include_bytes!("../../../assets/fonts/Inter.ttf")),
+    );
+    fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().insert(0, "Inter".into());
+    ctx.set_fonts(fonts);
+    apply_ins_theme(ctx, true);
+    apply_ins_theme(ctx, false);
+}
+
 pub fn apply_ins_theme(ctx: &Context, is_light_mode: bool) -> InsTheme {
     let theme = InsTheme::new(is_light_mode);
-    let mut style: Style = (*ctx.style()).clone();
+    let mode = egui::Theme::from_dark_mode(!is_light_mode);
+    let mut style: Style = (*ctx.style_of(mode)).clone();
     let mut visuals = if is_light_mode {
         Visuals::light()
     } else {
@@ -116,16 +128,10 @@ pub fn apply_ins_theme(ctx: &Context, is_light_mode: bool) -> InsTheme {
     visuals.extreme_bg_color = theme.bg01;
     visuals.faint_bg_color = theme.bg03;
 
-    visuals.selection.bg_fill = theme.brand_green;
-    visuals.selection.stroke = Stroke::new(
-        1.0_f32,
-        if is_light_mode {
-            Color32::WHITE
-        } else {
-            theme.bg01
-        },
-    );
-    visuals.hyperlink_color = theme.brand_green;
+    visuals.selection.bg_fill = theme.brand_light;
+    visuals.selection.stroke = Stroke::new(1.0_f32, theme.brand_text);
+    visuals.hyperlink_color = theme.brand_text;
+    visuals.window_stroke = Stroke::new(1.0_f32, theme.border01);
 
     let r6 = Rounding::same(6.0_f32);
     let r8 = Rounding::same(8.0_f32);
@@ -148,10 +154,10 @@ pub fn apply_ins_theme(ctx: &Context, is_light_mode: bool) -> InsTheme {
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, theme.text01);
     visuals.widgets.hovered.rounding = r6;
 
-    visuals.widgets.active.bg_fill = theme.brand_green;
-    visuals.widgets.active.weak_bg_fill = theme.brand_green;
+    visuals.widgets.active.bg_fill = theme.brand_light;
+    visuals.widgets.active.weak_bg_fill = theme.brand_light;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, theme.brand_green_lighter);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, theme.brand_text);
     visuals.widgets.active.rounding = r6;
 
     visuals.widgets.open.bg_fill = theme.bg04;
@@ -163,7 +169,15 @@ pub fn apply_ins_theme(ctx: &Context, is_light_mode: bool) -> InsTheme {
     style.spacing.item_spacing = Vec2::new(8.0_f32, 6.0_f32);
     style.spacing.button_padding = Vec2::new(8.0_f32, 5.0_f32);
     style.visuals = visuals;
-    ctx.set_style(style);
+    for (text, size) in [
+        (egui::TextStyle::Small, 12.0),
+        (egui::TextStyle::Body, 14.0),
+        (egui::TextStyle::Button, 14.0),
+        (egui::TextStyle::Heading, 24.0),
+    ] {
+        style.text_styles.insert(text, FontId::proportional(size));
+    }
+    ctx.set_style_of(mode, style);
 
     theme
 }

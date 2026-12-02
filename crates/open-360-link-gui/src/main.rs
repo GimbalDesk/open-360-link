@@ -7,6 +7,8 @@ mod transport;
 mod video_engine;
 
 mod app_icon;
+mod preference_file;
+mod settings;
 
 use std::time::{Duration, Instant};
 
@@ -17,11 +19,12 @@ use open_360_link_protocol::{
 };
 
 use crate::app_icon::AppIcon;
+use crate::preference_file::LocalPreference;
 use crate::right_panel::render_right_settings_panel;
 use crate::state::{
-    CameraAppState, PreferenceTab, ToolbarPopup, UiMode, VideoFormatPreset,
+    CameraAppState, ToolbarPopup, UiMode, VideoFormatPreset,
 };
-use crate::theme::{apply_ins_theme, ins_bottom_mode_button, InsTheme};
+use crate::theme::{ins_bottom_mode_button, InsTheme};
 use crate::transport::{DeviceSelection, GuiTransport};
 use crate::video_engine::VideoPreviewEngine;
 
@@ -1770,161 +1773,16 @@ impl Insta360App {
     // Modals & Dialogs (Preferences, Virtual Cam, Remote QR, Factory Reset, DeskView Pitch)
     // ========================================================================
     fn render_modals(&mut self, ctx: &egui::Context, theme: &InsTheme) {
-        // Preferences modal (preference/MoreSettings.qml - 640x480)
         if self.state.show_preferences {
-            let mut open = self.state.show_preferences;
-            egui::Window::new("Settings")
-                .fixed_size([640.0_f32, 480.0_f32])
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        // Left navigation pane (160px)
-                        ui.vertical(|ui| {
-                            ui.set_width(150.0_f32);
-                            let tabs = [
-                                (PreferenceTab::General, "General"),
-                                (PreferenceTab::Hotkeys, "Hotkeys"),
-                                (PreferenceTab::GetLog, "Report Issue"),
-                                (PreferenceTab::About, "About Us"),
-                            ];
-                            for (tab, label) in tabs {
-                                let is_active = self.state.preference_tab == tab;
-                                if ui.selectable_label(is_active, label).clicked() {
-                                    self.state.preference_tab = tab;
-                                }
-                            }
-                        });
-
-                        ui.separator();
-
-                        // Right content pane
-                        ui.vertical(|ui| {
-                            match self.state.preference_tab {
-                                PreferenceTab::General => {
-                                    ui.label(RichText::new("General Settings").strong().color(theme.text01));
-                                    ui.add_space(8.0_f32);
-                                    ui.label("Appearance:");
-                                    ui.horizontal(|ui| {
-                                        ui.radio_value(&mut self.state.is_light_mode, false, "Dark");
-                                        ui.radio_value(&mut self.state.is_light_mode, true, "Light");
-                                    });
-                                    ui.add_space(12.0_f32);
-                                    ui.label("App icon");
-                                    let mut icon = self.state.app_icon;
-                                    ui.horizontal(|ui| {
-                                        ui.radio_value(&mut icon, AppIcon::OrbitLens, "Orbit Lens");
-                                        ui.radio_value(&mut icon, AppIcon::GreenWebcam, "Green Webcam");
-                                    });
-                                    #[cfg(target_os = "macos")]
-                                    ui.label(
-                                        RichText::new("Updates the Dock icon while the app is running.")
-                                            .small()
-                                            .color(theme.text02),
-                                    );
-                                    if icon != self.state.app_icon {
-                                        match icon.save() {
-                                            Ok(()) => {
-                                                icon.apply(ctx);
-                                                self.state.app_icon = icon;
-                                            }
-                                            Err(error) => {
-                                                tracing::warn!(%error, "Could not save the app icon preference");
-                                                self.state.show_toast(
-                                                    "Could not save the app icon preference",
-                                                    true,
-                                                );
-                                            }
-                                        }
-                                    }
-                                    ui.add_space(12.0_f32);
-                                    ui.label("Screenshot Save Location:");
-                                    ui.label(
-                                        RichText::new(self.state.screenshot_dir.display().to_string())
-                                            .monospace()
-                                            .color(theme.text02),
-                                    );
-                                    ui.add_space(8.0_f32);
-                                    ui.label("Recording Save Location:");
-                                    ui.label(
-                                        RichText::new(self.state.recording_dir.display().to_string())
-                                            .monospace()
-                                            .color(theme.text02),
-                                    );
-                                }
-                                PreferenceTab::Hotkeys => {
-                                    ui.label(RichText::new("Hotkey Shortcuts").strong().color(theme.text01));
-                                    ui.add_space(8.0_f32);
-                                    egui::Grid::new("hotkeys_table")
-                                        .striped(true)
-                                        .spacing([24.0_f32, 8.0_f32])
-                                        .show(ui, |ui| {
-                                            ui.label("Action");
-                                            ui.label("Shortcut");
-                                            ui.end_row();
-
-                                            let shortcuts = [
-                                                ("AI Tracking", "Ctrl + Shift + T"),
-                                                ("Whiteboard", "Ctrl + Shift + W"),
-                                                ("Overhead", "Ctrl + Shift + O"),
-                                                ("DeskView", "Ctrl + Shift + D"),
-                                                ("Gimbal Up/Down/Left/Right", "Arrow Keys"),
-                                                ("Center gimbal", "Ctrl + Shift + C"),
-                                                ("Enlarge / Zoom out", "+ / -"),
-                                                ("Toggle Toolbar Mode", "Ctrl + Shift + M"),
-                                            ];
-                                            for (act, key) in shortcuts {
-                                                ui.label(act);
-                                                ui.label(RichText::new(key).monospace().color(theme.brand_green));
-                                                ui.end_row();
-                                            }
-                                        });
-                                }
-                                PreferenceTab::GetLog => {
-                                    ui.label(RichText::new("Report Issue & Diagnostics").strong().color(theme.text01));
-                                    ui.add_space(8.0_f32);
-                                    ui.label(
-                                        "If you encounter camera issues, switch to Read-Only USB Mass Storage mode to retrieve hardware and gimbal logs.",
-                                    );
-                                    ui.add_space(12.0_f32);
-                                    if ui
-                                        .button("Retrieve Camera Logs (Read-Only USB Mode)")
-                                        .clicked()
-                                    {
-                                        let _ = self.controller.switch_msc_readonly_class();
-                                        self.state.show_toast(
-                                            "Switched camera to Read-Only USB Mass Storage Mode",
-                                            false,
-                                        );
-                                    }
-                                }
-                                PreferenceTab::About => {
-                                    ui.label(
-                                        RichText::new("Insta360 Link Controller")
-                                            .size(16.0_f32)
-                                            .strong()
-                                            .color(theme.text01),
-                                    );
-                                    ui.add_space(4.0_f32);
-                                    ui.label("Version: v0.1.0 (Pure-Rust Open Desktop Controller)");
-                                    ui.add_space(8.0_f32);
-                                    ui.label(format!("Active Device: {}", self.state.device_info.device_name));
-                                    ui.label(format!(
-                                        "Firmware Version: {}",
-                                        self.state.device_info.firmware_version
-                                    ));
-                                    ui.label(format!(
-                                        "Serial Number: {}",
-                                        self.state.device_info.serial_number
-                                    ));
-                                    ui.label(format!("PTZ Version: {}", self.state.ptz_info.version));
-                                }
-                            }
-                        });
-                    });
-                });
-            self.state.show_preferences = open;
+            let connected = matches!(self.selected_device, DeviceSelection::Usb(_));
+            if settings::show(ctx, &mut self.state, connected, theme) {
+                let message = match self.controller.switch_msc_readonly_class() {
+                    Ok(()) => "Camera is restarting in USB log mode.".to_owned(),
+                    Err(error) => format!("Could not enter USB log mode: {error}"),
+                };
+                settings::set_notice(ctx, message);
+            }
+            return;
         }
 
         // Virtual Camera modal (DefVirCamPop.qml)
@@ -2201,7 +2059,10 @@ impl eframe::App for Insta360App {
             }
         }
 
-        let theme = apply_ins_theme(ctx, self.state.is_light_mode);
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.state.show_preferences = true;
+        }
+        let theme = self.state.appearance.palette(ctx);
 
         match self.state.ui_mode {
             UiMode::MainWindow => {
@@ -2300,7 +2161,9 @@ fn main() -> eframe::Result<()> {
         "Open 360 Link",
         native_options,
         Box::new(move |cc| {
+            theme::configure(&cc.egui_ctx);
             let mut app = Insta360App::new(cc);
+            app.state.appearance = settings::Appearance::load();
             app.state.app_icon = app_icon;
             Ok(Box::new(app))
         }),

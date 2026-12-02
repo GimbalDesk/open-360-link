@@ -88,6 +88,45 @@ fn choice(ui: &mut Ui, label: &str, active: bool, width: f32, theme: &InsTheme) 
     ui.add(button).clicked()
 }
 
+fn navigation_row(ui: &mut Ui, label: &str, active: bool, compact: bool, theme: &InsTheme) -> bool {
+    let color = if active {
+        theme.brand_text
+    } else {
+        theme.text01
+    };
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), color);
+    let width = if compact {
+        text.size().x + 20.0
+    } else {
+        ui.available_width()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, label));
+    if active || response.hovered() {
+        let fill = if active {
+            theme.brand_light
+        } else {
+            theme.bg03
+        };
+        ui.painter().rect_filled(rect, 6.0, fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            6.0,
+            Stroke::new(1.5_f32, theme.brand_text),
+        );
+    }
+    let position = pos2(
+        rect.left() + if compact { 10.0 } else { 12.0 },
+        rect.center().y - text.size().y / 2.0,
+    );
+    ui.painter().galley(position, text, color);
+    response.clicked()
+}
+
 fn icon_choice(
     ui: &mut Ui,
     icon: AppIcon,
@@ -364,7 +403,14 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
         .default_size(screen.size())
         .show(ctx, |ui| {
             ui.set_min_size(screen.size());
-            let backdrop = ui.interact(screen, ui.id().with("backdrop"), Sense::click_and_drag());
+            let backdrop = ui.interact(
+                screen,
+                ui.id().with("backdrop"),
+                Sense {
+                    focusable: false,
+                    ..Sense::click_and_drag()
+                },
+            );
             if backdrop.clicked()
                 && backdrop
                     .interact_pointer_pos()
@@ -434,23 +480,7 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
             let mut nav = ui.new_child(UiBuilder::new().max_rect(nav_rect));
             let mut tabs = |ui: &mut Ui| {
                 for (tab, label) in TABS {
-                    let active = state.preference_tab == tab;
-                    let response = ui.add(
-                        Button::new(RichText::new(label).color(if active {
-                            theme.brand_text
-                        } else {
-                            theme.text02
-                        }))
-                        .min_size(vec2(if compact { 0.0 } else { nav_rect.width() }, 33.0))
-                        .selected(active)
-                        .fill(if active {
-                            theme.brand_light
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .rounding(7.0),
-                    );
-                    if response.clicked() {
+                    if navigation_row(ui, label, state.preference_tab == tab, compact, theme) {
                         state.preference_tab = tab;
                         ctx.data_mut(|data| data.remove::<String>(Id::new("settings-notice")));
                     }
@@ -463,12 +493,23 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
             }
             let mut content = ui.new_child(UiBuilder::new().max_rect(content_rect));
             content.set_clip_rect(content_rect);
+            content.spacing_mut().scroll = egui::style::ScrollStyle {
+                bar_width: 6.0,
+                bar_inner_margin: 8.0,
+                foreground_color: true,
+                ..egui::style::ScrollStyle::solid()
+            };
             ScrollArea::vertical()
                 .id_salt(("settings-content", state.preference_tab as u8))
                 .auto_shrink([false, false])
                 .show(&mut content, |ui| {
                     Frame::none()
-                        .inner_margin(egui::Margin::symmetric(2.0, 1.0))
+                        .inner_margin(egui::Margin {
+                            left: 2.0,
+                            right: 4.0,
+                            top: 2.0,
+                            bottom: 12.0,
+                        })
                         .show(ui, |ui| {
                             logs = section(ctx, ui, state, connected, theme);
                         });
@@ -573,6 +614,49 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn tab_navigation_stays_in_the_open_sheet() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut state = CameraAppState {
+            show_preferences: true,
+            ..Default::default()
+        };
+        let mut visited = std::collections::HashSet::new();
+        for direction in [Modifiers::NONE, Modifiers::SHIFT] {
+            for _ in 0..18 {
+                let key = |pressed| Event::Key {
+                    key: Key::Tab,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: direction,
+                };
+                let input = RawInput {
+                    modifiers: direction,
+                    events: vec![key(true), key(false)],
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    let theme = state.appearance.palette(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if state.show_preferences {
+                            ui.disable();
+                        }
+                        let _ = ui.button("Camera control");
+                    });
+                    show(ctx, &mut state, false, &theme);
+                    if let Some(id) = ctx.memory(|memory| memory.focused()) {
+                        let response = ctx.read_response(id).unwrap();
+                        assert_eq!(response.layer_id.id, Id::new("settings-sheet"));
+                        visited.insert(id);
+                    }
+                });
+            }
+        }
+        assert!(visited.len() >= TABS.len() + 1);
     }
 
     #[test]

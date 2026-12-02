@@ -384,6 +384,8 @@ struct ViewTest {
     state: CameraAppState,
     controller: Insta360CameraController<MockCameraTransport>,
     video: VideoPreviewEngine,
+    width: f32,
+    focused: Option<String>,
 }
 
 #[test]
@@ -477,21 +479,19 @@ impl ViewTest {
             ..CameraAppState::default()
         };
         state.ptz_presets.connect(&controller, connected, "");
-        let mut video = VideoPreviewEngine::idle();
-        video.set_capture_format(160, 90, 30);
-        let _ = ctx.run(RawInput::default(), |ctx| {
-            let _ = video.render_frame(ctx, &mut state);
-        });
+        let video = VideoPreviewEngine::idle();
         Self {
             ctx,
             state,
             controller,
             video,
+            width: 300.0,
+            focused: None,
         }
     }
 
     fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 760.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, 760.0));
         let output = self.ctx.run(
             RawInput {
                 screen_rect: Some(screen),
@@ -513,6 +513,11 @@ impl ViewTest {
                 });
             },
         );
+        for event in &output.platform_output.events {
+            if let egui::output::OutputEvent::FocusGained(info) = event {
+                self.focused = info.label.clone();
+            }
+        }
         fn labels(shape: egui::Shape, output: &mut Vec<(String, Pos2)>) {
             match shape {
                 egui::Shape::Text(text) => output.push((
@@ -532,15 +537,48 @@ impl ViewTest {
         output_labels
     }
 
-    fn click(&mut self, label: &str, occurrence: usize) {
+    fn key(&mut self, key: Key) {
+        self.frame(
+            [true, false]
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .into(),
+        );
+    }
+
+    fn tab_to(&mut self, label: &str) {
+        self.frame(Vec::new());
+        for _ in 0..40 {
+            self.key(Key::Tab);
+            if self.focused.as_deref() == Some(label) {
+                return;
+            }
+        }
+        panic!("Keyboard focus did not reach {label:?}");
+    }
+
+    fn label_center(&mut self, label: &str, occurrence: usize) -> Pos2 {
         self.frame(Vec::new());
         let positions = self.frame(Vec::new());
-        let point = positions
+        positions
             .iter()
             .filter(|(text, _)| text == label)
             .nth(occurrence)
             .unwrap_or_else(|| panic!("missing {label:?} #{occurrence} among {positions:?}"))
-            .1;
+            .1
+    }
+
+    fn click(&mut self, label: &str, occurrence: usize) {
+        let point = self.label_center(label, occurrence);
+        self.click_at(point);
+    }
+
+    fn click_at(&mut self, point: Pos2) {
         self.frame(vec![
             Event::PointerMoved(point),
             Event::PointerButton {
@@ -566,16 +604,20 @@ fn original_link_view_offers_six_local_slots_and_saves_from_the_panel() {
     let labels = view.frame(Vec::new());
     assert!(labels
         .iter()
-        .any(|(label, _)| label == "Positions are saved on this computer for this camera."));
+        .any(|(label, _)| label == "Saved on this computer for this camera."));
+    view.click("Slots", 0);
+    let menu = view.frame(Vec::new());
     assert_eq!(
-        labels.iter().filter(|(label, _)| label == "Save").count(),
+        menu.iter()
+            .filter(|(label, _)| label.starts_with("Save to slot "))
+            .count(),
         6
     );
     view.controller
         .set_pantilt_absolute(-36_000, 18_000)
         .unwrap();
     view.controller.set_zoom(180).unwrap();
-    view.click("Save", 0);
+    view.click("Save to slot 1", 0);
     assert_eq!(
         view.state.ptz_presets.saved_axes(0),
         Some((-36_000, 18_000))
@@ -608,16 +650,16 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     let dir = TestDir::new();
     let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
     let labels = view.frame(Vec::new());
-    assert!(labels.iter().any(|(text, _)| text == "Gimbal Presets"));
-    assert_eq!(labels.iter().filter(|(text, _)| text == "Save").count(), 4);
+    assert!(labels.iter().any(|(text, _)| text == "Position presets"));
+    assert_eq!(labels.iter().filter(|(text, _)| text == "Save").count(), 1);
     view.controller
         .set_pantilt_absolute(108_000, -36_000)
         .unwrap();
     view.controller.set_zoom(235).unwrap();
     view.click("Save", 0);
     assert!(view.state.ptz_presets.occupied(2));
-    assert!(view.state.ptz_presets.thumbnail(2, &view.ctx).is_some());
-    view.click("⋯", 2);
+    assert!(view.state.ptz_presets.thumbnail(2, &view.ctx).is_none());
+    view.click("...", 2);
     view.click("Rename", 0);
     view.click("Preset 3", 1);
     view.frame(vec![
@@ -636,7 +678,9 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     view.controller.set_pantilt_absolute(0, 0).unwrap();
     view.controller.set_zoom(100).unwrap();
     let before = view.controller.transport().command_log().len();
-    view.click("Desk", 0);
+    let caption = view.label_center("Desk", 0);
+    // The preview area above the caption is part of the recall target.
+    view.click_at(caption - Vec2::new(0.0, 29.0));
     let log = view.controller.transport().command_log();
     let writes: Vec<_> = log[before..]
         .iter()
@@ -651,11 +695,78 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     );
     assert_eq!(view.controller.get_zoom().unwrap(), 235);
 
-    view.click("⋯", 2);
+    view.click("...", 2);
     view.click("Delete", 0);
     view.click("Delete preset", 0);
     assert!(!view.state.ptz_presets.occupied(2));
     assert_eq!(view.controller.get_preset_flags().unwrap().slot_mask, 0b11);
+}
+
+#[test]
+fn narrow_sidebar_supports_keyboard_recall_pan_and_tab_switching() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
+    // The main window reserves 16 points on each side inside its minimum-width rail.
+    view.width = 248.0;
+    view.controller
+        .set_pantilt_absolute(-36_000, 18_000)
+        .unwrap();
+    view.state
+        .ptz_presets
+        .apply(
+            &view.controller,
+            2,
+            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
+        )
+        .unwrap();
+    view.controller.set_pantilt_absolute(0, 0).unwrap();
+    view.tab_to("Preset 3");
+    view.key(Key::Enter);
+    assert_eq!(
+        view.controller.get_pantilt_absolute().unwrap(),
+        (-36_000, 18_000)
+    );
+
+    view.tab_to("Pan and tilt with arrow keys");
+    view.frame(Vec::new());
+    view.key(Key::ArrowRight);
+    assert_eq!(view.state.last_ptz_cmd, (4, 1, 0, 0));
+    assert!(view.state.nudge_stop_at.is_some());
+
+    view.tab_to("Image");
+    view.key(Key::Enter);
+    let labels = view.frame(Vec::new());
+    assert!(labels.iter().any(|(label, _)| label == "Image adjustments"));
+    view.tab_to("Device");
+    view.key(Key::Enter);
+    let labels = view.frame(Vec::new());
+    assert!(labels.iter().any(|(label, _)| label == "Gesture controls"));
+}
+
+#[test]
+fn image_panel_saves_without_a_frame_and_leaves_existing_camera_slots_intact() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
+    let initial_mask = view.controller.get_image_template_info().unwrap().bitmask;
+    view.click("Image", 0);
+    view.frame(Vec::new());
+    assert!(view.state.color_presets.is_empty());
+    view.click("Save", 0);
+    let slot = &view.state.color_presets[0];
+    assert!(slot.raw_thumb.is_none() && slot.thumbnail.is_none());
+    let saved_mask = 1u64 << slot.id;
+    assert_eq!(initial_mask & saved_mask, 0);
+    assert_eq!(
+        view.controller.get_image_template_info().unwrap().bitmask,
+        initial_mask | saved_mask
+    );
+    view.click("...", 0);
+    view.click("Delete", 0);
+    assert!(view.state.color_presets.is_empty());
+    assert_eq!(
+        view.controller.get_image_template_info().unwrap().bitmask,
+        initial_mask
+    );
 }
 
 #[test]
@@ -665,7 +776,7 @@ fn view_panel_shows_disconnected_and_fixed_lens_states_without_preset_commands()
         (
             CameraModel::Link2,
             false,
-            "Connect a gimbal camera to use presets.",
+            "Connect a camera to adjust framing, image and device settings.",
         ),
         (
             CameraModel::Link2C,

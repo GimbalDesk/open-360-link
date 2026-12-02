@@ -1,3 +1,4 @@
+mod presets;
 mod right_panel;
 mod state;
 mod theme;
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, Margin, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
 use open_360_link_protocol::{
-    list_connected_cameras, CameraModel, DiscoveredCamera, Insta360CameraController,
+    list_connected_cameras, CameraModel, DeviceInfo, DiscoveredCamera, Insta360CameraController,
     MockCameraTransport, NusbTransport, PowerLineFrequency, VideoMode, VideoModeAuxData,
 };
 
@@ -19,6 +20,12 @@ use crate::state::{
 use crate::theme::{apply_ins_theme, ins_bottom_mode_button, InsTheme};
 use crate::transport::{DeviceSelection, GuiTransport};
 use crate::video_engine::VideoPreviewEngine;
+
+fn simulators_visible() -> bool {
+    cfg!(debug_assertions)
+        || std::env::var("INSTA360_SIMULATOR")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
 
 /// Top-level application struct for Insta360 Link Controller.
 pub struct Insta360App {
@@ -62,7 +69,7 @@ impl Insta360App {
             )
         };
 
-        let state = CameraAppState::default();
+        let state = CameraAppState::load();
         let self_test_enabled = std::env::var("INSTA360_GUI_SELF_TEST")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
@@ -77,6 +84,7 @@ impl Insta360App {
             self_test_step: 0,
         };
         app.sync_device_info();
+        app.connect_presets();
         if matches!(app.selected_device, DeviceSelection::Usb(_)) {
             app.auto_select_insta360_video_feed();
         }
@@ -122,7 +130,9 @@ impl Insta360App {
                     self.controller =
                         Insta360CameraController::new(GuiTransport::Usb(transport));
                     self.selected_device = selection;
+                    self.video_engine.stop_physical_capture();
                     self.sync_device_info();
+                    self.connect_presets();
                     self.auto_select_insta360_video_feed();
                     self.state
                         .show_toast(format!("Connected to USB device: {}", cam.name), false);
@@ -138,6 +148,7 @@ impl Insta360App {
                 self.selected_device = selection;
                 self.video_engine.stop_physical_capture();
                 self.sync_device_info();
+                self.connect_presets();
                 self.state
                     .show_toast(format!("Switched to Simulator ({})", model.display_name()), false);
             }
@@ -145,9 +156,14 @@ impl Insta360App {
     }
 
     fn sync_device_info(&mut self) {
-        if let Ok(info) = self.controller.get_device_info() {
-            self.state.device_info = info;
-        }
+        self.state.device_info = self
+            .controller
+            .get_device_info()
+            .unwrap_or_else(|_| DeviceInfo {
+                device_name: self.controller.camera_info().name.clone(),
+                firmware_version: String::new(),
+                serial_number: String::new(),
+            });
         if let Ok(ptz) = self.controller.get_ptz_version_and_angles() {
             self.state.pan_deg = (ptz.pan as f32 / 10.0_f32).clamp(-130.0_f32, 130.0_f32);
             self.state.tilt_deg = (ptz.tilt as f32 / 10.0_f32).clamp(-90.0_f32, 90.0_f32);
@@ -273,6 +289,58 @@ impl Insta360App {
         if let Ok(denoise) = self.controller.get_audio_noise_reduction() {
             self.state.audio_denoise = denoise;
         }
+    }
+
+    fn connect_presets(&mut self) {
+        self.state.ptz_presets.connect(
+            &self.controller,
+            !self.controller.transport().is_mock() || simulators_visible(),
+            &self.state.device_info.serial_number,
+        );
+    }
+
+    fn sync_recalled_preset(&mut self, ctx: &egui::Context) {
+        let Some(read_at) = self.state.ptz_presets.readback_at else {
+            return;
+        };
+        if let Some(wait) = read_at.checked_duration_since(Instant::now()) {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        self.state.ptz_presets.readback_at = None;
+        self.state.ptz_presets.retry(&self.controller);
+        if self.state.video_mode != VideoMode::Normal
+            || self.state.ready_auto_track
+            || self.state.last_ptz_cmd != (0, 0, 0, 0)
+            || self.state.pending_ptz_restore.is_some()
+        {
+            return;
+        }
+        if let Ok((pan, tilt)) = self.controller.get_pantilt_absolute() {
+            self.state.pan_deg = (pan as f32 / 3600.0).clamp(-130.0, 130.0);
+            self.state.tilt_deg = (tilt as f32 / 3600.0).clamp(-90.0, 90.0);
+        }
+        if let Ok(zoom) = self.controller.get_zoom() {
+            self.state.zoom_x = (zoom as f32 / 100.0).clamp(1.0, 4.0);
+        }
+    }
+
+    fn preset_preview_available(&self) -> bool {
+        if !self.state.preview_open {
+            return false;
+        }
+        if self.controller.transport().is_mock() {
+            return !self.video_engine.is_using_physical_capture();
+        }
+        self.connected_cameras.len() == 1
+            && self.video_engine.has_live_physical_frame()
+            && self
+                .video_engine
+                .active_capture_device()
+                .is_some_and(|feed| {
+                    let feed = feed.to_ascii_lowercase();
+                    feed.contains("insta360") && !feed.contains("virtual")
+                })
     }
 
     fn apply_saved_settings_to_hardware(&mut self) {
@@ -428,10 +496,7 @@ impl Insta360App {
                     ui.add_space(24.0_f32);
 
                     // Center: Camera Controller Selector
-                    let show_simulators = cfg!(debug_assertions)
-                        || std::env::var("INSTA360_SIMULATOR")
-                            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                            .unwrap_or(false);
+                    let show_simulators = simulators_visible();
 
                     let current_dev_label = match &self.selected_device {
                         DeviceSelection::Usb(_) => self.selected_device.label(),
@@ -478,10 +543,10 @@ impl Insta360App {
                     if refresh_btn.on_hover_text("Refresh USB camera devices").clicked() {
                         self.connected_cameras = list_connected_cameras().unwrap_or_default();
                         self.video_engine.refresh_capture_devices();
-                        if !matches!(self.selected_device, DeviceSelection::Usb(_)) {
-                            if let Some(first) = self.connected_cameras.first().cloned() {
-                                self.switch_camera(DeviceSelection::Usb(first));
-                            }
+                        if matches!(self.selected_device, DeviceSelection::Usb(_)) {
+                            self.state.ptz_presets.retry(&self.controller);
+                        } else if let Some(first) = self.connected_cameras.first().cloned() {
+                            self.switch_camera(DeviceSelection::Usb(first));
                         }
                         self.state.show_toast("Refreshed USB devices", false);
                     }
@@ -2219,6 +2284,8 @@ impl eframe::App for Insta360App {
             }
         }
 
+        self.sync_recalled_preset(ctx);
+
         // 4. Periodic hardware sync (`onGetVideoModeTimeOut` every 500ms)
         // IMPORTANT: Do NOT poll `GetTrackObjLists` (`XU1 0x14`) or `GetPanTiltAbsoluteValue` (`XU1 0x1a`)
         // while `AutoTracking` is locked and active (`19_40_33.log` lines 412-419)!
@@ -2444,6 +2511,7 @@ impl eframe::App for Insta360App {
                 // Top Bar (TopBarWin.qml - 44px height, theme.bg01)
                 self.render_top_bar(ctx, &theme);
 
+                let preset_preview_available = self.preset_preview_available();
                 // Right Sidebar Settings Panel (292px fixed width, theme.bg01)
                 egui::SidePanel::right("ins_right_settings")
                     .exact_width(292.0_f32)
@@ -2465,6 +2533,7 @@ impl eframe::App for Insta360App {
                             &mut self.state,
                             &mut self.controller,
                             &self.video_engine,
+                            preset_preview_available,
                             &theme,
                         );
                     });

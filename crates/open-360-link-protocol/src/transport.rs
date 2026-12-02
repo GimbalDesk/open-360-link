@@ -713,7 +713,7 @@ struct MockState {
     privacy_mode: bool,
     horiz_correction: bool,
     default_track_mode: u8,
-    preset_mask: u8,
+    presets: [Option<(i32, i32, u16)>; 6],
     current_preset: u8,
     template_mask: u64,
     current_template: i8,
@@ -772,7 +772,14 @@ impl MockCameraTransport {
             privacy_mode: false,
             horiz_correction: pid == pids::LINK_2,
             default_track_mode: 0,
-            preset_mask: 0b0000_0011,
+            presets: [
+                Some((0, 0, 100)),
+                Some((79_200, -28_800, 150)),
+                None,
+                None,
+                None,
+                None,
+            ],
             current_preset: 0,
             template_mask: 0b0000_0010,
             current_template: 1,
@@ -869,12 +876,27 @@ impl UvcControlTransport for MockCameraTransport {
         } else if unit_id == ids.extension_unit_id {
             match selector {
                 xu1_selectors::SYSTEM_AND_PRESET_CMD if data.len() >= 2 => match data[0] {
-                    0 => st.current_preset = data[1],
-                    1 => {
-                        st.preset_mask |= 1 << (data[1] & 7);
-                        st.current_preset = data[1];
+                    0 | 1 | 2 if usize::from(data[1]) < st.presets.len() => {
+                        let slot = usize::from(data[1]);
+                        match data[0] {
+                            0 => {
+                                if let Some((pan, tilt, zoom)) = st.presets[slot] {
+                                    (st.pan_arcsec, st.tilt_arcsec, st.zoom) = (pan, tilt, zoom);
+                                    st.current_preset = data[1];
+                                }
+                            }
+                            1 => {
+                                st.presets[slot] = Some((st.pan_arcsec, st.tilt_arcsec, st.zoom));
+                                st.current_preset = data[1];
+                            }
+                            _ => {
+                                st.presets[slot] = None;
+                                if st.current_preset == data[1] {
+                                    st.current_preset = u8::MAX;
+                                }
+                            }
+                        }
                     }
-                    2 => st.preset_mask &= !(1 << (data[1] & 7)),
                     3 => {
                         st.pan_arcsec = 0;
                         st.tilt_arcsec = 0;
@@ -1209,9 +1231,13 @@ impl UvcControlTransport for MockCameraTransport {
                 }
                 xu1_selectors::PRESET_POSITION_FLAGS => {
                     let mut out = [0u8; 8];
-                    out[0] = st.preset_mask;
+                    for (slot, preset) in st.presets.iter().enumerate() {
+                        if preset.is_some() {
+                            out[0] |= 1 << slot;
+                        }
+                    }
                     out[1] = st.current_preset;
-                    out[2] = 6;
+                    out[2] = st.presets.len() as u8;
                     return Ok(out.to_vec());
                 }
                 _ => {}

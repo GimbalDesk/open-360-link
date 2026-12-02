@@ -160,7 +160,7 @@ cargo run -p open-360-link-gui
 
 ## Roadmap / TODO
 
-- [ ] **PTZ Gimbal Presets**: Save, recall, rename, and delete up to 6 hardware gimbal preset positions (`XU1 0x0e` / `0x11` & `0x1a`) with live thumbnail preview cards in the right sidebar.
+- [x] **PTZ Gimbal Presets**: Save, recall, rename, and delete up to six camera-stored positions in the **View** sidebar. Names and preview thumbnails are stored locally per camera.
 - [ ] **Privacy Mode / Sleep Mode**: Hardware privacy sleep toggle (`XU2 0x0f`) and Mute in Privacy Mode (`XU1 0x1b` `UltimatePrivacyMode` bit 11) with gimbal-down standby synchronization.
 - [ ] **Smart Composition**: AI Zoom (`XU1 0x1b` bit 0) and Head / Half Body / Whole Body / Custom composition framing (`XU1 0x13` & `0x18`) during AI Tracking.
 

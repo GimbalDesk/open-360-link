@@ -8,8 +8,9 @@ use open_360_link_protocol::{
     Gesture,
 };
 
+use crate::presets::{PresetAction, PresetAvailability, PtzPresets};
 use crate::state::{
-    BackgroundEffectMode, CameraAppState, ColorPresetSlot, PtzPresetSlot, RightSidebarTab,
+    BackgroundEffectMode, CameraAppState, ColorPresetSlot, RightSidebarTab,
     ISO_LIST, SHUTTER_DENOM_LIST,
 };
 use crate::theme::{
@@ -71,6 +72,7 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
     state: &mut CameraAppState,
     ctrl: &mut Insta360CameraController<T>,
     video: &VideoPreviewEngine,
+    preset_preview_available: bool,
     theme: &InsTheme,
 ) {
     ui.set_width(284.0_f32);
@@ -104,7 +106,9 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| match state.right_tab {
-            RightSidebarTab::View => render_view_tab(ui, ctx, state, ctrl, video, theme),
+            RightSidebarTab::View => {
+                render_view_tab(ui, state, ctrl, video, preset_preview_available, theme)
+            }
             RightSidebarTab::Effects => render_effects_tab(ui, ctx, state, ctrl, video, theme),
             RightSidebarTab::More => render_more_tab(ui, state, ctrl, theme),
         });
@@ -115,10 +119,10 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
 // ============================================================================
 fn render_view_tab<T: UvcControlTransport>(
     ui: &mut Ui,
-    _ctx: &Context,
     state: &mut CameraAppState,
     ctrl: &mut Insta360CameraController<T>,
-    _video: &VideoPreviewEngine,
+    video: &VideoPreviewEngine,
+    preset_preview_available: bool,
     theme: &InsTheme,
 ) {
     // ------------------------------------------------------------------------
@@ -152,6 +156,41 @@ fn render_view_tab<T: UvcControlTransport>(
         });
     });
 
+    ui.add_space(10.0_f32);
+
+    let can_move = state.video_mode == open_360_link_protocol::VideoMode::Normal
+        && !state.ready_auto_track
+        && state.last_ptz_cmd == (0, 0, 0, 0)
+        && state.pending_ptz_restore.is_none();
+    ins_card(ui, theme, |ui| {
+        if let Some((slot, action)) = render_ptz_presets(ui, &mut state.ptz_presets, ctrl, can_move)
+        {
+            let action = match action {
+                PresetAction::Save(_) if preset_preview_available => {
+                    PresetAction::Save(video.latest_thumbnail())
+                }
+                action => action,
+            };
+            let finish_rename = matches!(action, PresetAction::Rename(_));
+            let finish_delete = matches!(action, PresetAction::Delete);
+            match state.ptz_presets.apply(ctrl, slot, action) {
+                Ok(()) => {
+                    if finish_rename {
+                        state.ptz_presets.rename = None;
+                    }
+                    if finish_delete {
+                        state.ptz_presets.confirm_delete = None;
+                    }
+                }
+                Err(err) => state.show_toast(err, true),
+            }
+            if let Some(read_at) = state.ptz_presets.readback_at {
+                ui.ctx().request_repaint_after(
+                    read_at.saturating_duration_since(std::time::Instant::now()),
+                );
+            }
+        }
+    });
     ui.add_space(10.0_f32);
 
     // ------------------------------------------------------------------------
@@ -1205,245 +1244,187 @@ fn render_zoom_rocker<T: UvcControlTransport>(
     });
 }
 
-/// PTZ Presets Grid (`gimbal_preset`).
+/// Renders the camera's preset slots and returns the selected action.
 fn render_ptz_presets<T: UvcControlTransport>(
     ui: &mut Ui,
-    ctx: &Context,
-    state: &mut CameraAppState,
-    ctrl: &mut Insta360CameraController<T>,
-    video: &VideoPreviewEngine,
-    theme: &InsTheme,
-) {
+    presets: &mut PtzPresets,
+    ctrl: &Insta360CameraController<T>,
+    can_move: bool,
+) -> Option<(usize, PresetAction)> {
+    let ready = matches!(presets.availability, PresetAvailability::Ready);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Presets").size(12.0_f32).strong().color(theme.text03))
-            .on_hover_text("Presets will remember the position and mode you added");
+        ui.strong("Gimbal Presets");
+        if ready && ui.button("Refresh").clicked() {
+            presets.retry(ctrl);
+        }
     });
+    match presets.availability {
+        PresetAvailability::Disconnected => {
+            ui.label("Connect a gimbal camera to use presets.");
+            return None;
+        }
+        PresetAvailability::Unsupported => {
+            ui.label("This camera has no hardware gimbal.");
+            return None;
+        }
+        PresetAvailability::Ready => {}
+    }
+    if let Some(err) = &presets.camera_error {
+        ui.label(err);
+        return None;
+    }
+    if presets.slot_count() == 0 {
+        ui.label("This camera did not report any preset slots.");
+        return None;
+    }
+    if let Some(err) = &presets.storage_error {
+        ui.label(err);
+    } else if !presets.can_rename() {
+        ui.label("Camera serial unavailable. Names and thumbnails cannot be saved.");
+    }
 
-    ui.add_space(6.0_f32);
-
+    let mut action = None;
     Grid::new("ptz_presets_grid")
-        .spacing([8.0_f32, 8.0_f32])
+        .num_columns(3)
+        .spacing([6.0, 8.0])
         .show(ui, |ui| {
-            let mut col = 0;
-
-            // First Cell: [ + ] Add Preset tile
-            let (add_rect, add_resp) = ui.allocate_exact_size(Vec2::new(52.0_f32, 52.0_f32), Sense::click());
-            let add_stroke = if add_resp.hovered() {
-                Stroke::new(1.0_f32, theme.brand_green)
-            } else {
-                Stroke::new(1.0_f32, theme.border02)
-            };
-            ui.painter().rect_filled(add_rect, Rounding::same(8.0_f32), theme.overlay02);
-            ui.painter().rect_stroke(add_rect, Rounding::same(8.0_f32), add_stroke);
-            ui.painter().text(
-                add_rect.center(),
-                Align2::CENTER_CENTER,
-                "+",
-                FontId::proportional(22.0_f32),
-                theme.text01,
-            );
-
-            if add_resp.clicked() {
-                let next_id = state
-                    .ptz_presets
-                    .iter()
-                    .position(|s| !s.saved)
-                    .map(|idx| state.ptz_presets[idx].id)
-                    .unwrap_or_else(|| state.ptz_presets.len() as u8);
-
-                if next_id < 10 {
-                    if let Ok((pan_arc, tilt_arc)) = ctrl.get_pantilt_absolute() {
-                        state.pan_deg = (pan_arc as f32 / 3600.0_f32).clamp(-130.0_f32, 130.0_f32);
-                        state.tilt_deg = (tilt_arc as f32 / 3600.0_f32).clamp(-90.0_f32, 90.0_f32);
-                    }
-                    if let Ok(z) = ctrl.get_zoom() {
-                        state.zoom_x = (z as f32 / 100.0_f32).clamp(1.0_f32, 4.0_f32);
-                    }
-                    let img = video.capture_thumbnail();
-                    let tex = ctx.load_texture(
-                        format!("ptz_preset_{}", next_id),
-                        img.clone(),
-                        egui::TextureOptions::LINEAR,
-                    );
-
-                    if let Some(slot) = state.ptz_presets.iter_mut().find(|s| s.id == next_id) {
-                        slot.saved = true;
-                        slot.pan_deg = state.pan_deg;
-                        slot.tilt_deg = state.tilt_deg;
-                        slot.zoom_x = state.zoom_x;
-                        slot.host_x = state.host_ptz_x;
-                        slot.host_y = state.host_ptz_y;
-                        slot.mode = state.video_mode;
-                        slot.thumbnail = Some(tex);
-                        slot.raw_thumb = Some(img);
-                        slot.renaming = false;
-                        state.active_preset_id = Some(slot.id);
-                    } else {
-                        let slot = PtzPresetSlot {
-                            id: next_id,
-                            name: format!("Preset {}", next_id + 1),
-                            saved: true,
-                            pan_deg: state.pan_deg,
-                            tilt_deg: state.tilt_deg,
-                            zoom_x: state.zoom_x,
-                            host_x: state.host_ptz_x,
-                            host_y: state.host_ptz_y,
-                            mode: state.video_mode,
-                            thumbnail: Some(tex),
-                            raw_thumb: Some(img),
-                            renaming: false,
-                        };
-                        state.ptz_presets.push(slot);
-                        state.active_preset_id = Some(next_id);
-                    }
-                }
-            }
-
-            col += 1;
-
-            // Saved Preset Cells
-            let mut recall_id = None;
-            let mut update_id = None;
-            let mut delete_id = None;
-
-            for slot in state.ptz_presets.iter_mut().filter(|s| s.saved) {
-                let is_active = state.active_preset_id == Some(slot.id);
-                let (tile_rect, tile_resp) = ui.allocate_exact_size(Vec2::new(52.0_f32, 68.0_f32), Sense::click());
-                let box_rect = Rect::from_min_size(tile_rect.min, Vec2::new(52.0_f32, 52.0_f32));
-
-                // Thumbnail texture upload if missing
-                if slot.thumbnail.is_none() {
-                    if let Some(raw) = &slot.raw_thumb {
-                        slot.thumbnail = Some(ctx.load_texture(
-                            format!("ptz_preset_{}", slot.id),
-                            raw.clone(),
-                            egui::TextureOptions::LINEAR,
-                        ));
-                    }
-                }
-
-                if let Some(tex) = &slot.thumbnail {
-                    ui.painter().image(
-                        tex.id(),
-                        box_rect,
-                        Rect::from_min_max(Pos2::new(0.0_f32, 0.0_f32), Pos2::new(1.0_f32, 1.0_f32)),
-                        Color32::WHITE,
-                    );
-                } else {
-                    ui.painter().rect_filled(box_rect, Rounding::same(8.0_f32), theme.bg03);
-                    ui.painter().text(
-                        box_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "📷",
-                        FontId::proportional(18.0_f32),
-                        theme.text03,
-                    );
-                }
-
-                let border_stroke = if is_active {
-                    Stroke::new(2.0_f32, theme.brand_green)
-                } else if tile_resp.hovered() {
-                    Stroke::new(1.0_f32, theme.text02)
-                } else {
-                    Stroke::new(1.0_f32, theme.border02)
-                };
-                ui.painter().rect_stroke(box_rect, Rounding::same(8.0_f32), border_stroke);
-
-                // Label / rename below
-                if slot.renaming {
-                    let mut name_ui = ui.new_child(
-                        egui::UiBuilder::new().max_rect(Rect::from_min_size(
-                            Pos2::new(tile_rect.left(), box_rect.bottom() + 2.0_f32),
-                            Vec2::new(52.0_f32, 14.0_f32),
-                        )),
-                    );
-                    let resp = name_ui.add(TextEdit::singleline(&mut slot.name).font(FontId::proportional(10.0_f32)));
-                    if resp.lost_focus() || name_ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        slot.renaming = false;
-                    }
-                } else {
-                    ui.painter().text(
-                        Pos2::new(tile_rect.center().x, box_rect.bottom() + 8.0_f32),
-                        Align2::CENTER_CENTER,
-                        &slot.name,
-                        FontId::proportional(11.0_f32),
-                        if is_active { theme.brand_green } else { theme.text02 },
-                    );
-                }
-
-                if tile_resp.clicked() {
-                    recall_id = Some(slot.id);
-                }
-
-                tile_resp.context_menu(|ui| {
-                    if ui.button("Update with Current View").clicked() {
-                        update_id = Some(slot.id);
-                        ui.close_menu();
-                    }
-                    if ui.button("Rename").clicked() {
-                        slot.renaming = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Delete").clicked() {
-                        delete_id = Some(slot.id);
-                        ui.close_menu();
-                    }
+            for slot in 0..presets.slot_count() {
+                ui.push_id(slot, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(76.0);
+                        let name = presets.name(slot);
+                        let occupied = presets.occupied(slot);
+                        let ctx = ui.ctx().clone();
+                        if let Some(texture) =
+                            occupied.then(|| presets.thumbnail(slot, &ctx)).flatten()
+                        {
+                            ui.image((texture.id(), Vec2::new(76.0, 43.0)));
+                        } else {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(76.0, 43.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                            ui.painter().text(
+                                rect.center(),
+                                Align2::CENTER_CENTER,
+                                if occupied {
+                                    "No preview".into()
+                                } else {
+                                    format!("Preset {}", slot + 1)
+                                },
+                                FontId::proportional(11.0),
+                                ui.visuals().weak_text_color(),
+                            );
+                        }
+                        if occupied {
+                            ui.horizontal(|ui| {
+                                let recall = egui::Button::new(&name)
+                                    .truncate()
+                                    .selected(presets.active(slot));
+                                if ui
+                                    .add_enabled_ui(can_move, |ui| {
+                                        ui.add_sized([52.0, 18.0], recall)
+                                    })
+                                    .inner
+                                    .on_hover_text(format!("Recall {name}"))
+                                    .on_disabled_hover_text(
+                                        "Switch to Normal mode and stop moving the gimbal.",
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some((slot, PresetAction::Recall));
+                                }
+                                ui.menu_button("⋯", |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            presets.can_rename(),
+                                            egui::Button::new("Rename"),
+                                        )
+                                        .clicked()
+                                    {
+                                        presets.rename = Some((slot, name));
+                                        presets.confirm_delete = None;
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            presets.can_edit_slots(),
+                                            egui::Button::new("Delete"),
+                                        )
+                                        .clicked()
+                                    {
+                                        presets.confirm_delete = Some(slot);
+                                        presets.rename = None;
+                                        ui.close_menu();
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Preset options");
+                            });
+                        } else if ui
+                            .add_enabled(
+                                can_move && presets.can_edit_slots(),
+                                egui::Button::new("Save"),
+                            )
+                            .on_hover_text(format!("Save the current view to {name}"))
+                            .clicked()
+                        {
+                            action = Some((slot, PresetAction::Save(None)));
+                        }
+                    });
                 });
-
-                col += 1;
-                if col % 4 == 0 {
+                if (slot + 1) % 3 == 0 {
                     ui.end_row();
                 }
             }
-
-            if let Some(id) = recall_id {
-                if let Some(slot) = state.ptz_presets.iter().find(|s| s.id == id).cloned() {
-                    state.pan_deg = slot.pan_deg;
-                    state.tilt_deg = slot.tilt_deg;
-                    state.zoom_x = slot.zoom_x;
-                    state.video_mode = slot.mode;
-                    state.active_preset_id = Some(slot.id);
-                    state.ready_auto_track = false;
-                    let _ = ctrl.set_pantilt_absolute(
-                        (slot.pan_deg * 3600.0_f32) as i32,
-                        (slot.tilt_deg * 3600.0_f32) as i32,
-                    );
-                    let _ = ctrl.set_zoom((slot.zoom_x * 100.0_f32) as u16);
+        });
+    if presets
+        .rename
+        .as_ref()
+        .is_some_and(|(slot, _)| !presets.occupied(*slot))
+    {
+        presets.rename = None;
+    }
+    if presets
+        .confirm_delete
+        .is_some_and(|slot| !presets.occupied(slot))
+    {
+        presets.confirm_delete = None;
+    }
+    if let Some((slot, name)) = &mut presets.rename {
+        ui.add_space(6.0);
+        let cancel = ui
+            .horizontal(|ui| {
+                let input = ui.add(
+                    TextEdit::singleline(name)
+                        .desired_width(120.0)
+                        .char_limit(64),
+                );
+                let enter =
+                    input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if (ui.button("Rename").clicked() || enter) && !name.trim().is_empty() {
+                    action = Some((*slot, PresetAction::Rename(name.clone())));
                 }
+                ui.button("Cancel").clicked()
+            })
+            .inner;
+        if cancel {
+            presets.rename = None;
+        }
+    }
+    if let Some(slot) = presets.confirm_delete {
+        ui.add_space(6.0);
+        ui.label(format!("Delete {}?", presets.name(slot)));
+        ui.horizontal(|ui| {
+            if ui.button("Delete preset").clicked() {
+                action = Some((slot, PresetAction::Delete));
             }
-
-            if let Some(id) = update_id {
-                if let Ok((pan_arc, tilt_arc)) = ctrl.get_pantilt_absolute() {
-                    state.pan_deg = (pan_arc as f32 / 3600.0_f32).clamp(-130.0_f32, 130.0_f32);
-                    state.tilt_deg = (tilt_arc as f32 / 3600.0_f32).clamp(-90.0_f32, 90.0_f32);
-                }
-                if let Ok(z) = ctrl.get_zoom() {
-                    state.zoom_x = (z as f32 / 100.0_f32).clamp(1.0_f32, 4.0_f32);
-                }
-                if let Some(slot) = state.ptz_presets.iter_mut().find(|s| s.id == id) {
-                    slot.pan_deg = state.pan_deg;
-                    slot.tilt_deg = state.tilt_deg;
-                    slot.zoom_x = state.zoom_x;
-                    slot.host_x = state.host_ptz_x;
-                    slot.host_y = state.host_ptz_y;
-                    slot.mode = state.video_mode;
-                    let img = video.capture_thumbnail();
-                    let tex = ctx.load_texture(
-                        format!("ptz_preset_{}", slot.id),
-                        img.clone(),
-                        egui::TextureOptions::LINEAR,
-                    );
-                    slot.thumbnail = Some(tex);
-                    slot.raw_thumb = Some(img);
-                }
-            }
-
-            if let Some(id) = delete_id {
-                if let Some(slot) = state.ptz_presets.iter_mut().find(|s| s.id == id) {
-                    slot.saved = false;
-                }
+            if ui.button("Cancel").clicked() {
+                presets.confirm_delete = None;
             }
         });
+    }
+    action
 }
 
 /// 3 Visual Composition Cards (`72.0 x 68.0` each).

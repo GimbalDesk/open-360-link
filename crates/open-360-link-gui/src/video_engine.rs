@@ -493,6 +493,8 @@ impl VideoPreviewEngine {
             *lock = None;
         }
         self.active_device = None;
+        self.latest_frame = None;
+        self.last_rendered_seq = 0;
     }
 
     /// Renders a full frame (either physical or virtual studio) at the selected capture resolution,
@@ -1007,28 +1009,26 @@ impl VideoPreviewEngine {
         }
     }
 
-    /// Downscales the latest rendered frame to 96x54 thumbnail for UI preset tiles.
-    pub fn capture_thumbnail(&self) -> ColorImage {
-        let tw = 96;
-        let th = 54;
-        if let Some(ref src) = self.latest_frame {
-            let sw = src.size[0];
-            let sh = src.size[1];
-            let mut pixels = Vec::with_capacity(tw * th);
-            for ty in 0..th {
-                let sy = (ty * sh) / th;
-                for tx in 0..tw {
-                    let sx = (tx * sw) / tw;
-                    pixels.push(src.pixels[sy * sw + sx]);
-                }
+    /// Downscales the latest rendered frame for a preset tile.
+    pub fn latest_thumbnail(&self) -> Option<ColorImage> {
+        let [tw, th] = crate::presets::THUMBNAIL_SIZE;
+        let src = self.latest_frame.as_ref()?;
+        let [sw, sh] = src.size;
+        let mut pixels = Vec::with_capacity(tw * th);
+        for ty in 0..th {
+            let sy = (ty * sh) / th;
+            for tx in 0..tw {
+                let sx = (tx * sw) / tw;
+                pixels.push(src.pixels[sy * sw + sx]);
             }
-            ColorImage {
-                size: [tw, th],
-                pixels,
-            }
-        } else {
-            ColorImage::new([tw, th], Color32::from_rgb(22, 24, 30))
         }
+        Some(ColorImage { size: [tw, th], pixels })
+    }
+
+    pub fn capture_thumbnail(&self) -> ColorImage {
+        self.latest_thumbnail().unwrap_or_else(|| {
+            ColorImage::new(crate::presets::THUMBNAIL_SIZE, Color32::from_rgb(22, 24, 30))
+        })
     }
 
     /// Saves the current frame to disk as a full-resolution PNG screenshot at the selected resolution.

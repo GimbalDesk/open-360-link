@@ -25,8 +25,7 @@ use crate::transport::{DeviceSelection, GuiTransport};
 use crate::video_engine::VideoPreviewEngine;
 
 fn simulators_visible() -> bool {
-    cfg!(debug_assertions)
-        || std::env::var("INSTA360_SIMULATOR")
+    std::env::var("INSTA360_SIMULATOR")
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
@@ -87,11 +86,8 @@ impl Insta360App {
     fn auto_select_insta360_video_feed(&mut self) {
         let (w, h) = self.state.format_preset.dimensions();
         let fps = self.state.format_preset.fps();
-        if (fps > 30 || self.state.format_preset.is_vertical())
-            && !self.state.vertical_resolution_mode
-        {
-            self.state.vertical_resolution_mode = true;
-            let _ = self.controller.set_vertical_screen(true);
+        if !self.state.preview_open {
+            return;
         }
         self.video_engine
             .set_capture_format(w as usize, h as usize, fps);
@@ -113,6 +109,7 @@ impl Insta360App {
                     self.controller =
                         Insta360CameraController::new(GuiTransport::Usb(transport));
                     self.selected_device = selection;
+                    self.state.stream_initialized = false;
                     self.video_engine.stop_physical_capture();
                     self.sync_device_info();
                     self.connect_presets();
@@ -332,75 +329,6 @@ impl Insta360App {
                 .capture_device_for(camera, &self.connected_cameras)
                 .is_some_and(|source| self.video_engine.latest_frame_from(Some(source))),
         }
-    }
-
-    fn apply_saved_settings_to_hardware(&mut self) {
-        let Some(saved) = self.state.last_saved_settings.clone() else {
-            self.state.last_saved_settings = Some(self.state.to_persisted());
-            return;
-        };
-        self.state.apply_persisted(&saved);
-        let _ = self.controller.set_brightness(self.state.brightness);
-        let _ = self.controller.set_contrast(self.state.contrast);
-        let _ = self.controller.set_saturation(self.state.saturation);
-        let _ = self.controller.set_sharpness(self.state.sharpness);
-        let _ = self
-            .controller
-            .set_auto_white_balance(self.state.auto_white_balance);
-        if !self.state.auto_white_balance {
-            let _ = self
-                .controller
-                .set_white_balance_temperature(self.state.wb_kelvin);
-        }
-        let _ = self.controller.set_auto_focus(self.state.auto_focus);
-        if !self.state.auto_focus {
-            let _ = self.controller.set_focus(self.state.manual_focus);
-        }
-        let _ = self
-            .controller
-            .set_power_line_frequency(self.state.anti_flicker);
-        let _ = self.controller.set_hdr(self.state.hdr_enabled);
-        if !self.state.hdr_enabled {
-            let _ = self.controller.set_auto_exposure(self.state.auto_exposure);
-            if self.state.auto_exposure {
-                let _ = self
-                    .controller
-                    .set_exposure_compensation(self.state.ev_compensation);
-            } else {
-                if let Some(&iso) = crate::state::ISO_LIST.get(self.state.iso_index) {
-                    let _ = self.controller.set_iso(iso);
-                }
-                if let Some(&shutter) = crate::state::SHUTTER_DENOM_LIST.get(self.state.shutter_index)
-                {
-                    let _ = self.controller.set_shutter_speed(shutter);
-                }
-            }
-        }
-        let _ = self.controller.set_track_speed(self.state.track_speed);
-        let _ = self
-            .controller
-            .set_single_tap_tracking_enabled(self.state.enable_single_tap_tracking);
-        let _ = self
-            .controller
-            .set_all_gestures_enabled(self.state.enable_all_gestures);
-        let _ = self.controller.set_gesture_enabled(
-            open_360_link_protocol::Gesture::Palm,
-            self.state.use_gesture_palm,
-        );
-        let _ = self.controller.set_gesture_enabled(
-            open_360_link_protocol::Gesture::VShape,
-            self.state.use_gesture_v,
-        );
-        let _ = self.controller.set_gesture_enabled(
-            open_360_link_protocol::Gesture::LShape,
-            self.state.use_gesture_l,
-        );
-        let _ = self
-            .controller
-            .set_audio_noise_reduction(self.state.audio_denoise);
-        let _ = self
-            .controller
-            .set_horizontal_mirror(self.state.horizontal_mirror);
     }
 
     fn set_video_mode(&mut self, target_mode: VideoMode) {
@@ -2189,13 +2117,6 @@ impl eframe::App for Insta360App {
         if self.video_engine.capture_dimensions() != (target_w as usize, target_h as usize)
             || self.video_engine.capture_fps() != target_fps
         {
-            if (target_fps > 30 || self.state.format_preset.is_vertical())
-                && !self.state.vertical_resolution_mode
-            {
-                self.video_engine.stop_physical_capture();
-                self.state.vertical_resolution_mode = true;
-                let _ = self.controller.set_vertical_screen(true);
-            }
             self.video_engine
                 .set_capture_format(target_w as usize, target_h as usize, target_fps);
         }
@@ -2213,23 +2134,8 @@ impl eframe::App for Insta360App {
         // 1. One-time hardware initialization once the physical video stream is open and delivering frames
         if self.video_engine.has_live_physical_frame() && !self.state.stream_initialized {
             self.state.stream_initialized = true;
-            let had_saved_settings = self.state.last_saved_settings.is_some();
             self.sync_device_info();
-            if had_saved_settings {
-                self.apply_saved_settings_to_hardware();
-            } else {
-                self.state.last_saved_settings = Some(self.state.to_persisted());
-            }
-            // If the camera was left in Overhead or DeskView mode (which flips the ISP 180 degrees),
-            // restore Normal mode so the live video stream is right-side up.
-            if self.state.video_mode == VideoMode::OverheadShot
-                || self.state.video_mode == VideoMode::DeskView
-            {
-                let _ = self
-                    .controller
-                    .set_video_mode_raw(VideoMode::Normal, &VideoModeAuxData::default());
-                self.state.video_mode = VideoMode::Normal;
-            }
+            self.state.last_saved_settings = Some(self.state.to_persisted());
         }
 
         // 1b. Persist app settings when modified

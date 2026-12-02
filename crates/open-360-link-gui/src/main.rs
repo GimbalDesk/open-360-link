@@ -5,6 +5,8 @@ mod state;
 mod theme;
 mod transport;
 mod video_engine;
+mod workspace;
+mod workspace_controls;
 
 mod app_icon;
 mod preference_file;
@@ -20,11 +22,10 @@ use open_360_link_protocol::{
 
 use crate::app_icon::AppIcon;
 use crate::preference_file::LocalPreference;
-use crate::right_panel::render_right_settings_panel;
 use crate::state::{
     CameraAppState, ToolbarPopup, UiMode, VideoFormatPreset,
 };
-use crate::theme::{ins_bottom_mode_button, InsTheme};
+use crate::theme::InsTheme;
 use crate::transport::{DeviceSelection, GuiTransport};
 use crate::video_engine::VideoPreviewEngine;
 
@@ -392,487 +393,24 @@ impl Insta360App {
         }
     }
 
-    // ========================================================================
-    // Top Bar (TopBarWin.qml - 44px height, theme.bg01)
-    // ========================================================================
-    fn render_top_bar(&mut self, ctx: &egui::Context, theme: &InsTheme) {
-        egui::TopBottomPanel::top("ins_top_bar")
-            .exact_height(44.0_f32)
-            .frame(
-                egui::Frame::none()
-                    .fill(theme.bg01)
-                    .inner_margin(Margin::symmetric(14.0_f32, 6.0_f32)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    // Left: Green camera icon + "Open 360 Link" title
-                    ui.label(
-                        RichText::new("📷")
-                            .color(theme.brand_green)
-                            .size(17.0_f32),
-                    );
-                    ui.label(
-                        RichText::new("Open 360 Link")
-                            .strong()
-                            .size(14.5_f32)
-                            .color(theme.text01),
-                    );
-
-                    ui.add_space(24.0_f32);
-
-                    // Center: Camera Controller Selector
-                    let show_simulators = simulators_visible();
-
-                    let current_dev_label = match &self.selected_device {
-                        DeviceSelection::Usb(_) => self.selected_device.label(),
-                        DeviceSelection::Simulate(_) if show_simulators => {
-                            self.selected_device.label()
-                        }
-                        DeviceSelection::Simulate(_) => "No Camera Connected".to_string(),
-                    };
-
-                    egui::ComboBox::from_id_salt("top_camera_selector")
-                        .selected_text(&current_dev_label)
-                        .show_ui(ui, |ui| {
-                            if self.connected_cameras.is_empty() && !show_simulators {
-                                ui.label(
-                                    RichText::new("No Camera Connected").color(theme.text03),
-                                );
-                            }
-                            for cam in self.connected_cameras.clone() {
-                                let dev = DeviceSelection::Usb(cam);
-                                let label = dev.label();
-                                if ui.selectable_label(self.selected_device == dev, label).clicked() {
-                                    self.switch_camera(dev);
-                                }
-                            }
-                            if show_simulators {
-                                if !self.connected_cameras.is_empty() {
-                                    ui.separator();
-                                }
-                                for model in [
-                                    CameraModel::Link2,
-                                    CameraModel::Link2C,
-                                    CameraModel::Link,
-                                ] {
-                                    let dev = DeviceSelection::Simulate(model);
-                                    let label = dev.label();
-                                    if ui.selectable_label(self.selected_device == dev, label).clicked() {
-                                        self.switch_camera(dev);
-                                    }
-                                }
-                            }
-                        });
-
-                    let refresh_btn = ui.button("↻");
-                    if refresh_btn.on_hover_text("Refresh USB camera devices").clicked() {
-                        self.connected_cameras = list_connected_cameras().unwrap_or_default();
-                        self.video_engine.refresh_capture_devices();
-                        if matches!(self.selected_device, DeviceSelection::Usb(_)) {
-                            self.state.ptz_presets.retry(&self.controller);
-                        } else if let Some(first) = self.connected_cameras.first().cloned() {
-                            self.switch_camera(DeviceSelection::Usb(first));
-                        }
-                        self.state.show_toast("Refreshed USB devices", false);
-                    }
-
-                    if show_simulators {
-                        ui.add_space(10.0_f32);
-
-                        // Video Feed Source Selector (debug / simulator mode only)
-                        let active_feed_label = if self.video_engine.is_using_physical_capture() {
-                            self.video_engine
-                                .active_capture_device()
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| "Physical Webcam".to_string())
-                        } else {
-                            "Studio Camera Feed (Live)".to_string()
-                        };
-
-                        egui::ComboBox::from_id_salt("top_video_feed_selector")
-                            .selected_text(&active_feed_label)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(
-                                        !self.video_engine.is_using_physical_capture(),
-                                        "Studio Camera Feed (Live)",
-                                    )
-                                    .clicked()
-                                {
-                                    self.video_engine.stop_physical_capture();
-                                }
-                                let devs = self.video_engine.available_capture_devices().to_vec();
-                                for dev_name in devs {
-                                    let is_active = self.video_engine.is_using_physical_capture()
-                                        && self
-                                            .video_engine
-                                            .active_capture_device()
-                                            .map(|d| d == dev_name.as_str())
-                                            .unwrap_or(false);
-                                    if ui.selectable_label(is_active, dev_name.as_str()).clicked() {
-                                        self.video_engine.start_physical_capture(&dev_name);
-                                    }
-                                }
-                            });
-                    }
-
-                    // Right group
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Preferences ("⋯") button
-                        let pref_btn = ui.button(RichText::new("⋯").size(16.0_f32));
-                        if pref_btn.on_hover_text("Preferences").clicked() {
-                            self.state.show_preferences = true;
-                        }
-
-                        // Toolbar Mode icon button ("🗗 Toolbar")
-                        let tb_btn = ui.button("🗗 Toolbar");
-                        if tb_btn.on_hover_text("Compact Floating Toolbar Mode").clicked() {
-                            self.state.ui_mode = UiMode::Toolbar;
-                            self.state.toolbar_popup = ToolbarPopup::None;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                                780.0_f32, 74.0_f32,
-                            )));
-                        }
-
-                        // Remote Control icon button ("📱 Remote")
-                        let rem_btn = ui.button("📱 Remote");
-                        if rem_btn.on_hover_text("Mobile Web Remote Control").clicked() {
-                            self.state.show_qr_dialog = true;
-                        }
-
-                        // Virtual Camera icon button ("🎥 Virtual Cam")
-                        let vcam_color = if self.state.virtual_camera_enabled {
-                            theme.brand_green
-                        } else {
-                            theme.text02
-                        };
-                        let vcam_btn =
-                            ui.button(RichText::new("🎥 Virtual Cam").color(vcam_color));
-                        if vcam_btn.on_hover_text("Virtual Camera Settings").clicked() {
-                            self.state.show_virtual_cam_pop = true;
-                        }
-                    });
-                });
-            });
-    }
-
-    // ========================================================================
-    // Bottom Control Bar (BottomControl.qml - 66px height, theme.bg02)
-    // ========================================================================
-    fn render_bottom_control_bar(&mut self, ui: &mut egui::Ui, theme: &InsTheme) {
-        ui.horizontal(|ui| {
-            ui.set_height(66.0_f32);
-            ui.add_space(8.0_f32);
-
-            // Left group: Preview On/Off button (40x40) + Divider + Format Selector
-            let preview_icon = if self.state.preview_open { "👁" } else { "🚫" };
-            let preview_tooltip = if self.state.preview_open {
-                "Close Preview"
-            } else {
-                "Open Preview"
-            };
-            let preview_btn = ui.add_sized(
-                [40.0_f32, 40.0_f32],
-                egui::Button::new(RichText::new(preview_icon).size(15.0_f32)),
-            );
-            if preview_btn.on_hover_text(preview_tooltip).clicked() {
-                self.state.preview_open = !self.state.preview_open;
-            }
-
-            ui.add_space(4.0_f32);
-            let (div_rect, _) = ui.allocate_exact_size(egui::vec2(1.0_f32, 16.0_f32), egui::Sense::hover());
-            ui.painter().rect_filled(div_rect, Rounding::ZERO, theme.border01);
-            ui.add_space(4.0_f32);
-
-            // Resolution / Format preset combo
-            let prev_preset = self.state.format_preset;
-            egui::ComboBox::from_id_salt("bottom_format_combo")
-                .selected_text(self.state.format_preset.label())
-                .show_ui(ui, |ui| {
-                    for preset in VideoFormatPreset::ALL {
-                        if ui
-                            .selectable_value(
-                                &mut self.state.format_preset,
-                                preset,
-                                preset.label(),
-                            )
-                            .clicked()
-                        {
-                            let (w, h) = preset.dimensions();
-                            let fps = preset.fps();
-                            if (fps > 30 || preset.is_vertical())
-                                && !self.state.vertical_resolution_mode
-                            {
-                                self.video_engine.stop_physical_capture();
-                                self.state.vertical_resolution_mode = true;
-                                let _ = self.controller.set_vertical_screen(true);
-                            }
-                            self.state.low_resolution_mode = w == 640;
-                            self.video_engine.set_capture_format(w as usize, h as usize, fps);
-                            self.state
-                                .show_toast(format!("Resolution set to {}", preset.label()), false);
-                        }
-                    }
-                });
-            if self.state.format_preset != prev_preset {
-                let (w, h) = self.state.format_preset.dimensions();
-                let fps = self.state.format_preset.fps();
-                self.video_engine.set_capture_format(w as usize, h as usize, fps);
-            }
-
-            ui.add_space(16.0_f32);
-
-            // Center group: ins_bottom_mode_button items
-            let caps = self.controller.capabilities();
-            let model = self.controller.model();
-
-            if caps.support_ptz_drag {
-                // Link 2 / Link: AI Tracking
-                let is_tracking_active = self.state.video_mode == VideoMode::AutoTracking
-                    || self.state.video_mode == VideoMode::AutoFraming;
-                if ins_bottom_mode_button(ui, "🎯", "AI Tracking", is_tracking_active, true, theme).clicked() {
-                    let next = if is_tracking_active {
-                        VideoMode::Normal
-                    } else if self.state.default_track_mode == 0 {
-                        VideoMode::AutoTracking
-                    } else {
-                        VideoMode::AutoFraming
-                    };
-                    self.set_video_mode(next);
-                }
-
-                // Small ▴ toggle for Single Tracking (0) vs Group Tracking (1) on Link 2
-                if model == CameraModel::Link2 {
-                    let arrow_label = if self.state.default_track_mode == 0 { "Single" } else { "Group" };
-                    let arrow_btn = ui.button(RichText::new("▴").size(10.0_f32));
-                    if arrow_btn
-                        .on_hover_text(format!("Track mode: {} (Click to toggle Single/Group)", arrow_label))
-                        .clicked()
-                    {
-                        self.state.default_track_mode = if self.state.default_track_mode == 0 { 1 } else { 0 };
-                        let _ = self.controller.set_default_track_mode(self.state.default_track_mode);
-                        if is_tracking_active {
-                            let target = if self.state.default_track_mode == 0 {
-                                VideoMode::AutoTracking
-                            } else {
-                                VideoMode::AutoFraming
-                            };
-                            self.set_video_mode(target);
-                        }
-                    }
-                }
-            } else {
-                // Link 2C: Auto Framing
-                let is_framing_active = self.state.video_mode == VideoMode::AutoFraming;
-                if ins_bottom_mode_button(ui, "👥", "Auto Framing", is_framing_active, true, theme).clicked() {
-                    self.set_video_mode(VideoMode::AutoFraming);
-                }
-            }
-
-            // Whiteboard
-            let is_wb_active = self.state.video_mode == VideoMode::WhiteBoard;
-            if ins_bottom_mode_button(ui, "📋", "Whiteboard", is_wb_active, true, theme).clicked() {
-                self.set_video_mode(VideoMode::WhiteBoard);
-            }
-
-            // Overhead (Link 1 only)
-            if model == CameraModel::Link {
-                let is_overhead_active = self.state.video_mode == VideoMode::OverheadShot;
-                if ins_bottom_mode_button(ui, "⬇", "Overhead", is_overhead_active, true, theme).clicked() {
-                    self.set_video_mode(VideoMode::OverheadShot);
-                }
-            }
-
-            // Smart Whiteboard
-            let is_swb_active = self.state.video_mode == VideoMode::SmartWhiteBoard;
-            if ins_bottom_mode_button(ui, "🖽", "Smart Whiteboard", is_swb_active, true, theme).clicked() {
-                self.set_video_mode(VideoMode::SmartWhiteBoard);
-            }
-
-            // DeskView + pitch adjustment popover button
-            let is_desk_active = self.state.video_mode == VideoMode::DeskView;
-            if ins_bottom_mode_button(ui, "📐", "DeskView", is_desk_active, true, theme).clicked() {
-                self.set_video_mode(VideoMode::DeskView);
-            }
-            if is_desk_active {
-                let pitch_btn = ui.button(RichText::new("▴").size(10.0_f32));
-                if pitch_btn
-                    .on_hover_text("DeskView Vertical Correction pitch adjustment")
-                    .clicked()
-                {
-                    self.state.show_deskview_pitch_pop = !self.state.show_deskview_pitch_pop;
-                }
-            }
-
-            // Right group: Screenshot + Divider + Record
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0_f32);
-
-                // Record button
-                if self.state.is_recording {
-                    let elapsed = self
-                        .state
-                        .recording_started
-                        .map(|t| t.elapsed().as_secs())
-                        .unwrap_or(0);
-                    let time_str = format!("{:02}:{:02}", elapsed / 60, elapsed % 60);
-                    let rec_btn = ui.button(
-                        RichText::new(format!("⏹ {}", time_str))
-                            .color(theme.error)
-                            .strong(),
-                    );
-                    if rec_btn.on_hover_text("Stop Recording").clicked() {
-                        self.state.is_recording = false;
-                        self.state.recording_started = None;
-                        match self.video_engine.stop_recording() {
-                            Ok(path) => {
-                                let (w, h) = self.video_engine.capture_dimensions();
-                                self.state.show_toast(
-                                    format!("Saved {w}x{h} video to: {}", path.display()),
-                                    false,
-                                );
-                            }
-                            Err(e) => {
-                                self.state
-                                    .show_toast(format!("Stop recording error: {e}"), true);
-                            }
-                        }
-                    }
-                } else {
-                    let rec_btn = ui.add_sized(
-                        [40.0_f32, 40.0_f32],
-                        egui::Button::new(RichText::new("⏺").size(16.0_f32)),
-                    );
-                    if rec_btn.on_hover_text("Record Video").clicked() {
-                        let (w, h) = self.state.format_preset.dimensions();
-                        let fps = self.state.format_preset.fps();
-                        self.video_engine.set_capture_format(w as usize, h as usize, fps);
-                        match self.video_engine.start_recording(&self.state.recording_dir) {
-                            Ok(path) => {
-                                self.state.is_recording = true;
-                                self.state.recording_started = Some(Instant::now());
-                                self.state.show_toast(
-                                    format!("Recording {w}x{h} video: {}", path.display()),
-                                    false,
-                                );
-                            }
-                            Err(e) => {
-                                self.state
-                                    .show_toast(format!("Failed to start recording: {e}"), true);
-                            }
-                        }
-                    }
-                }
-
-                ui.add_space(4.0_f32);
-                let (div_r, _) = ui.allocate_exact_size(egui::vec2(1.0_f32, 16.0_f32), egui::Sense::hover());
-                ui.painter().rect_filled(div_r, Rounding::ZERO, theme.border01);
-                ui.add_space(4.0_f32);
-
-                // Screenshot button
-                let snap_btn = ui.add_sized(
-                    [40.0_f32, 40.0_f32],
-                    egui::Button::new(RichText::new("📷").size(15.0_f32)),
-                );
-                if snap_btn.on_hover_text("Take Screenshot").clicked() {
-                    let (w, h) = self.state.format_preset.dimensions();
-                    let fps = self.state.format_preset.fps();
-                    self.video_engine.set_capture_format(w as usize, h as usize, fps);
-                    match self
-                        .video_engine
-                        .save_screenshot(&self.state.screenshot_dir, &self.state)
-                    {
-                        Ok(path) => {
-                            let (cw, ch) = self.video_engine.capture_dimensions();
-                            self.state.show_toast(
-                                format!("Saved {cw}x{ch} screenshot to: {}", path.display()),
-                                false,
-                            );
-                        }
-                        Err(e) => {
-                            self.state
-                                .show_toast(format!("Screenshot failed: {}", e), true);
-                        }
-                    }
-                }
-            });
-        });
-    }
-
-    // ========================================================================
-    // Video Preview Area (Previewer.qml / DefCamera.qml)
-    // ========================================================================
     fn render_preview_area(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &InsTheme) {
-        let avail_size = ui.available_size();
-
-        if !self.state.preview_open {
-            // Preview closed dark overlay
-            let (rect, _) = ui.allocate_exact_size(avail_size, egui::Sense::hover());
-            ui.painter().rect_filled(rect, Rounding::same(6.0_f32), Color32::from_rgb(12, 16, 22));
-
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space((rect.height() * 0.32_f32).max(10.0_f32));
-                    ui.label(
-                        RichText::new("Preview closed")
-                            .size(21.0_f32)
-                            .strong()
-                            .color(theme.text01),
-                    );
-                    ui.add_space(8.0_f32);
-                    ui.label(
-                        RichText::new(
-                            "If you need to use the device in a third-party software, please close the preview first.",
-                        )
-                        .size(13.0_f32)
-                        .color(theme.text02),
-                    );
-                    ui.add_space(16.0_f32);
-                    let open_btn = ui.button(
-                        RichText::new("Open Preview")
-                            .color(Color32::BLACK)
-                            .strong(),
-                    );
-                    if open_btn.clicked() {
-                        self.state.preview_open = true;
-                    }
-                });
-            });
+        let available = ui.available_size();
+        let texture = if self.state.preview_open {
+            self.video_engine.render_frame(ctx, &self.state)
+        } else {
+            None
+        };
+        let aspect = texture.as_ref().map(|texture| {
+            let [width, height] = texture.size();
+            width as f32 / height.max(1) as f32
+        }).unwrap_or(16.0 / 9.0);
+        let (stage, _) = ui.allocate_exact_size(available, egui::Sense::hover());
+        let video_rect = workspace_controls::fit_frame(stage, aspect);
+        let Some(texture) = texture else {
+            self.empty_preview(ui, video_rect, theme);
             return;
-        }
-
-        // Live video feed rendering with aspect ratio preservation
-        let target_aspect = if self.state.format_preset.is_vertical() {
-            9.0_f32 / 16.0_f32
-        } else {
-            16.0_f32 / 9.0_f32
         };
-
-        let (video_w, video_h) = if avail_size.x / avail_size.y > target_aspect {
-            (avail_size.y * target_aspect, avail_size.y)
-        } else {
-            (avail_size.x, avail_size.x / target_aspect)
-        };
-
-        let pad_x = (avail_size.x - video_w) * 0.5_f32;
-        let pad_y = (avail_size.y - video_h) * 0.5_f32;
-
-        let (full_rect, _) = ui.allocate_exact_size(avail_size, egui::Sense::hover());
-        let video_rect = Rect::from_min_size(
-            Pos2::new(full_rect.min.x + pad_x, full_rect.min.y + pad_y),
-            Vec2::new(video_w, video_h),
-        );
-
-        let tex = self.video_engine.render_frame(ctx, &mut self.state);
-
-        // Paint background and video frame
-        ui.painter().rect_filled(full_rect, Rounding::same(6.0_f32), Color32::from_rgb(10, 14, 20));
-        ui.painter().image(
-            tex.id(),
-            video_rect,
-            Rect::from_min_max(Pos2::new(0.0_f32, 0.0_f32), Pos2::new(1.0_f32, 1.0_f32)),
-            Color32::WHITE,
-        );
+        egui::Image::from_texture(&texture).rounding(8.).paint_at(ui, video_rect);
 
         // Mouse interaction response on video rect
         let video_response = ui.interact(video_rect, ui.id().with("video_canvas"), egui::Sense::click_and_drag());
@@ -2065,72 +1603,7 @@ impl eframe::App for Insta360App {
         let theme = self.state.appearance.palette(ctx);
 
         match self.state.ui_mode {
-            UiMode::MainWindow => {
-                // Top Bar (TopBarWin.qml - 44px height, theme.bg01)
-                self.render_top_bar(ctx, &theme);
-
-                let preset_preview_available = self.preset_preview_available();
-                // Right Sidebar Settings Panel (292px fixed width, theme.bg01)
-                egui::SidePanel::right("ins_right_settings")
-                    .exact_width(292.0_f32)
-                    .resizable(false)
-                    .frame(
-                        egui::Frame::none()
-                            .fill(theme.bg01)
-                            .inner_margin(Margin {
-                                left: 8.0_f32,
-                                right: 8.0_f32,
-                                top: 0.0_f32,
-                                bottom: 8.0_f32,
-                            }),
-                    )
-                    .show(ctx, |ui| {
-                        render_right_settings_panel(
-                            ui,
-                            ctx,
-                            &mut self.state,
-                            &mut self.controller,
-                            &self.video_engine,
-                            preset_preview_available,
-                            &theme,
-                        );
-                    });
-
-                // Central Panel: Video Preview Area + 66px Bottom Control Bar in a theme.bg02 container
-                egui::CentralPanel::default()
-                    .frame(
-                        egui::Frame::none()
-                            .fill(theme.bg01)
-                            .inner_margin(Margin::same(8.0_f32)),
-                    )
-                    .show(ctx, |ui| {
-                        egui::Frame::none()
-                            .fill(theme.bg02)
-                            .rounding(Rounding::same(8.0_f32))
-                            .show(ui, |ui| {
-                                let total_size = ui.available_size();
-                                let bottom_bar_height = 66.0_f32;
-                                let preview_height =
-                                    (total_size.y - bottom_bar_height).max(100.0_f32);
-
-                                // Video preview area
-                                ui.allocate_ui(
-                                    egui::vec2(total_size.x, preview_height),
-                                    |ui| {
-                                        self.render_preview_area(ui, ctx, &theme);
-                                    },
-                                );
-
-                                // Bottom mode & recording bar
-                                ui.allocate_ui(
-                                    egui::vec2(total_size.x, bottom_bar_height),
-                                    |ui| {
-                                        self.render_bottom_control_bar(ui, &theme);
-                                    },
-                                );
-                            });
-                    });
-            }
+            UiMode::MainWindow => self.render_workspace(ctx, &theme),
             UiMode::Toolbar => {
                 // Compact Floating Toolbar Mode (Toolbar.qml)
                 self.render_toolbar_mode(ctx, &theme);
@@ -2146,13 +1619,12 @@ fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
     let app_icon = AppIcon::load();
 
-    // Matching webcam.qml: width: 1440, height: 714, minimumWidth: 1120, minimumHeight: 536
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("open-360-link")
             .with_icon(app_icon.viewport_icon())
-            .with_inner_size([1440.0_f32, 714.0_f32])
-            .with_min_inner_size([1120.0_f32, 536.0_f32])
+            .with_inner_size([1280., 800.])
+            .with_min_inner_size([760., 500.])
             .with_title("Open 360 Link"),
         ..Default::default()
     };

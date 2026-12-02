@@ -1,9 +1,11 @@
 mod all_auto;
 mod compact;
+mod device_state;
 mod framing;
 mod image_profiles;
 mod presets;
 mod right_panel;
+mod startup;
 mod state;
 mod theme;
 mod transport;
@@ -20,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
 use open_360_link_protocol::{
-    list_connected_cameras, CameraModel, DeviceInfo, DiscoveredCamera, Insta360CameraController,
+    CameraModel, DiscoveredCamera, Insta360CameraController,
     MockCameraTransport, NusbTransport, PowerLineFrequency, VideoMode, VideoModeAuxData,
 };
 
@@ -43,51 +45,34 @@ pub struct Insta360App {
     video_engine: VideoPreviewEngine,
     connected_cameras: Vec<DiscoveredCamera>,
     selected_device: DeviceSelection,
+    startup: startup::Discovery,
 }
 
 impl Insta360App {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        // Enumerate physical USB cameras and OS video capture devices on startup
-        let connected_cameras = list_connected_cameras().unwrap_or_default();
-        let video_engine = VideoPreviewEngine::new();
-
-        // Connect to physical USB camera if detected, otherwise default to simulator
-        let (controller, selected_device) = if let Some(first_cam) = connected_cameras.first() {
-            match NusbTransport::open_by_info(first_cam.clone()) {
-                Ok(usb) => (
-                    Insta360CameraController::new(GuiTransport::Usb(usb)),
-                    DeviceSelection::Usb(first_cam.clone()),
-                ),
-                Err(_) => (
-                    Insta360CameraController::new(GuiTransport::Mock(MockCameraTransport::new(
-                        CameraModel::Link2,
-                    ))),
-                    DeviceSelection::Simulate(CameraModel::Link2),
-                ),
-            }
-        } else {
-            (
-                Insta360CameraController::new(GuiTransport::Mock(MockCameraTransport::new(
-                    CameraModel::Link2,
-                ))),
-                DeviceSelection::Simulate(CameraModel::Link2),
-            )
-        };
-
-        let state = CameraAppState::load();
-        let mut app = Self {
-            state,
-            controller,
-            video_engine,
-            connected_cameras,
-            selected_device,
-        };
-        app.sync_device_info();
-        app.connect_presets();
-        if matches!(app.selected_device, DeviceSelection::Usb(_)) {
-            app.auto_select_insta360_video_feed();
-        }
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut app = Self::disconnected(CameraAppState::load());
+        app.begin_discovery(&cc.egui_ctx);
         app
+    }
+
+    fn disconnected(state: CameraAppState) -> Self {
+        let model = CameraModel::Link2;
+        Self {
+            state,
+            controller: Insta360CameraController::new(GuiTransport::Mock(MockCameraTransport::new(model))),
+            video_engine: VideoPreviewEngine::idle(),
+            connected_cameras: Vec::new(),
+            selected_device: DeviceSelection::Simulate(model),
+            startup: Default::default(),
+        }
+    }
+
+    fn begin_discovery(&mut self, ctx: &egui::Context) {
+        let preferred = match &self.selected_device {
+            DeviceSelection::Usb(camera) => Some(camera.clone()),
+            DeviceSelection::Simulate(_) => None,
+        };
+        self.startup.start(ctx, preferred);
     }
 
     fn auto_select_insta360_video_feed(&mut self) {
@@ -99,12 +84,17 @@ impl Insta360App {
         self.video_engine
             .set_capture_format(w as usize, h as usize, fps);
 
+        let DeviceSelection::Usb(selected) = &self.selected_device else { return };
         let candidate = self
             .video_engine
-            .capture_device_for(self.controller.camera_info(), &self.connected_cameras)
+            .capture_device_for(selected, &self.connected_cameras)
             .map(str::to_owned);
         if let Some(dev_name) = candidate {
-            self.video_engine.start_physical_capture(&dev_name);
+            if self.video_engine.active_capture_device() != Some(&dev_name)
+                || matches!(self.video_engine.capture_status(), video_engine::CaptureStatus::Failed(_) | video_engine::CaptureStatus::Idle)
+            {
+                self.video_engine.start_physical_capture(&dev_name);
+            }
         } else {
             self.video_engine.stop_physical_capture();
         }
@@ -114,6 +104,7 @@ impl Insta360App {
         match selection.clone() {
             DeviceSelection::Usb(cam) => match NusbTransport::open_by_info(cam.clone()) {
                 Ok(transport) => {
+                    self.startup.cancel();
                     self.cancel_camera_motion();
                     self.controller =
                         Insta360CameraController::new(GuiTransport::Usb(transport));
@@ -132,10 +123,12 @@ impl Insta360App {
                 }
             },
             DeviceSelection::Simulate(model) => {
+                self.startup.cancel();
                 let mock = MockCameraTransport::new(model);
                 self.cancel_camera_motion();
                 self.controller = Insta360CameraController::new(GuiTransport::Mock(mock));
                 self.selected_device = selection;
+                self.state.stream_initialized = false;
                 self.video_engine.stop_physical_capture();
                 self.sync_device_info();
                 self.connect_presets();
@@ -163,139 +156,9 @@ impl Insta360App {
     }
 
     fn sync_device_info(&mut self) {
-        self.state.device_info = self
-            .controller
-            .get_device_info()
-            .unwrap_or_else(|_| DeviceInfo {
-                device_name: self.controller.camera_info().name.clone(),
-                firmware_version: String::new(),
-                serial_number: String::new(),
-            });
-        if let Ok(ptz) = self.controller.get_ptz_version_and_angles() {
-            self.state.pan_deg = (ptz.pan as f32 / 10.0_f32).clamp(-130.0_f32, 130.0_f32);
-            self.state.tilt_deg = (ptz.tilt as f32 / 10.0_f32).clamp(-90.0_f32, 90.0_f32);
-            self.state.zoom_x = (ptz.zoom as f32 / 100.0_f32).clamp(1.0_f32, 4.0_f32);
-            self.state.ptz_info = ptz;
-        }
-        if let Ok(status) = self.controller.get_device_status() {
-            self.state.device_status = status;
-        }
-        if let Ok((mode, _)) = self.controller.get_video_mode() {
-            self.state.video_mode = mode;
-        }
-        if let Ok(b) = self.controller.get_brightness() {
-            self.state.brightness = b.clamp(0, 100);
-        }
-        if let Ok(c) = self.controller.get_contrast() {
-            self.state.contrast = c.clamp(0, 100);
-        }
-        if let Ok(s) = self.controller.get_saturation() {
-            self.state.saturation = s.clamp(0, 100);
-        }
-        if let Ok(sh) = self.controller.get_sharpness() {
-            self.state.sharpness = sh.clamp(0, 100);
-        }
-        if let Ok(wb_auto) = self.controller.get_auto_white_balance() {
-            self.state.auto_white_balance = wb_auto;
-        }
-        if let Ok(wb) = self.controller.get_white_balance_temperature() {
-            self.state.wb_kelvin = wb.clamp(2000, 10000);
-        }
-        if let Ok(ext) = self.controller.get_extend_function_status() {
-            for (func, en) in ext {
-                match func {
-                    open_360_link_protocol::ExtendFunction::AiZoom => {
-                        self.state.ai_zoom_enabled = en
-                    }
-                    open_360_link_protocol::ExtendFunction::AllGestures => {
-                        self.state.enable_all_gestures = en
-                    }
-                    open_360_link_protocol::ExtendFunction::AutoTracking => {
-                        self.state.enable_auto_tracking = en
-                    }
-                    open_360_link_protocol::ExtendFunction::SingleTapTracking => {
-                        self.state.enable_single_tap_tracking = en
-                    }
-                    open_360_link_protocol::ExtendFunction::Hdr => self.state.hdr_enabled = en,
-                    open_360_link_protocol::ExtendFunction::HorizontalMirror => {
-                        self.state.horizontal_mirror = en
-                    }
-                    open_360_link_protocol::ExtendFunction::VerticalMirror => {
-                        self.state.vertical_mirror = en
-                    }
-                    open_360_link_protocol::ExtendFunction::VerticalMode => {
-                        self.state.vertical_resolution_mode = en
-                    }
-                    open_360_link_protocol::ExtendFunction::ForcedVertical => {
-                        self.state.forced_vertical_lock = en
-                    }
-                    open_360_link_protocol::ExtendFunction::LowResolution => {
-                        self.state.low_resolution_mode = en
-                    }
-                    open_360_link_protocol::ExtendFunction::SmartAdjustment => {
-                        self.state.smart_adjustment = en
-                    }
-                    open_360_link_protocol::ExtendFunction::StartupParams => {
-                        self.state.startup_params_enabled = en
-                    }
-                    open_360_link_protocol::ExtendFunction::UltimatePrivacyMode => {
-                        self.state.ultimate_privacy = en
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Ok(style) = self.controller.get_composition_style() {
-            self.state.composition_style = style;
-        }
-        if let Ok(speed) = self.controller.get_track_speed() {
-            self.state.track_speed = speed;
-        }
-        if let Ok(gestures) = self.controller.get_gesture_status() {
-            for (g, en) in gestures {
-                match g {
-                    open_360_link_protocol::Gesture::Ok => self.state.use_gesture_ok = en,
-                    open_360_link_protocol::Gesture::Palm => self.state.use_gesture_palm = en,
-                    open_360_link_protocol::Gesture::LShape => self.state.use_gesture_l = en,
-                    open_360_link_protocol::Gesture::VShape => self.state.use_gesture_v = en,
-                    open_360_link_protocol::Gesture::Rock => self.state.use_gesture_rock = en,
-                }
-            }
-        }
-        if let Ok(ae) = self.controller.get_auto_exposure() {
-            self.state.auto_exposure = ae;
-        }
-        if let Ok(ev) = self.controller.get_exposure_compensation() {
-            self.state.ev_compensation = ev.clamp(-3.0_f32, 3.0_f32);
-        }
-        if let Ok(iso) = self.controller.get_iso() {
-            if let Some(idx) = crate::state::ISO_LIST.iter().position(|&v| v == iso) {
-                self.state.iso_index = idx;
-            }
-        }
-        if let Ok(shutter) = self.controller.get_shutter_speed() {
-            if let Some(idx) = crate::state::SHUTTER_DENOM_LIST
-                .iter()
-                .position(|&v| v == shutter)
-            {
-                self.state.shutter_index = idx;
-            }
-        }
-        if let Ok(af) = self.controller.get_auto_focus() {
-            self.state.auto_focus = af;
-        }
-        if let Ok(focus) = self.controller.get_focus() {
-            self.state.manual_focus = focus.min(100);
-        }
-        if let Ok(pl) = self.controller.get_power_line_frequency() {
-            self.state.anti_flicker = pl;
-        }
-        if let Ok(roll) = self.controller.get_roll() {
-            self.state.roll_deg = (roll as f32 / 10.0_f32).clamp(-1.0_f32, 1.0_f32);
-        }
-        if let Ok(denoise) = self.controller.get_audio_noise_reduction() {
-            self.state.audio_denoise = denoise;
-        }
+        let (info, apply) = device_state::read(&self.controller);
+        self.state.device_info = info;
+        apply(&mut self.state);
     }
 
     fn connect_presets(&mut self) {
@@ -419,6 +282,9 @@ impl Insta360App {
         egui::Image::from_texture(&texture).rounding(8.).paint_at(ui, video_rect);
 
         // Mouse interaction response on video rect
+        if !self.has_camera_controls() {
+            return;
+        }
         let video_response = ui.interact(video_rect, ui.id().with("video_canvas"), egui::Sense::click_and_drag());
 
         if video_response.hovered() {
@@ -640,7 +506,7 @@ impl Insta360App {
 
     fn render_modals(&mut self, ctx: &egui::Context, theme: &InsTheme) {
         if self.state.show_preferences {
-            let connected = matches!(self.selected_device, DeviceSelection::Usb(_));
+            let connected = self.has_camera_controls() && matches!(self.selected_device, DeviceSelection::Usb(_));
             if settings::show(ctx, &mut self.state, connected, theme) {
                 let message = match self.controller.switch_msc_readonly_class() {
                     Ok(()) => "Camera is restarting in USB log mode.".to_owned(),
@@ -726,6 +592,7 @@ impl Insta360App {
 
 impl eframe::App for Insta360App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_discovery(ctx);
         // Keep capture resolution and frame rate synced with selected format preset
         let (target_w, target_h) = self.state.format_preset.dimensions();
         let target_fps = self.state.format_preset.fps();
@@ -752,9 +619,9 @@ impl eframe::App for Insta360App {
         }
 
         // 1. One-time hardware initialization once the physical video stream is open and delivering frames
-        if self.video_engine.has_live_physical_frame() && !self.state.stream_initialized {
+        if self.has_camera_controls() && self.video_engine.has_live_physical_frame() && !self.state.stream_initialized {
             self.state.stream_initialized = true;
-            self.sync_device_info();
+            self.state.last_hw_sync = Some(Instant::now());
             self.state.last_saved_settings = Some(self.state.to_persisted());
         }
 

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{ColorImage, TextureHandle};
 use open_360_link_protocol::{
-    CameraModel, Insta360CameraController, PresetFlag, UvcControlTransport,
+    CameraModel, Insta360CameraController, PresetFlag, TransportError, UvcControlTransport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -175,6 +175,16 @@ impl PtzPresets {
         connected: bool,
         serial: &str,
     ) {
+        self.connect_with_flags(ctrl, connected, serial, || ctrl.get_preset_flags());
+    }
+
+    pub(super) fn connect_with_flags<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        connected: bool,
+        serial: &str,
+        read_flags: impl FnOnce() -> Result<PresetFlag, TransportError>,
+    ) {
         self.flags = None;
         // A USB address alone cannot identify the same camera after a disconnect.
         if self.device_key.is_none() {
@@ -197,7 +207,7 @@ impl PtzPresets {
         };
         if matches!(self.availability, PresetAvailability::Ready) {
             self.set_device_key(ctrl, serial);
-            self.refresh(ctrl);
+            self.refresh_with_flags(read_flags);
         }
     }
 
@@ -243,6 +253,10 @@ impl PtzPresets {
     }
 
     fn refresh<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+        self.refresh_with_flags(|| ctrl.get_preset_flags());
+    }
+
+    fn refresh_with_flags(&mut self, read_flags: impl FnOnce() -> Result<PresetFlag, TransportError>) {
         self.sync_storage();
         if self.local_positions {
             self.camera_error = if self.device_key.is_none() {
@@ -252,7 +266,7 @@ impl PtzPresets {
             };
             return;
         }
-        self.read_flags(ctrl);
+        self.read_flags(read_flags());
         self.confirm_change();
         // An empty slot may have been deleted through the CLI or another controller.
         if self.storage_error.is_none() {
@@ -285,8 +299,8 @@ impl PtzPresets {
         }
     }
 
-    fn read_flags<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
-        match ctrl.get_preset_flags() {
+    fn read_flags(&mut self, result: Result<PresetFlag, TransportError>) {
+        match result {
             Ok(flags) => {
                 self.flags = Some(flags);
                 self.camera_error = None;

@@ -82,7 +82,7 @@ struct Format {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct CaptureDevice {
+pub(super) struct CaptureDevice {
     input: String,
     vid: u16,
     pid: u16,
@@ -228,12 +228,6 @@ impl Drop for VideoPreviewEngine {
     }
 }
 impl VideoPreviewEngine {
-    pub fn new() -> Self {
-        let mut e = Self::idle();
-        e.refresh_capture_devices();
-        e
-    }
-
     pub(crate) fn idle() -> Self {
         Self {
             devices: Vec::new(),
@@ -284,16 +278,20 @@ impl VideoPreviewEngine {
     }
 
     pub fn refresh_capture_devices(&mut self) {
+        self.devices = Self::discover_capture_devices();
+    }
+
+    pub(super) fn discover_capture_devices() -> Vec<CaptureDevice> {
         #[cfg(target_os = "macos")]
-        {
-            self.devices = macos::devices();
-        }
+        let mut devices = macos::devices();
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            self.devices = ffmpeg_capture::devices();
-        }
-        self.devices
-            .retain(|d| open_360_link_protocol::is_insta360_link_device(d.vid, d.pid));
+        let mut devices = ffmpeg_capture::devices();
+        devices.retain(|d| open_360_link_protocol::is_insta360_link_device(d.vid, d.pid));
+        devices
+    }
+
+    pub(super) fn set_capture_devices(&mut self, devices: Vec<CaptureDevice>) {
+        self.devices = devices;
     }
 
     pub fn capture_device_for(
@@ -763,6 +761,7 @@ mod preset_preview_tests {
             video_engine: VideoPreviewEngine::idle(),
             connected_cameras: vec![],
             selected_device: DeviceSelection::Simulate(model),
+            startup: Default::default(),
         };
         app.state.pending_ptz_restore = Some((Instant::now(), -90_000, 15_000));
         app.state.nudge_stop_at = Some(Instant::now());

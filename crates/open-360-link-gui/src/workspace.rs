@@ -25,11 +25,19 @@ fn camera_label(camera: &DiscoveredCamera, connected: &[DiscoveredCamera]) -> St
 }
 
 impl Insta360App {
-    fn has_camera_controls(&self) -> bool {
-        matches!(self.selected_device, DeviceSelection::Usb(_)) || simulators_visible()
+    pub(super) fn has_camera_controls(&self) -> bool {
+        !self.startup.is_pending()
+            && !matches!(
+                self.state.ptz_presets.availability,
+                crate::presets::PresetAvailability::Disconnected
+            )
     }
 
-    fn refresh_cameras(&mut self) {
+    fn refresh_cameras(&mut self, ctx: &egui::Context) {
+        if !self.has_camera_controls() {
+            self.begin_discovery(ctx);
+            return;
+        }
         match list_connected_cameras() {
             Err(error) => {
                 self.state
@@ -41,6 +49,11 @@ impl Insta360App {
         self.video_engine.refresh_capture_devices();
         match &self.selected_device {
             DeviceSelection::Usb(current) if self.connected_cameras.contains(current) => {
+                if self.state.device_info.serial_number.is_empty() {
+                    if let Ok(info) = self.controller.get_device_info() {
+                        self.state.device_info = info;
+                    }
+                }
                 self.state.ptz_presets.retry(&self.controller);
                 self.auto_select_insta360_video_feed();
             }
@@ -82,13 +95,18 @@ impl Insta360App {
                     .show_ui(ui, |ui| {
                         for cam in self.connected_cameras.clone() {
                             let name = camera_label(&cam, &self.connected_cameras);
-                            let selection = DeviceSelection::Usb(cam);
+                            let selection = DeviceSelection::Usb(cam.clone());
                             if ui
                                 .selectable_label(self.selected_device == selection, name)
                                 .clicked()
                                 && self.selected_device != selection
                             {
-                                self.switch_camera(selection);
+                                if self.has_camera_controls() {
+                                    self.switch_camera(selection);
+                                } else if self.startup.can_start() {
+                                    self.startup.cancel();
+                                    self.startup.start(ui.ctx(), Some(cam));
+                                }
                             }
                         }
                         if simulators_visible() {
@@ -105,7 +123,7 @@ impl Insta360App {
                             }
                         }
                         if ui.button("Refresh cameras").clicked() {
-                            self.refresh_cameras();
+                            self.refresh_cameras(ui.ctx());
                             ui.close_menu();
                         }
                     })
@@ -139,6 +157,30 @@ impl Insta360App {
                 ui.add_space(12.);
                 ui.separator();
                 ui.add_space(8.);
+                if !self.has_camera_controls()
+                    && matches!(self.selected_device, DeviceSelection::Usb(_))
+                {
+                    ui.label(
+                        RichText::new("Camera controls")
+                            .strong()
+                            .color(theme.text01),
+                    );
+                    if self.startup.is_pending() && !self.startup.timed_out() {
+                        ui.label("Reading camera controls…");
+                    } else {
+                        ui.label("Camera controls are unavailable.");
+                        if ui
+                            .add_enabled(
+                                self.startup.can_start(),
+                                egui::Button::new("Retry controls"),
+                            )
+                            .clicked()
+                        {
+                            self.refresh_cameras(ctx);
+                        }
+                    }
+                    return;
+                }
                 let has_preview = self.preset_preview_available();
                 ui.add_enabled_ui(self.has_camera_controls(), |ui| {
                     render_right_settings_panel(
@@ -194,6 +236,11 @@ impl Insta360App {
                         CaptureStatus::Starting => ("Connecting", theme.text02),
                         CaptureStatus::Failed(_) => ("Preview unavailable", theme.text02),
                         CaptureStatus::Idle
+                            if self.startup.is_pending() && !self.startup.timed_out() =>
+                        {
+                            ("Connecting", theme.text02)
+                        }
+                        CaptureStatus::Idle
                             if matches!(self.selected_device, DeviceSelection::Usb(_)) =>
                         {
                             ("Preview unavailable", theme.text02)
@@ -215,6 +262,7 @@ impl Insta360App {
                             self.enter_compact_mode(ctx);
                         }
                         if matches!(status, CaptureStatus::Live { .. })
+                            && self.has_camera_controls()
                             && self.controller.capabilities().support_ptz_drag
                             && self.state.video_mode == VideoMode::Normal
                             && ui.available_width() > 220.
@@ -268,10 +316,15 @@ impl Insta360App {
             });
     }
 
-    fn toggle_preview(&mut self) {
+    fn toggle_preview(&mut self, ctx: &egui::Context) {
         self.state.preview_open = !self.state.preview_open;
         if self.state.preview_open {
-            self.video_engine.refresh_capture_devices();
+            if !matches!(self.selected_device, DeviceSelection::Usb(_)) {
+                if !simulators_visible() {
+                    self.begin_discovery(ctx);
+                }
+                return;
+            }
             self.auto_select_insta360_video_feed();
         } else {
             self.video_engine.stop_physical_capture();
@@ -283,6 +336,7 @@ impl Insta360App {
         let status = self.video_engine.capture_status();
         let connected = matches!(self.selected_device, DeviceSelection::Usb(_));
         let show_framing_hint = connected
+            && self.has_camera_controls()
             && (!self.state.preview_open
                 || matches!(status, CaptureStatus::Failed(_) | CaptureStatus::Idle));
         let (heading, detail, action) = if !self.state.preview_open && connected {
@@ -291,6 +345,30 @@ impl Insta360App {
                 "Open the Link in your meeting or streaming app.".to_owned(),
                 Some("Resume preview"),
             )
+        } else if self.startup.is_pending()
+            && !matches!(self.selected_device, DeviceSelection::Usb(_))
+        {
+            if self.startup.timed_out() {
+                if self.startup.can_start() {
+                    (
+                        "Camera unavailable",
+                        "Check the USB connection, then retry.".to_owned(),
+                        Some("Refresh cameras"),
+                    )
+                } else {
+                    (
+                        "Waiting for camera driver",
+                        "Reconnect the camera to retry discovery.".to_owned(),
+                        None,
+                    )
+                }
+            } else {
+                (
+                    "Finding your camera",
+                    "Checking connected Link cameras and capture devices.".to_owned(),
+                    None,
+                )
+            }
         } else {
             match status {
                 CaptureStatus::Starting | CaptureStatus::Live { .. } => (
@@ -348,9 +426,9 @@ impl Insta360App {
                 if let Some(action) = action {
                     if ui.button(action).clicked() {
                         if self.state.preview_open {
-                            self.refresh_cameras();
+                            self.refresh_cameras(ui.ctx());
                         } else {
-                            self.toggle_preview();
+                            self.toggle_preview(ui.ctx());
                         }
                     }
                 }
@@ -380,17 +458,21 @@ impl Insta360App {
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        left.add_enabled_ui(connected && !self.state.is_recording, |ui| {
-            let (icon, label) = if self.state.preview_open {
-                (Icon::Pause, "Pause preview and release camera")
-            } else {
-                (Icon::Play, "Resume preview")
-            };
-            if icon_button(ui, icon, label).clicked() {
-                self.toggle_preview();
-            }
-            self.format_picker(ui, status);
-        });
+        left.add_enabled_ui(
+            (connected || matches!(self.selected_device, DeviceSelection::Usb(_)))
+                && !self.state.is_recording,
+            |ui| {
+                let (icon, label) = if self.state.preview_open {
+                    (Icon::Pause, "Pause preview and release camera")
+                } else {
+                    (Icon::Play, "Resume preview")
+                };
+                if icon_button(ui, icon, label).clicked() {
+                    self.toggle_preview(ui.ctx());
+                }
+                self.format_picker(ui, status);
+            },
+        );
         let mut right = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("preview.capture")

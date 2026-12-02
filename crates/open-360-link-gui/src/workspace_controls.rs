@@ -5,6 +5,7 @@ use egui::{
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {
     Camera,
+    Gimbal,
     Settings,
     Compact,
     Pause,
@@ -45,6 +46,27 @@ impl Icon {
                 if matches!(self, Self::Offline) {
                     path(&[(3., 2.), (22., 22.)]);
                 }
+            }
+            Self::Gimbal => {
+                painter.rect_stroke(
+                    Rect::from_min_max(p(3., 2.), p(16., 13.)),
+                    3. * scale,
+                    stroke,
+                );
+                painter.circle_stroke(p(9.5, 7.5), 2.8 * scale, stroke);
+                path(&[
+                    (16., 7.),
+                    (19., 7.),
+                    (19., 13.),
+                    (15., 16.),
+                    (10., 16.),
+                    (10., 18.),
+                ]);
+                painter.rect_stroke(
+                    Rect::from_min_max(p(5., 18.), p(20., 22.)),
+                    1.5 * scale,
+                    stroke,
+                );
             }
             Self::Settings => {
                 let teeth: Vec<_> = (0..32)
@@ -173,7 +195,7 @@ pub(crate) fn mode_button(
     active: bool,
     theme: &crate::theme::InsTheme,
 ) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(64., 56.), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(72., 56.), Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), active, label)
     });

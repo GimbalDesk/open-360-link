@@ -1,5 +1,5 @@
 use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Ui, Vec2};
-use open_360_link_protocol::{list_connected_cameras, CameraModel, VideoMode};
+use open_360_link_protocol::{list_connected_cameras, CameraModel, DiscoveredCamera, VideoMode};
 
 use crate::right_panel::render_right_settings_panel;
 use crate::state::VideoFormatPreset;
@@ -9,6 +9,20 @@ use crate::video_engine::CaptureStatus;
 use crate::workspace_controls::{icon_button, mode_button, Icon};
 use crate::{simulators_visible, Insta360App};
 use std::time::Instant;
+
+fn camera_label(camera: &DiscoveredCamera, connected: &[DiscoveredCamera]) -> String {
+    if connected
+        .iter()
+        .any(|other| other.unique_id != camera.unique_id && other.name == camera.name)
+    {
+        format!(
+            "{} · USB {}.{}",
+            camera.name, camera.bus_number, camera.device_address
+        )
+    } else {
+        camera.name.clone()
+    }
+}
 
 impl Insta360App {
     fn has_camera_controls(&self) -> bool {
@@ -44,32 +58,30 @@ impl Insta360App {
         ui.horizontal(|ui| {
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(38.), Sense::hover());
             ui.painter().rect_filled(mark, 10., theme.brand_light);
-            Icon::Camera.paint(ui.painter(), mark.shrink(7.), theme.brand_text);
+            let icon = match &self.selected_device {
+                DeviceSelection::Usb(camera) if camera.capabilities.has_physical_gimbal => {
+                    Icon::Gimbal
+                }
+                _ => Icon::Camera,
+            };
+            icon.paint(ui.painter(), mark.shrink(6.), theme.brand_text);
             let name = match &self.selected_device {
-                DeviceSelection::Usb(d) => d.model.display_name().to_owned(),
+                DeviceSelection::Usb(camera) => camera_label(camera, &self.connected_cameras),
                 DeviceSelection::Simulate(m) if simulators_visible() => {
                     format!("{} · Demo", m.display_name())
                 }
                 _ => "Select camera".into(),
             };
+            let picker_width = (ui.available_width() - 48.).max(60.);
             ui.vertical(|ui| {
                 ui.label(RichText::new("Camera").small().color(theme.text03));
                 egui::ComboBox::from_id_salt("camera.source")
-                    .width(145.)
-                    .selected_text(RichText::new(name).strong().color(theme.text01))
+                    .width(picker_width)
+                    .truncate()
+                    .selected_text(RichText::new(&name).strong().color(theme.text01))
                     .show_ui(ui, |ui| {
                         for cam in self.connected_cameras.clone() {
-                            let name = if self
-                                .connected_cameras
-                                .iter()
-                                .filter(|d| d.name == cam.name)
-                                .count()
-                                > 1
-                            {
-                                format!("{} · USB {}", cam.name, cam.device_address)
-                            } else {
-                                cam.name.clone()
-                            };
+                            let name = camera_label(&cam, &self.connected_cameras);
                             let selection = DeviceSelection::Usb(cam);
                             if ui
                                 .selectable_label(self.selected_device == selection, name)
@@ -96,7 +108,9 @@ impl Insta360App {
                             self.refresh_cameras();
                             ui.close_menu();
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(name);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, Icon::Settings, "Settings").clicked() {
@@ -155,10 +169,33 @@ impl Insta360App {
                     }
                     _ => 16. / 9.,
                 };
-                let headroom = (ui.available_height() - 150.).max(60.);
+                let wide = ui.available_width() >= 780.;
+                let footer_height = if wide { 66. } else { 46. };
+                // Reserve room for the format-fallback notice only while it is visible.
+                let format_mismatch = match status {
+                    CaptureStatus::Live { width, height, fps } => {
+                        let (w, h) = self.state.format_preset.dimensions();
+                        (width, height, fps)
+                            != (w as usize, h as usize, self.state.format_preset.fps())
+                    }
+                    _ => false,
+                };
+                let notice_height = if format_mismatch {
+                    ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y
+                } else {
+                    0.
+                };
+                let headroom = (ui.available_height()
+                    - 38.
+                    - footer_height
+                    - 5.
+                    - notice_height
+                    - 4. * ui.spacing().item_spacing.y)
+                    .max(60.);
                 let height = (ui.available_width() / aspect).min(headroom);
                 ui.add_space(((headroom - height) / 2.).max(0.));
                 ui.horizontal(|ui| {
+                    ui.set_min_height(38.);
                     let (label, color) = match status {
                         _ if !self.state.preview_open => ("Preview paused", theme.text02),
                         CaptureStatus::Live { .. } if self.state.is_recording => {
@@ -204,7 +241,7 @@ impl Insta360App {
                     },
                 );
                 ui.add_space(5.);
-                self.preview_footer(ui, theme, &status);
+                self.preview_footer(ui, theme, &status, format_mismatch, wide);
             });
     }
 
@@ -310,18 +347,20 @@ impl Insta360App {
         });
     }
 
-    fn preview_footer(&mut self, ui: &mut Ui, theme: &InsTheme, status: &CaptureStatus) {
-        let wide = ui.available_width() >= 780.;
+    fn preview_footer(
+        &mut self,
+        ui: &mut Ui,
+        theme: &InsTheme,
+        status: &CaptureStatus,
+        show_format_notice: bool,
+        wide: bool,
+    ) {
         let connected = self.has_camera_controls();
         let live = matches!(status, CaptureStatus::Live { .. });
-        if let CaptureStatus::Live { width, height, fps } = status {
-            let (w, h) = self.state.format_preset.dimensions();
-            if (*width, *height, *fps) != (w as usize, h as usize, self.state.format_preset.fps()) {
-                ui.label(
-                    RichText::new(format!("Using {width} × {height} at {fps} fps"))
-                        .color(theme.text02),
-                );
-            }
+        if let (true, CaptureStatus::Live { width, height, fps }) = (show_format_notice, status) {
+            ui.label(
+                RichText::new(format!("Using {width} × {height} at {fps} fps")).color(theme.text02),
+            );
         }
         let (bar, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), if wide { 66. } else { 46. }),
@@ -391,7 +430,7 @@ impl Insta360App {
         }
         modes.push((VideoMode::DeskView, Icon::Desk, "Desk view"));
         let width = if wide {
-            (modes.len() as f32) * 67. + 70.
+            (modes.len() as f32) * 76. + 70.
         } else {
             124.
         };
@@ -406,7 +445,7 @@ impl Insta360App {
                 .max_rect(mid)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        center.spacing_mut().item_spacing.x = 3.;
+        center.spacing_mut().item_spacing.x = 4.;
         center.add_enabled_ui(connected, |ui| {
             if wide {
                 for (mode, icon, name) in modes {

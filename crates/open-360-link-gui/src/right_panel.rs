@@ -16,7 +16,10 @@ use crate::video_engine::VideoPreviewEngine;
 
 fn section(ui: &mut Ui, theme: &InsTheme, body: impl FnOnce(&mut Ui)) {
     egui::Frame::none()
-        .inner_margin(egui::Margin::symmetric(2.0, 4.0))
+        .inner_margin(egui::Margin::symmetric(
+            2.0,
+            ui.spacing().item_spacing.y.min(4.0),
+        ))
         .show(ui, body);
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(
@@ -268,7 +271,11 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if compact {
-                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().item_spacing.y = if state.right_tab == RightSidebarTab::View {
+                    2.0
+                } else {
+                    3.0
+                };
             }
             match state.right_tab {
                 RightSidebarTab::View => render_view_tab(
@@ -331,7 +338,9 @@ fn render_view_tab<T: UvcControlTransport>(
             ui.ctx().request_repaint();
         }
     });
-    ui.add_space(if compact { 1.0 } else { 10.0 });
+    if !compact {
+        ui.add_space(10.0);
+    }
 
     // ------------------------------------------------------------------------
     // Card 1: `View Adjustment`
@@ -383,7 +392,9 @@ fn render_view_tab<T: UvcControlTransport>(
         });
     });
 
-    ui.add_space(if compact { 1.0 } else { 10.0 });
+    if !compact {
+        ui.add_space(10.0);
+    }
 
     // ------------------------------------------------------------------------
     // Card 2: `Tracking Settings` / `Framing Settings`
@@ -1491,10 +1502,8 @@ fn preset_card(
     compact: bool,
     theme: &InsTheme,
 ) -> egui::Response {
-    let image_height = (width * 9.0 / 16.0)
-        .round()
-        .min(if compact { 27.0 } else { f32::INFINITY });
-    let caption_height = if compact { 21.0 } else { 28.0 };
+    let image_height = (width * 9.0 / 16.0).round();
+    let caption_height = if compact { 18.0 } else { 28.0 };
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(width, image_height + caption_height),
         Sense::click(),
@@ -1512,10 +1521,7 @@ fn preset_card(
             sw: 0.0,
             se: 0.0,
         };
-        let visible_height = ((16.0 / 9.0) / image_rect.aspect_ratio()).min(1.0);
-        let crop = Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(1.0, visible_height));
         egui::Image::new((texture, image_rect.size()))
-            .uv(crop)
             .rounding(rounding)
             .paint_at(ui, image_rect);
     } else {
@@ -1619,14 +1625,15 @@ fn render_ptz_presets<T: UvcControlTransport>(
     let first_free = (0..presets.slot_count()).find(|&slot| !presets.occupied(slot));
     let can_save = can_move && presets.can_edit_slots() && presets.camera_error.is_none();
     let mut action = None;
+    // Leave room for both actions on narrow camera sidebars.
+    let title = if ui.available_width() < 260.0 {
+        "Presets"
+    } else {
+        "Position presets"
+    };
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
-        ui.label(
-            RichText::new("Position presets")
-                .strong()
-                .size(14.0)
-                .color(theme.text01),
-        );
+        ui.label(RichText::new(title).strong().size(14.0).color(theme.text01));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding.x = 5.0;
@@ -1705,7 +1712,10 @@ fn render_ptz_presets<T: UvcControlTransport>(
         ui.label("Camera serial unavailable. Names and thumbnails cannot be saved.");
     }
 
-    let columns = if compact {
+    let occupied: Vec<_> = (0..presets.slot_count())
+        .filter(|&slot| presets.occupied(slot))
+        .collect();
+    let columns = if compact && occupied.len() > 2 {
         if ui.available_width() >= 272.0 {
             4
         } else {
@@ -1716,9 +1726,6 @@ fn render_ptz_presets<T: UvcControlTransport>(
     };
     let gap = if compact { 5.0 } else { 8.0 };
     let width = ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).floor();
-    let occupied: Vec<_> = (0..presets.slot_count())
-        .filter(|&slot| presets.occupied(slot))
-        .collect();
     if occupied.is_empty() && !presets.uses_local_positions() {
         ui.label(RichText::new("No saved positions yet.").color(theme.text02));
     }

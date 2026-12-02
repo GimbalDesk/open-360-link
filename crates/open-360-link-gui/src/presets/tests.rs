@@ -494,7 +494,7 @@ impl ViewTest {
         }
     }
 
-    fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
+    fn draw(&mut self, events: Vec<Event>) -> egui::FullOutput {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, self.height));
         let output = self.ctx.run(
             RawInput {
@@ -522,6 +522,11 @@ impl ViewTest {
                 self.focused = info.label.clone();
             }
         }
+        output
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
+        let output = self.draw(events);
         fn labels(shape: egui::Shape, output: &mut Vec<(String, Pos2)>) {
             match shape {
                 egui::Shape::Text(text) => output.push((
@@ -764,30 +769,117 @@ fn narrow_sidebar_supports_keyboard_recall_pan_and_tab_switching() {
 }
 
 #[test]
-fn compact_framing_keeps_six_saved_slots_and_both_zoom_buttons_on_screen() {
+fn compact_framing_keeps_complete_thumbnails_and_zoom_controls_in_view() {
+    fn image_size(view: &mut ViewTest, output: &egui::FullOutput, slot: usize) -> Vec2 {
+        let id = view
+            .state
+            .ptz_presets
+            .thumbnail(slot, &view.ctx)
+            .unwrap()
+            .id();
+        let meshes = view
+            .ctx
+            .tessellate(output.shapes.clone(), output.pixels_per_point);
+        let (clip, mesh) = meshes
+            .iter()
+            .find_map(|primitive| match &primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == id => {
+                    Some((primitive.clip_rect, mesh))
+                }
+                _ => None,
+            })
+            .expect("preset thumbnail should be painted");
+        let bounds = mesh.calc_bounds();
+        assert!(
+            clip.contains_rect(bounds),
+            "thumbnail clipped: {bounds:?} in {clip:?}"
+        );
+        let mut uv = Rect::NOTHING;
+        for vertex in &mesh.vertices {
+            uv.extend_with(vertex.uv);
+        }
+        assert!(
+            uv.min.x <= 0.01 && uv.min.y <= 0.01 && uv.max.x >= 0.99 && uv.max.y >= 0.99,
+            "thumbnail must show the entire saved frame, sampled {uv:?}"
+        );
+        bounds.size()
+    }
+
     let dir = TestDir::new();
     let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    // Space left by the camera header and margins in the 760 x 500 workspace.
+    view.width = 252.0;
+    view.height = 360.0;
     for slot in 0..6 {
+        let image = ColorImage::new(THUMBNAIL_SIZE, Color32::GREEN);
         view.state
             .ptz_presets
-            .apply(&view.controller, slot, PresetAction::Save(None))
+            .apply(&view.controller, slot, PresetAction::Save(Some(image)))
             .unwrap();
+        if slot == 1 {
+            for _ in 0..3 {
+                view.frame(Vec::new());
+            }
+            let output = view.draw(Vec::new());
+            let text = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|item| match &item.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing header text {label}"))
+            };
+            let title = text("Presets");
+            let add_label = text("Add position");
+            let add_button = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(button)
+                        if button.rect.contains(add_label.center())
+                            && button.rect.height() >= 30.0
+                            && button.rect.height() <= 32.0 =>
+                    {
+                        Some(button.rect)
+                    }
+                    _ => None,
+                })
+                .expect("painted Add position button");
+            assert!(
+                add_button.left() - title.right() >= 12.0,
+                "title touches Add position: {title:?} and {add_button:?}"
+            );
+            let size = image_size(&mut view, &output, 0);
+            assert!(
+                size.x >= 104.0 && size.y >= 58.0,
+                "two-slot preview: {size:?}"
+            );
+        }
     }
-    // Remaining sidebar space after the source header and margins in a 760x500 window.
-    view.height = 360.0;
+
     for (width, columns) in [(252.0, 3), (318.0, 4)] {
         view.width = width;
         for _ in 0..4 {
             view.frame(Vec::new());
         }
-        let labels = view.frame(Vec::new());
-        let marks: Vec<_> = labels
-            .iter()
-            .filter(|(label, _)| label == "Saved")
-            .map(|(_, p)| *p)
+        let output = view.draw(Vec::new());
+        let positions: Vec<_> = (0..6)
+            .map(|slot| {
+                let size = image_size(&mut view, &output, slot);
+                assert!(
+                    size.x >= 64.0 && size.y >= 36.0,
+                    "six-slot preview: {size:?}"
+                );
+                view.label_center(&view.state.ptz_presets.name(slot), 0)
+            })
             .collect();
-        assert_eq!(marks.len(), 6);
-        assert!(marks[columns - 1].y == marks[0].y && marks[columns].y > marks[0].y);
+        assert!(
+            positions[columns - 1].y == positions[0].y && positions[columns].y > positions[0].y
+        );
         let reset = view.label_center("Reset view", 0);
         let plus = view.label_center("+", 0);
         let minus = view.label_center("-", 0);

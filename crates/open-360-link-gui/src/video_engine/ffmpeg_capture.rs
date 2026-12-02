@@ -46,7 +46,17 @@ pub(super) fn devices() -> Vec<CaptureDevice> {
 fn directshow_devices(list: &str) -> Vec<CaptureDevice> {
     let mut result = Vec::new();
     let mut video = false;
+    let mut legacy_video_section = false;
     for line in list.lines() {
+        if line.contains("DirectShow video devices") {
+            legacy_video_section = true;
+            continue;
+        }
+        if line.contains("DirectShow audio devices") {
+            legacy_video_section = false;
+            video = false;
+            continue;
+        }
         if line.contains("Alternative name") {
             if video {
                 if let Some(input) = line.split('"').nth(1) {
@@ -67,7 +77,7 @@ fn directshow_devices(list: &str) -> Vec<CaptureDevice> {
             }
             video = false;
         } else if line.contains('"') {
-            video = line.trim_end().ends_with("(video)");
+            video = legacy_video_section || line.trim_end().ends_with("(video)");
         }
     }
     result
@@ -136,19 +146,35 @@ pub(super) fn run(
     }
     let mut error = "No supported capture mode was available.".to_owned();
     for mode in modes {
-        if stream.stopped() {
-            return Ok(());
-        }
-        match attempt(device, mode, stream) {
-            Ok(()) => return Ok(()),
-            Err(message) => error = message,
+        #[cfg(target_os = "linux")]
+        let input_options: &[&[&str]] = &[&["-input_format", "mjpeg"], &[]];
+        #[cfg(target_os = "windows")]
+        let input_options: &[&[&str]] = &[&[]];
+        for options in input_options {
+            if stream.stopped() {
+                return Ok(());
+            }
+            *stream.state.lock().unwrap() = (super::CaptureStatus::Starting, None);
+            match attempt(device, mode, stream, options) {
+                Ok(()) => return Ok(()),
+                Err(message) => {
+                    // A recording ends at a gap; a retry may negotiate a different format.
+                    stream.recording.lock().unwrap().take();
+                    error = message;
+                }
+            }
         }
     }
     Err(error)
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn attempt(device: &CaptureDevice, mode: Format, stream: &Stream) -> Result<(), String> {
+fn attempt(
+    device: &CaptureDevice,
+    mode: Format,
+    stream: &Stream,
+    input_options: &[&str],
+) -> Result<(), String> {
     let mut cmd = ffmpeg_command();
     cmd.args(["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]);
     #[cfg(target_os = "linux")]
@@ -163,11 +189,11 @@ fn attempt(device: &CaptureDevice, mode: Format, stream: &Stream) -> Result<(), 
         if !devices().contains(device) {
             return Err("The selected Link was disconnected.".into());
         }
-        cmd.stdin(file)
-            .args(["-f", "v4l2", "-input_format", "mjpeg"]);
+        cmd.stdin(file).args(["-f", "v4l2"]);
     }
     #[cfg(target_os = "windows")]
     cmd.stdin(Stdio::null()).args(["-f", "dshow"]);
+    cmd.args(input_options);
     cmd.args([
         "-framerate",
         &mode.fps.to_string(),

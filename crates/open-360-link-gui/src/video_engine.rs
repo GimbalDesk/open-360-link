@@ -5,8 +5,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
 mod ffmpeg_capture;
@@ -170,7 +170,7 @@ struct Frame {
 struct Stream {
     stop: AtomicBool,
     state: Mutex<(CaptureStatus, Option<Arc<Frame>>)>,
-    recording_stdin: Mutex<Option<(ChildStdin, Format)>>,
+    recording: Mutex<Option<mpsc::SyncSender<Arc<Frame>>>>,
 }
 
 impl Stream {
@@ -178,7 +178,7 @@ impl Stream {
         Self {
             stop: false.into(),
             state: Mutex::new((status, None)),
-            recording_stdin: Mutex::new(None),
+            recording: Mutex::new(None),
         }
     }
     fn stopped(&self) -> bool {
@@ -188,10 +188,10 @@ impl Stream {
         if self.stopped() {
             return;
         }
-        if let Some((stdin, recording_mode)) = &mut *self.recording_stdin.lock().unwrap() {
-            if *recording_mode == mode {
-                let _ = pixels.write_rgb(stdin);
-            }
+        let frame = Arc::new(Frame { mode, pixels });
+        if let Some(sender) = self.recording.lock().unwrap().as_ref() {
+            // A slow encoder must never stall live preview or a capture restart.
+            let _ = sender.try_send(Arc::clone(&frame));
         }
         *self.state.lock().unwrap() = (
             CaptureStatus::Live {
@@ -199,9 +199,15 @@ impl Stream {
                 height: mode.height,
                 fps: mode.fps,
             },
-            Some(Arc::new(Frame { mode, pixels })),
+            Some(frame),
         );
     }
+}
+
+struct Recording {
+    process: Child,
+    writer: std::thread::JoinHandle<std::io::Result<()>>,
+    path: PathBuf,
 }
 
 pub struct VideoPreviewEngine {
@@ -210,10 +216,9 @@ pub struct VideoPreviewEngine {
     requested: Format,
     stream: Arc<Stream>,
     worker: Option<std::thread::JoinHandle<()>>,
-    recording_child: Option<Child>,
-    recording_path: Option<PathBuf>,
+    recording: Option<Recording>,
     texture_handle: Option<TextureHandle>,
-    rendered: Option<(Arc<Frame>, ColorImage)>,
+    rendered: Option<(Arc<Frame>, Arc<ColorImage>)>,
     last_effects_key: (FilterMode, bool, u8),
 }
 
@@ -240,8 +245,7 @@ impl VideoPreviewEngine {
             },
             stream: Arc::new(Stream::new(CaptureStatus::Idle)),
             worker: None,
-            recording_child: None,
-            recording_path: None,
+            recording: None,
             texture_handle: None,
             rendered: None,
             last_effects_key: (FilterMode::None, false, 0),
@@ -271,9 +275,6 @@ impl VideoPreviewEngine {
     }
     pub fn active_capture_device(&self) -> Option<&str> {
         self.active_device.as_deref()
-    }
-    pub fn is_using_physical_capture(&self) -> bool {
-        self.active_device.is_some()
     }
     pub fn has_live_physical_frame(&self) -> bool {
         matches!(self.capture_status(), CaptureStatus::Live { .. })
@@ -334,6 +335,7 @@ impl VideoPreviewEngine {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             let result = ffmpeg_capture::run(&device, mode, &stream);
             if !stream.stopped() {
+                stream.recording.lock().unwrap().take();
                 *stream.state.lock().unwrap() = (
                     CaptureStatus::Failed(
                         result
@@ -354,7 +356,7 @@ impl VideoPreviewEngine {
 
     pub fn stop_physical_capture(&mut self) {
         self.stream.stop.store(true, Ordering::Release);
-        if self.recording_child.is_some() {
+        if self.recording.is_some() {
             let _ = self.stop_recording();
         }
         self.stream = Arc::new(Stream::new(CaptureStatus::Idle));
@@ -385,12 +387,12 @@ impl VideoPreviewEngine {
         {
             return self.texture_handle.clone();
         }
-        let image = frame.pixels.color_image(frame.mode, state);
+        let image = Arc::new(frame.pixels.color_image(frame.mode, state));
         if let Some(texture) = self.texture_handle.as_mut() {
-            texture.set(image.clone(), TextureOptions::LINEAR);
+            texture.set(Arc::clone(&image), TextureOptions::LINEAR);
         } else {
             self.texture_handle =
-                Some(ctx.load_texture("link_preview", image.clone(), TextureOptions::LINEAR));
+                Some(ctx.load_texture("link_preview", Arc::clone(&image), TextureOptions::LINEAR));
         }
         self.rendered = Some((frame, image));
         self.last_effects_key = key;
@@ -507,38 +509,60 @@ impl VideoPreviewEngine {
             .take()
             .ok_or_else(|| "Failed to open ffmpeg recorder stdin".to_string())?;
 
-        if let Ok(mut lock) = self.stream.recording_stdin.lock() {
-            *lock = Some((
-                stdin,
-                Format {
-                    width: w,
-                    height: h,
-                    fps,
-                },
-            ));
-        }
-        self.recording_child = Some(child);
-        self.recording_path = Some(path.clone());
+        let (sender, frames) = mpsc::sync_channel::<Arc<Frame>>(2);
+        // Include the current frame even when capture ends immediately after Record.
+        let first = self.stream.state.lock().unwrap().1.clone();
+        let writer = std::thread::spawn(move || {
+            let mut stdin = stdin;
+            for frame in first.into_iter().chain(frames) {
+                if frame.mode
+                    != (Format {
+                        width: w,
+                        height: h,
+                        fps,
+                    })
+                {
+                    break;
+                }
+                frame.pixels.write_rgb(&mut stdin)?;
+            }
+            stdin.flush()
+        });
+        *self.stream.recording.lock().unwrap() = Some(sender);
+        self.recording = Some(Recording {
+            process: child,
+            writer,
+            path: path.clone(),
+        });
         Ok(path)
     }
 
-    /// Stops an active video recording and finalizes the `.mp4` file.
+    /// Finalize pending frames, including a recording whose camera disconnected.
     pub fn stop_recording(&mut self) -> Result<PathBuf, String> {
-        if let Ok(mut lock) = self.stream.recording_stdin.lock() {
-            if let Some((mut stdin, _)) = lock.take() {
-                let _ = stdin.flush();
+        self.stream.recording.lock().unwrap().take();
+        let Some(mut recording) = self.recording.take() else {
+            return Err("No active recording to stop.".into());
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(exit) = recording.process.try_wait().map_err(|e| e.to_string())? {
+                break exit;
             }
-        }
-        if let Some(mut child) = self.recording_child.take() {
-            let status = child.wait().map_err(|e| e.to_string())?;
-            if !status.success() {
-                self.recording_path.take();
-                return Err("FFmpeg could not finish the recording.".into());
+            if Instant::now() >= deadline {
+                let _ = recording.process.kill();
+                break recording.process.wait().map_err(|e| e.to_string())?;
             }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        recording
+            .writer
+            .join()
+            .map_err(|_| "Recording writer stopped.".to_string())?
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("FFmpeg could not finish the recording.".into());
         }
-        self.recording_path
-            .take()
-            .ok_or_else(|| "No active recording to stop".to_string())
+        Ok(recording.path)
     }
 }
 
@@ -690,6 +714,39 @@ mod preset_preview_tests {
         );
         assert!(engine.latest_thumbnail().is_none());
         assert!(!engine.latest_frame_from(None));
+    }
+
+    #[test]
+    #[ignore = "requires an FFmpeg installation with libx264"]
+    fn stopping_capture_finalizes_a_decodable_recording() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut engine = VideoPreviewEngine::idle();
+        let mode = Format {
+            width: 16,
+            height: 8,
+            fps: 30,
+        };
+        engine.active_device = Some("selected".into());
+        engine
+            .stream
+            .publish(mode, Pixels::Rgb(vec![100; 16 * 8 * 3]));
+        let path = engine.start_recording(directory.path()).unwrap();
+        engine
+            .stream
+            .publish(mode, Pixels::Rgb(vec![200; 16 * 8 * 3]));
+        engine.stop_physical_capture();
+        let output = ffmpeg_command()
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-f", "null", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(engine.capture_status(), CaptureStatus::Idle);
     }
 
     #[test]

@@ -532,39 +532,11 @@ fn render_effects_tab<T: UvcControlTransport>(
         if reset_heading(
             ui,
             "Image adjustments",
-            "Reset image",
-            "Reset color settings",
+            "All auto",
+            "Use automatic exposure, white balance and focus with neutral exposure compensation",
             theme,
         ) {
-            state.auto_exposure = true;
-            state.ev_compensation = 0.0_f32;
-            state.auto_focus = true;
-            state.auto_white_balance = true;
-            state.wb_kelvin = 5000;
-            state.brightness = 50;
-            state.contrast = 50;
-            state.saturation = 50;
-            state.sharpness = 50;
-            state.hdr_enabled = false;
-            state.spline_points = vec![
-                (0.0_f32, 0.0_f32),
-                (0.33_f32, 0.33_f32),
-                (0.67_f32, 0.67_f32),
-                (1.0_f32, 1.0_f32),
-            ];
-
-            let _ = ctrl.set_auto_exposure(true);
-            let _ = ctrl.set_exposure_compensation(0.0_f32);
-            let _ = ctrl.set_auto_focus(true);
-            let _ = ctrl.set_auto_white_balance(true);
-            let _ = ctrl.set_white_balance_temperature(5000);
-            let _ = ctrl.set_brightness(50);
-            let _ = ctrl.set_contrast(50);
-            let _ = ctrl.set_saturation(50);
-            let _ = ctrl.set_sharpness(50);
-            let _ = ctrl.set_hdr(false);
-            let curve = build_exposure_curve(&state.spline_points, 1, 100);
-            let _ = ctrl.set_exposure_curve(&curve);
+            crate::all_auto::apply(ctrl, state);
         }
 
         ui.add_space(6.0_f32);

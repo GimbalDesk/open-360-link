@@ -1,3 +1,4 @@
+mod all_auto;
 mod compact;
 mod framing;
 mod image_profiles;

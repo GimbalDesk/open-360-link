@@ -34,8 +34,14 @@ pub(crate) fn read<T: UvcControlTransport>(
     let focus = ctrl.get_focus().ok();
     let power_line_frequency = ctrl.get_power_line_frequency().ok();
     let roll = ctrl.get_roll().ok();
+    let camera_filter = if ctrl.model().supports_hardware_filter() {
+        ctrl.get_filter().ok()
+    } else {
+        None
+    };
     let audio_noise_reduction = ctrl.get_audio_noise_reduction().ok();
     (info, move |state| {
+        state.camera_filter = camera_filter;
         if let Some(ptz) = ptz_version_and_angles {
             state.pan_deg = (ptz.pan as f32 / 10.0_f32).clamp(-130.0_f32, 130.0_f32);
             state.tilt_deg = (ptz.tilt as f32 / 10.0_f32).clamp(-90.0_f32, 90.0_f32);

@@ -107,7 +107,7 @@ enum Pixels {
 }
 
 impl Pixels {
-    fn color_image(&self, mode: Format, state: &CameraAppState) -> ColorImage {
+    fn color_image(&self, mode: Format, state: &CameraAppState, filter: FilterMode) -> ColorImage {
         let size = [mode.width, mode.height];
         let mut image = match self {
             #[cfg(any(test, not(target_os = "macos")))]
@@ -121,7 +121,7 @@ impl Pixels {
                     .collect(),
             },
         };
-        if state.filter_mode != FilterMode::None || state.makeup_enabled {
+        if filter != FilterMode::None || state.makeup_enabled {
             let weight = if state.makeup_enabled {
                 state.makeup_intensity as f32 / 100.0
             } else {
@@ -139,7 +139,7 @@ impl Pixels {
                     p.g += 0.035 * weight;
                     p.b += 0.035 * weight;
                 }
-                apply_filter_lut(&mut p, state.filter_mode);
+                apply_filter_lut(&mut p, filter);
                 *color = p.to_color32();
             }
         }
@@ -373,10 +373,22 @@ impl VideoPreviewEngine {
             && self.has_live_physical_frame()
     }
 
+    fn preview_filter(&self, state: &CameraAppState) -> FilterMode {
+        if state.filter_mode != FilterMode::None && self.devices.iter().any(|device| {
+            self.active_capture_device() == Some(device.input.as_str())
+                && device.pid == open_360_link_protocol::pids::LINK_1
+        }) {
+            state.filter_mode
+        } else {
+            FilterMode::None
+        }
+    }
+
     pub fn render_frame(&mut self, ctx: &Context, state: &CameraAppState) -> Option<TextureHandle> {
         let frame = self.stream.state.lock().unwrap().1.clone()?;
+        let filter = self.preview_filter(state);
         let key = (
-            state.filter_mode,
+            filter,
             state.makeup_enabled,
             state.makeup_intensity,
         );
@@ -388,7 +400,7 @@ impl VideoPreviewEngine {
         {
             return self.texture_handle.clone();
         }
-        let image = Arc::new(frame.pixels.color_image(frame.mode, state));
+        let image = Arc::new(frame.pixels.color_image(frame.mode, state, filter));
         if let Some(texture) = self.texture_handle.as_mut() {
             texture.set(Arc::clone(&image), TextureOptions::LINEAR);
         } else {
@@ -429,7 +441,7 @@ impl VideoPreviewEngine {
             .1
             .clone()
             .ok_or("Wait for a live Link frame before taking a photo.")?;
-        let image = frame.pixels.color_image(frame.mode, state);
+        let image = frame.pixels.color_image(frame.mode, state, self.preview_filter(state));
         let rgb: Vec<_> = image
             .pixels
             .iter()
@@ -671,6 +683,38 @@ mod preset_preview_tests {
             engine.capture_device_for(&a, &[a.clone()]),
             Some("DirectShow Link")
         );
+    }
+
+    #[test]
+    fn only_original_link_frames_receive_a_software_filter_in_previews_and_photos() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let state = CameraAppState {
+            filter_mode: FilterMode::Warm,
+            ..Default::default()
+        };
+        let mut engine = VideoPreviewEngine::idle();
+        let plain = [100, 120, 140];
+        for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
+            let input = model.display_name().to_owned();
+            engine.devices = vec![CaptureDevice {
+                input: input.clone(),
+                vid: open_360_link_protocol::INSTA360_VENDOR_ID,
+                pid: model.pid(),
+                address: None,
+            }];
+            engine.active_device = Some(input);
+            engine.stream.publish(Format { width: 1, height: 1, fps: 30 }, Pixels::Rgb(plain.to_vec()));
+            let _ = ctx.run(Default::default(), |ctx| {
+                assert!(engine.render_frame(ctx, &state).is_some());
+            });
+            let color = engine.rendered.as_ref().unwrap().1.pixels[0];
+            let pixel = [color.r(), color.g(), color.b()];
+            assert_eq!(pixel == plain, model != CameraModel::Link);
+            let path = engine.save_screenshot(dir.path(), &state).unwrap();
+            let photo = image::open(path).unwrap().to_rgb8();
+            assert_eq!(photo.get_pixel(0, 0).0, pixel);
+        }
     }
 
     #[test]

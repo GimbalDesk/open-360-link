@@ -235,7 +235,9 @@ pub struct CameraAppState {
     pub makeup_enabled: bool,
     pub makeup_intensity: u8, // 0..100
     pub filter_dropdown_open: bool,
+    /// Host-side filter for the original Link preview and screenshots.
     pub filter_mode: FilterMode,
+    pub camera_filter: Option<FilterMode>,
 
     // More Tab state (`MoreSettings.qml`)
     pub enable_all_gestures: bool,
@@ -507,6 +509,7 @@ impl Default for CameraAppState {
             makeup_intensity: 45,
             filter_dropdown_open: true,
             filter_mode: FilterMode::None,
+            camera_filter: None,
 
             enable_all_gestures: true,
             use_gesture_palm: true,

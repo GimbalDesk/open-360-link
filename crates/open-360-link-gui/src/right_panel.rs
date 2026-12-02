@@ -823,10 +823,18 @@ fn render_effects_tab<T: UvcControlTransport>(
         });
     }
 
-    // Card 3: `Makeup` (`ImageBeauty.qml`)
-    // ------------------------------------------------------------------------
-    ui.add_space(10.0_f32);
+    if ctrl.model().supports_hardware_filter() {
+        ui.add_space(10.);
+        section(ui, theme, |ui| {
+            ins_section_header(ui, "Camera filter", theme, None);
+            render_filter_picker(ui, state, ctrl);
+        });
+    }
+
+    ui.add_space(10.);
     section(ui, theme, |ui| {
+        ins_section_header(ui, "Preview effects", theme, None);
+        ui.weak("Applies to this preview and its screenshots.");
         setting_toggle(
             ui,
             "Skin retouching",
@@ -848,43 +856,62 @@ fn render_effects_tab<T: UvcControlTransport>(
                 theme,
             );
         }
+        if ctrl.model() == CameraModel::Link {
+            ui.add_space(6.);
+            ui.label("Color filter");
+            render_filter_picker(ui, state, ctrl);
+        }
     });
+}
 
-    // ------------------------------------------------------------------------
-    // Card 4: `Filter` (`ImageFilter.qml`)
-    // ------------------------------------------------------------------------
-    ui.add_space(10.0_f32);
-    section(ui, theme, |ui| {
-        ins_section_header(ui, "Filter", theme, None);
-        ui.add_space(6.0_f32);
+fn render_filter_picker<T: UvcControlTransport>(
+    ui: &mut Ui,
+    state: &mut CameraAppState,
+    ctrl: &Insta360CameraController<T>,
+) {
+    const FILTERS: [(FilterMode, &str); 9] = [
+        (FilterMode::None, "None"),
+        (FilterMode::Style1, "Neon"),
+        (FilterMode::Style2, "Vintage 1"),
+        (FilterMode::Amber, "Vintage 2"),
+        (FilterMode::Film1, "Daylight"),
+        (FilterMode::Fresh, "Clear"),
+        (FilterMode::Film2, "Portrait"),
+        (FilterMode::Cool, "Cool"),
+        (FilterMode::Warm, "Warm"),
+    ];
 
-        const FILTERS: [(FilterMode, &str); 9] = [
-            (FilterMode::None, "None"),
-            (FilterMode::Style1, "Neon"),
-            (FilterMode::Style2, "Vintage 1"),
-            (FilterMode::Amber, "Vintage 2"),
-            (FilterMode::Film1, "Daylight"),
-            (FilterMode::Fresh, "Clear"),
-            (FilterMode::Film2, "Portrait"),
-            (FilterMode::Cool, "Cool"),
-            (FilterMode::Warm, "Warm"),
-        ];
-
-        let current = FILTERS.iter().find(|(mode, _)| state.filter_mode == *mode);
-        egui::ComboBox::from_id_salt("image_filter")
-            .width(ui.available_width())
-            .selected_text(current.map_or("None", |(_, label)| *label))
-            .show_ui(ui, |ui| {
-                for (mode, label) in FILTERS {
-                    if ui
-                        .selectable_value(&mut state.filter_mode, mode, label)
-                        .changed()
-                    {
-                        let _ = ctrl.set_filter(mode);
+    let hardware = ctrl.model().supports_hardware_filter();
+    let current = if hardware {
+        state.camera_filter
+    } else {
+        Some(state.filter_mode)
+    };
+    let label = FILTERS
+        .iter()
+        .find(|(mode, _)| Some(*mode) == current)
+        .map_or("Choose filter", |(_, label)| *label);
+    egui::ComboBox::from_id_salt("image_filter")
+        .width(ui.available_width())
+        .height(320.)
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for (mode, label) in FILTERS {
+                let active = current == Some(mode);
+                if ui.selectable_label(active, label).clicked() && !active {
+                    if hardware {
+                        match ctrl.set_filter(mode) {
+                            Ok(()) => state.camera_filter = Some(mode),
+                            Err(err) => state.show_toast(
+                                format!("Couldn’t apply camera filter: {err}"), true,
+                            ),
+                        }
+                    } else {
+                        state.filter_mode = mode;
                     }
                 }
-            });
-    });
+            }
+        });
 }
 
 // ============================================================================

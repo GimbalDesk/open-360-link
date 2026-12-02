@@ -1267,6 +1267,9 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     }
 
     pub fn get_filter(&self) -> Result<FilterMode, TransportError> {
+        if !self.model().supports_hardware_filter() {
+            return Err(TransportError::MissingUnit("hardware filter"));
+        }
         let sel = if self.is_hardware() {
             0x16 // `MacUVCCameraExtendController::GetFilter` (`0x10019bdbc`)
         } else {
@@ -1278,10 +1281,13 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             sel,
             1,
         )?;
-        Ok(FilterMode::from_u8(data.first().copied().unwrap_or(0)))
+        Ok(FilterMode::from_u8(read_prefix::<1>(&data)?[0]))
     }
 
     pub fn set_filter(&self, mode: FilterMode) -> Result<(), TransportError> {
+        if !self.model().supports_hardware_filter() {
+            return Err(TransportError::MissingUnit("hardware filter"));
+        }
         let sel = if self.is_hardware() {
             0x16 // `MacUVCCameraExtendController::SetFilter` (`0x10019bd4c`)
         } else {

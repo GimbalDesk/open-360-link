@@ -1049,3 +1049,39 @@ fn original_link_image_tab_saves_and_recalls_a_named_profile_after_restart() {
         4600
     );
 }
+
+#[test]
+fn image_tab_distinguishes_local_effects_from_camera_filters() {
+    use open_360_link_protocol::FilterMode;
+
+    for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
+        let dir = TestDir::new();
+        let mut view = ViewTest::new(dir.store(), model, true);
+        view.height = 2400.;
+        let (_, apply) = crate::device_state::read(&view.controller);
+        apply(&mut view.state);
+        view.click("Image", 0);
+        let labels = view.frame(Vec::new());
+        assert!(labels.iter().any(|(label, _)| label == "Preview effects"));
+        assert!(labels.iter().any(|(label, _)| label == "Skin retouching"));
+        assert_eq!(
+            labels.iter().any(|(label, _)| label == "Camera filter"),
+            model != CameraModel::Link
+        );
+        view.click("None", 0);
+        view.click("Neon", 0);
+        if model == CameraModel::Link {
+            assert_eq!(view.state.filter_mode, FilterMode::Style1);
+            assert!(view.controller.get_filter().is_err());
+            assert!(view.controller.set_filter(FilterMode::Style1).is_err());
+            let unit = view.controller.camera_info().unit_ids.extension_unit2_id;
+            assert!(view.controller.transport().command_log().iter().all(|(_, id, selector, _)| {
+                *id != unit || *selector != open_360_link_protocol::xu2_selectors::FILTER_MODE
+            }));
+        } else {
+            assert_eq!(view.state.filter_mode, FilterMode::None);
+            assert_eq!(view.controller.get_filter().unwrap(), FilterMode::Style1);
+            assert_eq!(view.state.camera_filter, Some(FilterMode::Style1));
+        }
+    }
+}

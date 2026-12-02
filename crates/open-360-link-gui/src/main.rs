@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
 use open_360_link_protocol::{
     CameraModel, DiscoveredCamera, Insta360CameraController,
-    MockCameraTransport, NusbTransport, PowerLineFrequency, VideoMode, VideoModeAuxData,
+    MockCameraTransport, PowerLineFrequency, VideoMode, VideoModeAuxData,
 };
 
 use crate::app_icon::AppIcon;
@@ -37,6 +37,22 @@ use crate::video_engine::VideoPreviewEngine;
 fn simulators_visible() -> bool {
     std::env::var("INSTA360_SIMULATOR")
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+struct ActiveCameraCommands {
+    moving: bool,
+    editing_tracking_zones: bool,
+}
+
+impl ActiveCameraCommands {
+    fn finish(self, outgoing: &Insta360CameraController<GuiTransport>) {
+        if self.moving {
+            let _ = outgoing.stop_pantilt_relative();
+        }
+        if self.editing_tracking_zones {
+            let _ = outgoing.exit_track_forbidden_area_setting();
+        }
+    }
 }
 
 /// Top-level application struct for Insta360 Link Controller.
@@ -73,7 +89,7 @@ impl Insta360App {
             DeviceSelection::Usb(camera) => Some(camera.clone()),
             DeviceSelection::Simulate(_) => None,
         };
-        self.startup.start(ctx, preferred);
+        self.discover_camera(ctx, preferred);
     }
 
     fn auto_select_insta360_video_feed(&mut self) {
@@ -101,51 +117,27 @@ impl Insta360App {
         }
     }
 
-    fn switch_camera(&mut self, selection: DeviceSelection) {
-        match selection.clone() {
-            DeviceSelection::Usb(cam) => match NusbTransport::open_by_info(cam.clone()) {
-                Ok(transport) => {
-                    self.startup.cancel();
-                    self.cancel_camera_motion();
-                    self.controller =
-                        Insta360CameraController::new(GuiTransport::Usb(transport));
-                    self.selected_device = selection;
-                    self.state.stream_initialized = false;
-                    self.video_engine.stop_physical_capture();
-                    self.sync_device_info();
-                    self.connect_presets();
-                    self.auto_select_insta360_video_feed();
-                    self.state
-                        .show_toast(format!("Connected to USB device: {}", cam.name), false);
-                }
-                Err(e) => {
-                    self.state
-                        .show_toast(format!("Failed to open camera: {}", e), true);
-                }
-            },
-            DeviceSelection::Simulate(model) => {
-                self.startup.cancel();
-                let mock = MockCameraTransport::new(model);
-                self.cancel_camera_motion();
-                self.controller = Insta360CameraController::new(GuiTransport::Mock(mock));
-                self.selected_device = selection;
-                self.state.stream_initialized = false;
-                self.video_engine.stop_physical_capture();
-                self.sync_device_info();
-                self.connect_presets();
-                if simulators_visible() {
-                    self.state.show_toast(format!("Switched to {} simulator", model.display_name()), false);
-                }
-            }
+    fn switch_to_simulator(&mut self, model: CameraModel) {
+        self.startup.cancel();
+        self.clear_camera_interaction().finish(&self.controller);
+        self.controller = Insta360CameraController::new(GuiTransport::Mock(MockCameraTransport::new(model)));
+        self.selected_device = DeviceSelection::Simulate(model);
+        self.video_engine.stop_physical_capture();
+        self.sync_device_info();
+        self.connect_presets();
+        if simulators_visible() {
+            self.state.show_toast(format!("Switched to {} simulator", model.display_name()), false);
         }
     }
 
-    fn cancel_camera_motion(&mut self) {
+    fn clear_camera_interaction(&mut self) -> ActiveCameraCommands {
+        let active = ActiveCameraCommands {
+            moving: self.state.last_ptz_cmd != (0, 0, 0, 0) || self.state.nudge_stop_at.is_some(),
+            editing_tracking_zones: self.state.show_pause_track_overlay,
+        };
+        self.state.stream_initialized = false;
         self.state.preview_drag = None;
         self.state.zoom_wheel.reset();
-        if self.state.last_ptz_cmd != (0, 0, 0, 0) || self.state.nudge_stop_at.is_some() {
-            let _ = self.controller.stop_pantilt_relative();
-        }
         self.state.pending_ptz_restore = None;
         self.state.nudge_stop_at = None;
         self.state.last_ptz_cmd = (0, 0, 0, 0);
@@ -154,6 +146,11 @@ impl Insta360App {
         self.state.ready_auto_track = false;
         self.state.last_track_poll = None;
         self.state.tracked_targets.clear();
+        self.state.ptz_presets.cancel_recall();
+        self.state.show_factory_reset_pop = false;
+        self.state.show_deskview_pitch_pop = false;
+        self.state.show_pause_track_overlay = false;
+        active
     }
 
     fn sync_device_info(&mut self) {
@@ -693,8 +690,10 @@ impl eframe::App for Insta360App {
             }
         }
 
-        self.state.ptz_presets.poll_confirmation(&self.controller, ctx);
-        self.sync_recalled_preset(ctx);
+        if self.has_camera_controls() {
+            self.state.ptz_presets.poll_confirmation(&self.controller, ctx);
+            self.sync_recalled_preset(ctx);
+        }
 
         // 4. Periodic hardware sync (`onGetVideoModeTimeOut` every 500ms)
         // IMPORTANT: Do NOT poll `GetTrackObjLists` (`XU1 0x14`) or `GetPanTiltAbsoluteValue` (`XU1 0x1a`)

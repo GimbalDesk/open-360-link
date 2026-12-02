@@ -234,6 +234,23 @@ fn hardware_errors_and_unconfirmed_changes_preserve_metadata_and_allow_retry() {
 }
 
 #[test]
+fn refreshing_an_open_usb_interface_keeps_the_pending_save_until_its_serial_is_available() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(TestCamera::new(MockCameraTransport::new(CameraModel::Link2), "usb-without-serial"));
+    let mut presets = PtzPresets::new(dir.store());
+    presets.connect(&ctrl, true, "");
+    *ctrl.transport().fail_status_in.lock().unwrap() = 2;
+    let thumbnail = ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE);
+    assert!(presets.apply(&ctrl, 2, PresetAction::Save(Some(thumbnail))).is_err());
+    presets.suspend();
+    assert!(matches!(presets.availability, PresetAvailability::Disconnected));
+    let flags = ctrl.get_preset_flags();
+    presets.resume_with_flags(&ctrl, "newly-read-serial", || flags);
+    assert!(presets.occupied(2));
+    assert!(presets.metadata(2).unwrap().thumbnail_rgb.is_some());
+}
+
+#[test]
 fn storage_read_and_write_failures_recover_without_overwriting_camera_slots() {
     let dir = TestDir::new();
     let ctrl = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link2));

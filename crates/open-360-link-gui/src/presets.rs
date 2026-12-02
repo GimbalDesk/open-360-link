@@ -175,40 +175,47 @@ impl PtzPresets {
         connected: bool,
         serial: &str,
     ) {
-        self.connect_with_flags(ctrl, connected, serial, || ctrl.get_preset_flags());
+        self.disconnect();
+        if connected {
+            self.resume_with_flags(ctrl, serial, || ctrl.get_preset_flags());
+        }
     }
 
-    pub(super) fn connect_with_flags<T: UvcControlTransport>(
-        &mut self,
-        ctrl: &Insta360CameraController<T>,
-        connected: bool,
-        serial: &str,
-        read_flags: impl FnOnce() -> Result<PresetFlag, TransportError>,
-    ) {
+    pub(super) fn suspend(&mut self) {
+        self.availability = PresetAvailability::Disconnected;
         self.flags = None;
-        // A USB address alone cannot identify the same camera after a disconnect.
-        if self.device_key.is_none() {
-            self.awaiting_confirmation.remove(&self.connection_key);
-        }
         self.camera_error = None;
         self.rename = None;
         self.confirm_delete = None;
         self.cancel_recall();
         self.textures = Default::default();
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        // A USB address alone cannot identify the same camera after a disconnect.
+        if self.device_key.is_none() {
+            self.awaiting_confirmation.remove(&self.connection_key);
+        }
+        self.suspend();
         self.device_key = None;
         self.connection_key.clear();
-        self.local_positions = connected && ctrl.model() == CameraModel::Link;
-        self.availability = if !connected {
-            PresetAvailability::Disconnected
-        } else if !ctrl.capabilities().has_physical_gimbal {
-            PresetAvailability::Unsupported
-        } else {
-            PresetAvailability::Ready
-        };
-        if matches!(self.availability, PresetAvailability::Ready) {
-            self.set_device_key(ctrl, serial);
-            self.refresh_with_flags(read_flags);
+        self.local_positions = false;
+    }
+
+    pub(super) fn resume_with_flags<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        serial: &str,
+        read_flags: impl FnOnce() -> Result<PresetFlag, TransportError>,
+    ) {
+        self.local_positions = ctrl.model() == CameraModel::Link;
+        if !ctrl.capabilities().has_physical_gimbal {
+            self.availability = PresetAvailability::Unsupported;
+            return;
         }
+        self.availability = PresetAvailability::Ready;
+        self.set_device_key(ctrl, serial);
+        self.refresh_with_flags(read_flags);
     }
 
     fn set_device_key<T: UvcControlTransport>(

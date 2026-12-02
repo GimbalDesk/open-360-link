@@ -1,5 +1,5 @@
 use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Ui, Vec2};
-use open_360_link_protocol::{list_connected_cameras, CameraModel, DiscoveredCamera, VideoMode};
+use open_360_link_protocol::{CameraModel, DiscoveredCamera, VideoMode};
 
 use crate::right_panel::render_right_settings_panel;
 use crate::state::VideoFormatPreset;
@@ -49,40 +49,6 @@ impl Insta360App {
             )
     }
 
-    fn refresh_cameras(&mut self, ctx: &egui::Context) {
-        if !self.has_camera_controls() {
-            self.begin_discovery(ctx);
-            return;
-        }
-        match list_connected_cameras() {
-            Err(error) => {
-                self.state
-                    .show_toast(format!("Could not find cameras: {error}"), true);
-                return;
-            }
-            Ok(cameras) => self.connected_cameras = cameras,
-        }
-        self.video_engine.refresh_capture_devices();
-        match &self.selected_device {
-            DeviceSelection::Usb(current) if self.connected_cameras.contains(current) => {
-                if self.state.device_info.serial_number.is_empty() {
-                    if let Ok(info) = self.controller.get_device_info() {
-                        self.state.device_info = info;
-                    }
-                }
-                self.state.ptz_presets.retry(&self.controller);
-                self.auto_select_insta360_video_feed();
-            }
-            _ => {
-                if let Some(first) = self.connected_cameras.first().cloned() {
-                    self.switch_camera(DeviceSelection::Usb(first));
-                } else {
-                    self.switch_camera(DeviceSelection::Simulate(CameraModel::Link2));
-                }
-            }
-        }
-    }
-
     fn camera_header(&mut self, ui: &mut Ui, theme: &InsTheme) {
         ui.horizontal(|ui| {
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(38.), Sense::hover());
@@ -112,17 +78,21 @@ impl Insta360App {
                         for cam in self.connected_cameras.clone() {
                             let name = camera_label(&cam, &self.connected_cameras);
                             let selection = DeviceSelection::Usb(cam.clone());
+                            let selected = self.selected_device == selection;
                             if ui
-                                .selectable_label(self.selected_device == selection, name)
+                                .add_enabled(
+                                    !self.state.is_recording && self.startup.can_start(),
+                                    egui::SelectableLabel::new(selected, name),
+                                )
+                                .on_disabled_hover_text(if self.state.is_recording {
+                                    "Stop recording to switch cameras"
+                                } else {
+                                    "Waiting for camera discovery"
+                                })
                                 .clicked()
-                                && self.selected_device != selection
+                                && !selected
                             {
-                                if self.has_camera_controls() {
-                                    self.switch_camera(selection);
-                                } else if self.startup.can_start() {
-                                    self.startup.cancel();
-                                    self.startup.start(ui.ctx(), Some(cam));
-                                }
+                                self.discover_camera(ui.ctx(), Some(cam));
                             }
                         }
                         if simulators_visible() {
@@ -130,16 +100,22 @@ impl Insta360App {
                                 [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C]
                             {
                                 if ui
-                                    .button(format!("{} simulator", model.display_name()))
+                                    .add_enabled(
+                                        !self.state.is_recording,
+                                        egui::Button::new(format!(
+                                            "{} simulator",
+                                            model.display_name()
+                                        )),
+                                    )
                                     .clicked()
                                 {
-                                    self.switch_camera(DeviceSelection::Simulate(model));
+                                    self.switch_to_simulator(model);
                                     ui.close_menu();
                                 }
                             }
                         }
                         if ui.button("Refresh cameras").clicked() {
-                            self.refresh_cameras(ui.ctx());
+                            self.begin_discovery(ui.ctx());
                             ui.close_menu();
                         }
                     })
@@ -192,7 +168,7 @@ impl Insta360App {
                             )
                             .clicked()
                         {
-                            self.refresh_cameras(ctx);
+                            self.begin_discovery(ctx);
                         }
                     }
                     return;
@@ -442,7 +418,7 @@ impl Insta360App {
                 if let Some(action) = action {
                     if ui.button(action).clicked() {
                         if self.state.preview_open {
-                            self.refresh_cameras(ui.ctx());
+                            self.begin_discovery(ui.ctx());
                         } else {
                             self.toggle_preview(ui.ctx());
                         }

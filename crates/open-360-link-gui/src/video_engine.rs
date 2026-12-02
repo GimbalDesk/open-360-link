@@ -246,6 +246,21 @@ impl VideoPreviewEngine {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn live_fixture(camera: &DiscoveredCamera) -> (Self, Vec<CaptureDevice>) {
+        let device = CaptureDevice {
+            input: "\0in-memory Link".into(),
+            vid: camera.vendor_id,
+            pid: camera.product_id,
+            address: Some((camera.bus_number, camera.device_address)),
+        };
+        let mut engine = Self::idle();
+        engine.active_device = Some(device.input.clone());
+        engine.devices = vec![device.clone()];
+        engine.stream.publish(Format { width: 16, height: 8, fps: 30 }, Pixels::Rgb(vec![100; 16 * 8 * 3]));
+        (engine, vec![device])
+    }
+
     pub fn set_capture_format(&mut self, width: usize, height: usize, fps: u32) {
         let new = Format {
             width: width.clamp(1, 8192),
@@ -275,10 +290,6 @@ impl VideoPreviewEngine {
     }
     pub fn has_live_physical_frame(&self) -> bool {
         matches!(self.capture_status(), CaptureStatus::Live { .. })
-    }
-
-    pub fn refresh_capture_devices(&mut self) {
-        self.devices = Self::discover_capture_devices();
     }
 
     pub(super) fn discover_capture_devices() -> Vec<CaptureDevice> {
@@ -811,7 +822,7 @@ mod preset_preview_tests {
         app.state.nudge_stop_at = Some(Instant::now());
         app.state.last_ptz_cmd = (4, 1, 4, -1);
         app.state.joystick_dragging = true;
-        app.switch_camera(DeviceSelection::Simulate(CameraModel::Link2C));
+        app.switch_to_simulator(CameraModel::Link2C);
         assert!(app.state.pending_ptz_restore.is_none());
         assert!(app.state.nudge_stop_at.is_none());
         assert_eq!(app.state.last_ptz_cmd, (0, 0, 0, 0));

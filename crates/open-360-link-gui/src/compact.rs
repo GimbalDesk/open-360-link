@@ -311,13 +311,7 @@ impl Insta360App {
             zoom = (zoom + 0.25).min(4.0);
         }
         if zoom != original {
-            self.state.ptz_presets.cancel_recall();
-            match self.controller.set_zoom((zoom * 100.0).round() as u16) {
-                Ok(()) => self.state.zoom_x = zoom,
-                Err(e) => self
-                    .state
-                    .show_toast(format!("Could not change zoom: {e}"), true),
-            }
+            self.state.set_manual_zoom(&self.controller, zoom);
         }
         ui.label(format!("{:.2}×", self.state.zoom_x));
     }

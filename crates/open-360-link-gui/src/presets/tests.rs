@@ -1021,8 +1021,7 @@ fn recall_confirms_the_slot_before_restoring_zoom_and_respects_manual_zoom() {
         .apply(&ctrl, 2, PresetAction::Recall)
         .unwrap();
     let due = state.ptz_presets.readback_at().unwrap();
-    state.zoom_x = 3.0;
-    state.apply_manual_zoom(&ctrl);
+    state.set_manual_zoom(&ctrl, 3.0);
     assert!(state.ptz_presets.poll_recall(&ctrl, due).unwrap().is_none());
     assert_eq!(ctrl.get_zoom().unwrap(), 300);
 }

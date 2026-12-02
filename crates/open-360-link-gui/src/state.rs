@@ -258,6 +258,7 @@ pub struct CameraAppState {
 
     // Real-time hardware sync, continuous PTZ velocity, and AI target polling
     pub stream_initialized: bool,
+    pub zoom_wheel: crate::wheel_zoom::ZoomWheel,
     pub preview_drag: Option<crate::framing::PreviewDrag>,
     pub joystick_dragging: bool,
     pub last_ptz_cmd: (u8, i8, u8, i8),
@@ -526,6 +527,7 @@ impl Default for CameraAppState {
             low_resolution_mode: false,
 
             stream_initialized: false,
+            zoom_wheel: Default::default(),
             preview_drag: None,
             joystick_dragging: false,
             last_ptz_cmd: (0, 0, 0, 0),
@@ -541,9 +543,15 @@ impl Default for CameraAppState {
 }
 
 impl CameraAppState {
-    pub fn apply_manual_zoom<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+    pub fn set_manual_zoom<T: UvcControlTransport>(
+        &mut self, ctrl: &Insta360CameraController<T>, zoom: f32,
+    ) {
         self.ptz_presets.cancel_recall();
-        let _ = ctrl.set_zoom((self.zoom_x * 100.0) as u16);
+        let percent = (zoom.clamp(1.0, 4.0) * 100.0).round() as u16;
+        match ctrl.set_zoom(percent) {
+            Ok(()) => self.zoom_x = percent as f32 / 100.0,
+            Err(error) => self.show_toast(format!("Couldn't change zoom: {error}"), true),
+        }
     }
 
     pub fn load() -> Self {

@@ -361,13 +361,12 @@ fn render_view_tab<T: UvcControlTransport>(
         ) {
             state.pan_deg = 0.0_f32;
             state.tilt_deg = 0.0_f32;
-            state.zoom_x = 1.0_f32;
             state.host_ptz_x = 0.5_f32;
             state.host_ptz_y = 0.5_f32;
             if gimbal {
                 let _ = ctrl.reset_gimbal();
             }
-            state.apply_manual_zoom(ctrl);
+            state.set_manual_zoom(ctrl, 1.0);
         }
 
         if !compact {
@@ -1459,8 +1458,7 @@ fn render_zoom_rocker<T: UvcControlTransport>(
             egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), hint)
         });
         if response.clicked() {
-            state.zoom_x = next;
-            state.apply_manual_zoom(ctrl);
+            state.set_manual_zoom(ctrl, next);
         }
     }
 }

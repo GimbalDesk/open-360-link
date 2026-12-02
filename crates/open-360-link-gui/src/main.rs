@@ -8,6 +8,7 @@ mod state;
 mod theme;
 mod transport;
 mod video_engine;
+mod wheel_zoom;
 mod workspace;
 mod workspace_controls;
 
@@ -147,6 +148,7 @@ impl Insta360App {
 
     fn cancel_camera_motion(&mut self) {
         self.state.preview_drag = None;
+        self.state.zoom_wheel.reset();
         if self.state.last_ptz_cmd != (0, 0, 0, 0) || self.state.nudge_stop_at.is_some() {
             let _ = self.controller.stop_pantilt_relative();
         }
@@ -388,7 +390,7 @@ impl Insta360App {
         if (prev_mode == VideoMode::DeskView || prev_mode == VideoMode::OverheadShot)
             && mode_to_set == VideoMode::Normal
         {
-            self.state.apply_manual_zoom(&self.controller);
+            self.state.set_manual_zoom(&self.controller, self.state.zoom_x);
             self.state.pending_ptz_restore = Some((
                 Instant::now() + Duration::from_millis(800),
                 (self.state.pan_deg * 3600.0_f32) as i32,
@@ -419,14 +421,16 @@ impl Insta360App {
         // Mouse interaction response on video rect
         let video_response = ui.interact(video_rect, ui.id().with("video_canvas"), egui::Sense::click_and_drag());
 
-        // Interactive mouse wheel zoom (WheelHandler)
         if video_response.hovered() {
-            let scroll_delta = ui.input(|i| i.raw_scroll_delta.y);
-            if scroll_delta.abs() > 0.1_f32 {
-                let zoom_change = if scroll_delta > 0.0_f32 { 0.1_f32 } else { -0.1_f32 };
-                self.state.zoom_x = (self.state.zoom_x + zoom_change).clamp(1.0_f32, 4.0_f32);
-                self.state.apply_manual_zoom(&self.controller);
+            let steps = ui.input(|input| self.state.zoom_wheel.steps(&input.events));
+            if steps != 0 {
+                let zoom = (self.state.zoom_x + 0.1 * steps as f32).clamp(1.0, 4.0);
+                if zoom != self.state.zoom_x {
+                    self.state.set_manual_zoom(&self.controller, zoom);
+                }
             }
+        } else {
+            self.state.zoom_wheel.reset();
         }
 
         framing::handle_drag(&video_response, video_rect, &mut self.state, &self.controller);

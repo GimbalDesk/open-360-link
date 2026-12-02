@@ -1,3 +1,4 @@
+mod framing;
 mod presets;
 mod right_panel;
 mod state;
@@ -137,6 +138,7 @@ impl Insta360App {
     }
 
     fn cancel_camera_motion(&mut self) {
+        self.state.preview_drag = None;
         if self.state.last_ptz_cmd != (0, 0, 0, 0) || self.state.nudge_stop_at.is_some() {
             let _ = self.controller.stop_pantilt_relative();
         }
@@ -882,51 +884,7 @@ impl Insta360App {
             }
         }
 
-        // Interactive click-and-drag pan/tilt (`DefCamera.qml` `dragMovePanTilt` + `dragDropTransition`)
-        // Only active in Normal mode (`!ready_auto_track`) so clicking on the video during AI Tracking
-        // does not send a manual PTZ velocity/stop command that aborts tracking.
-        let manual_ptz_drag_allowed = self.controller.capabilities().support_ptz_drag
-            && self.state.video_mode == VideoMode::Normal
-            && !self.state.ready_auto_track;
-        if video_response.dragged() && manual_ptz_drag_allowed {
-            let drag_delta = video_response.drag_delta();
-            if drag_delta.length_sq() > 0.25_f32 {
-                self.state.pan_deg =
-                    (self.state.pan_deg - drag_delta.x * 0.15_f32).clamp(-130.0_f32, 130.0_f32);
-                self.state.tilt_deg =
-                    (self.state.tilt_deg + drag_delta.y * 0.15_f32).clamp(-90.0_f32, 90.0_f32);
-                let pan_spd = ((drag_delta.x.abs() * 0.35_f32).round() as u8).clamp(1, 6);
-                let tilt_spd = ((drag_delta.y.abs() * 0.35_f32).round() as u8).clamp(1, 6);
-                let pan_dir = if drag_delta.x.abs() > 0.5_f32 {
-                    if drag_delta.x > 0.0_f32 { -1i8 } else { 1i8 }
-                } else {
-                    0i8
-                };
-                let tilt_dir = if drag_delta.y.abs() > 0.5_f32 {
-                    if drag_delta.y > 0.0_f32 { -1i8 } else { 1i8 }
-                } else {
-                    0i8
-                };
-                let can_send = self
-                    .state
-                    .last_ptz_send_time
-                    .map(|t| t.elapsed().as_millis() >= 60)
-                    .unwrap_or(true);
-                if can_send {
-                    let _ = self.controller.set_pantilt_relative_ext(
-                        if pan_dir == 0 { 0 } else { pan_spd },
-                        pan_dir,
-                        if tilt_dir == 0 { 0 } else { tilt_spd },
-                        tilt_dir,
-                    );
-                    self.state.last_ptz_cmd = (pan_spd, pan_dir, tilt_spd, tilt_dir);
-                    self.state.last_ptz_send_time = Some(Instant::now());
-                }
-            }
-        } else if video_response.drag_stopped() && manual_ptz_drag_allowed {
-            let _ = self.controller.stop_pantilt_relative();
-            self.state.last_ptz_cmd = (0, 0, 0, 0);
-        }
+        framing::handle_drag(&video_response, video_rect, &mut self.state, &self.controller);
 
         // AI Tracking bounding boxes (`personRect`, normalized 0..10000 in hardware `UvcRect`)
         if self.state.video_mode == VideoMode::AutoTracking

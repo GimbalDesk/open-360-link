@@ -257,6 +257,7 @@ pub struct CameraAppState {
 
     // Real-time hardware sync, continuous PTZ velocity, and AI target polling
     pub stream_initialized: bool,
+    pub preview_drag: Option<crate::framing::PreviewDrag>,
     pub joystick_dragging: bool,
     pub last_ptz_cmd: (u8, i8, u8, i8),
     pub last_ptz_send_time: Option<Instant>,
@@ -523,6 +524,7 @@ impl Default for CameraAppState {
             low_resolution_mode: false,
 
             stream_initialized: false,
+            preview_drag: None,
             joystick_dragging: false,
             last_ptz_cmd: (0, 0, 0, 0),
             last_ptz_send_time: None,

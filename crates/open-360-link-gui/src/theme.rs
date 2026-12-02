@@ -117,6 +117,9 @@ pub fn apply_ins_theme(ctx: &Context, is_light_mode: bool) -> InsTheme {
     let theme = InsTheme::new(is_light_mode);
     let mode = egui::Theme::from_dark_mode(!is_light_mode);
     let mut style: Style = (*ctx.style_of(mode)).clone();
+    // egui fades popup areas using the theme's animation time, even with an opaque fill.
+    // Open controls immediately so live video never shows through their text.
+    style.animation_time = 0.0;
     let mut visuals = if is_light_mode {
         Visuals::light()
     } else {

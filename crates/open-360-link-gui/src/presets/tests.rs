@@ -385,6 +385,7 @@ struct ViewTest {
     controller: Insta360CameraController<MockCameraTransport>,
     video: VideoPreviewEngine,
     width: f32,
+    height: f32,
     focused: Option<String>,
 }
 
@@ -474,6 +475,8 @@ impl ViewTest {
     fn new(path: PathBuf, model: CameraModel, connected: bool) -> Self {
         let controller = Insta360CameraController::new(MockCameraTransport::new(model));
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        ctx.set_theme(egui::Theme::Dark);
         let mut state = CameraAppState {
             ptz_presets: PtzPresets::new(path),
             ..CameraAppState::default()
@@ -486,12 +489,13 @@ impl ViewTest {
             controller,
             video,
             width: 300.0,
+            height: 760.0,
             focused: None,
         }
     }
 
     fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, 760.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, self.height));
         let output = self.ctx.run(
             RawInput {
                 screen_rect: Some(screen),
@@ -605,7 +609,7 @@ fn original_link_view_offers_six_local_slots_and_saves_from_the_panel() {
     assert!(labels
         .iter()
         .any(|(label, _)| label == "Saved on this computer for this camera."));
-    view.click("Slots", 0);
+    view.click("...", 0);
     let menu = view.frame(Vec::new());
     assert_eq!(
         menu.iter()
@@ -651,15 +655,21 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
     let labels = view.frame(Vec::new());
     assert!(labels.iter().any(|(text, _)| text == "Position presets"));
-    assert_eq!(labels.iter().filter(|(text, _)| text == "Save").count(), 1);
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|(text, _)| text == "Add position")
+            .count(),
+        1
+    );
     view.controller
         .set_pantilt_absolute(108_000, -36_000)
         .unwrap();
     view.controller.set_zoom(235).unwrap();
-    view.click("Save", 0);
+    view.click("Add position", 0);
     assert!(view.state.ptz_presets.occupied(2));
     assert!(view.state.ptz_presets.thumbnail(2, &view.ctx).is_none());
-    view.click("...", 2);
+    view.click("...", 3);
     view.click("Rename", 0);
     view.click("Preset 3", 1);
     view.frame(vec![
@@ -695,7 +705,7 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     );
     assert_eq!(view.controller.get_zoom().unwrap(), 235);
 
-    view.click("...", 2);
+    view.click("...", 3);
     view.click("Delete", 0);
     view.click("Delete preset", 0);
     assert!(!view.state.ptz_presets.occupied(2));
@@ -744,6 +754,61 @@ fn narrow_sidebar_supports_keyboard_recall_pan_and_tab_switching() {
 }
 
 #[test]
+fn compact_framing_keeps_six_saved_slots_and_both_zoom_buttons_on_screen() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    for slot in 0..6 {
+        view.state
+            .ptz_presets
+            .apply(&view.controller, slot, PresetAction::Save(None))
+            .unwrap();
+    }
+    // Remaining sidebar space after the source header and margins in a 760x500 window.
+    view.height = 360.0;
+    for (width, columns) in [(252.0, 3), (318.0, 4)] {
+        view.width = width;
+        for _ in 0..4 {
+            view.frame(Vec::new());
+        }
+        let labels = view.frame(Vec::new());
+        let marks: Vec<_> = labels
+            .iter()
+            .filter(|(label, _)| label == "Saved")
+            .map(|(_, p)| *p)
+            .collect();
+        assert_eq!(marks.len(), 6);
+        assert!(marks[columns - 1].y == marks[0].y && marks[columns].y > marks[0].y);
+        let reset = view.label_center("Reset view", 0);
+        let plus = view.label_center("+", 0);
+        let minus = view.label_center("-", 0);
+        assert!(reset.y < plus.y && plus.y < minus.y);
+        assert!(
+            minus.y + 20.0 <= view.height - 8.0,
+            "zoom target clipped at {width}x{}: {minus:?}",
+            view.height
+        );
+    }
+}
+
+#[test]
+fn gesture_actions_require_the_master_switch() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
+    view.click("Device", 0);
+    view.state.enable_all_gestures = true;
+    view.click("Gesture controls", 0);
+    assert!(!view.state.enable_all_gestures);
+    let initial = view.state.use_gesture_v;
+    let count = view.controller.transport().command_log().len();
+    view.click("Open whiteboard with V", 0);
+    assert_eq!(view.state.use_gesture_v, initial);
+    assert_eq!(view.controller.transport().command_log().len(), count);
+    view.click("Gesture controls", 0);
+    view.click("Open whiteboard with V", 0);
+    assert_ne!(view.state.use_gesture_v, initial);
+}
+
+#[test]
 fn image_panel_saves_without_a_frame_and_leaves_existing_camera_slots_intact() {
     let dir = TestDir::new();
     let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
@@ -787,7 +852,7 @@ fn view_panel_shows_disconnected_and_fixed_lens_states_without_preset_commands()
         let mut view = ViewTest::new(dir.store(), model, connected);
         let labels = view.frame(Vec::new());
         assert!(labels.iter().any(|(text, _)| text == message));
-        assert!(!labels.iter().any(|(text, _)| text == "Save"));
+        assert!(!labels.iter().any(|(text, _)| text == "Add position"));
         assert!(view.controller.transport().command_log().is_empty());
     }
 }

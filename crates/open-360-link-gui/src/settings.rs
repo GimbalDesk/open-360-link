@@ -26,12 +26,18 @@ impl LocalPreference for Appearance {
 
 impl Appearance {
     pub fn palette(self, ctx: &Context) -> InsTheme {
-        let preference = match self {
-            Self::System => egui::ThemePreference::System,
-            Self::Light => egui::ThemePreference::Light,
-            Self::Dark => egui::ThemePreference::Dark,
+        let (preference, window_theme) = match self {
+            Self::System => (
+                egui::ThemePreference::System,
+                egui::SystemTheme::SystemDefault,
+            ),
+            Self::Light => (egui::ThemePreference::Light, egui::SystemTheme::Light),
+            Self::Dark => (egui::ThemePreference::Dark, egui::SystemTheme::Dark),
         };
-        ctx.set_theme(preference);
+        if ctx.options(|options| options.theme_preference != preference) {
+            ctx.set_theme(preference);
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(window_theme));
+        }
         InsTheme::new(ctx.theme() == egui::Theme::Light)
     }
 }
@@ -158,6 +164,23 @@ fn heading(ui: &mut Ui, title: &str, theme: &InsTheme) {
     ui.add_space(4.0);
 }
 
+fn open_capture_folder(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    let path = std::path::absolute(path)?;
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(target_os = "windows")]
+    let opener = "explorer.exe";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let opener = "xdg-open";
+    let status = std::process::Command::new(opener).arg(path).status()?;
+    // Explorer also returns a nonzero exit code when it opens a folder successfully.
+    if !cfg!(target_os = "windows") && !status.success() {
+        return Err(std::io::Error::other(format!("{opener} returned {status}")));
+    }
+    Ok(())
+}
+
 fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
     heading(ui, "Appearance", theme);
     let width = ((ui.available_width() - 16.0) / 3.0).min(100.0);
@@ -218,7 +241,28 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
         ("Screenshots", &state.screenshot_dir),
         ("Recordings", &state.recording_dir),
     ] {
-        ui.label(RichText::new(name).color(theme.text01));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name).color(theme.text01));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("Open folder")
+                    .on_hover_text(path.display().to_string())
+                    .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    let folder = path.to_owned();
+                    std::thread::spawn(move || {
+                        if let Err(error) = open_capture_folder(&folder) {
+                            set_notice(
+                                &ctx,
+                                format!("Could not open {}: {error}", folder.display()),
+                            );
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+            });
+        });
         ui.add(
             egui::Label::new(RichText::new(path.display().to_string()).color(theme.text02))
                 .wrap()
@@ -464,12 +508,31 @@ mod tests {
             Default::default(),
         );
         let id = texture.id();
-        for (os, choice, expected) in [
-            (Theme::Dark, Appearance::System, Theme::Dark),
-            (Theme::Light, Appearance::System, Theme::Light),
-            (Theme::Dark, Appearance::Light, Theme::Light),
-            (Theme::Light, Appearance::Dark, Theme::Dark),
-            (Theme::Light, Appearance::System, Theme::Light),
+        use egui::SystemTheme;
+        for (os, choice, expected, window_command) in [
+            (Theme::Dark, Appearance::System, Theme::Dark, None),
+            (Theme::Light, Appearance::System, Theme::Light, None),
+            (
+                Theme::Dark,
+                Appearance::Light,
+                Theme::Light,
+                Some(SystemTheme::Light),
+            ),
+            (Theme::Dark, Appearance::Light, Theme::Light, None),
+            (
+                Theme::Light,
+                Appearance::Dark,
+                Theme::Dark,
+                Some(SystemTheme::Dark),
+            ),
+            (Theme::Light, Appearance::Dark, Theme::Dark, None),
+            (
+                Theme::Light,
+                Appearance::System,
+                Theme::Light,
+                Some(SystemTheme::SystemDefault),
+            ),
+            (Theme::Dark, Appearance::System, Theme::Dark, None),
         ] {
             let frame = ctx.run(
                 RawInput {
@@ -486,6 +549,15 @@ mod tests {
                     });
                 },
             );
+            let commands: Vec<_> = frame.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::ViewportCommand::SetTheme(theme) => Some(*theme),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(commands.as_slice(), window_command.as_slice());
             assert!(!frame.textures_delta.free.contains(&id));
             assert!(ctx.tessellate(frame.shapes, frame.pixels_per_point).iter().any(|primitive|
                 matches!(&primitive.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == id)

@@ -47,11 +47,15 @@ impl Icon {
                 }
             }
             Self::Settings => {
-                for (y, x) in [(5., 8.), (12., 16.), (19., 10.)] {
-                    path(&[(3., y), (x - 2.5, y)]);
-                    path(&[(x + 2.5, y), (21., y)]);
-                    painter.circle_stroke(p(x, y), 2.5 * scale, stroke);
-                }
+                let teeth: Vec<_> = (0..32)
+                    .map(|i| {
+                        let a = std::f32::consts::TAU * (i as f32 - 0.5) / 32.;
+                        let radius = if i % 4 < 2 { 9.0 } else { 7.3 };
+                        p(12. + a.cos() * radius, 12. + a.sin() * radius)
+                    })
+                    .collect();
+                painter.add(Shape::closed_line(teeth, stroke));
+                painter.circle_stroke(p(12., 12.), 3.0 * scale, stroke);
             }
             Self::Compact => {
                 painter.rect_stroke(
@@ -141,17 +145,23 @@ impl Icon {
 }
 
 pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(38.), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
     let visuals = ui.style().interact(&response);
-    if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
-        ui.painter()
-            .rect(rect, 7., visuals.weak_bg_fill, visuals.bg_stroke);
-    }
+    let border = if response.has_focus() {
+        ui.visuals().selection.stroke
+    } else {
+        visuals.bg_stroke
+    };
+    ui.painter().rect(rect, 9., visuals.weak_bg_fill, border);
     icon.paint(
         ui.painter(),
         Rect::from_center_size(rect.center(), Vec2::splat(20.)),
-        visuals.fg_stroke.color,
+        if matches!(icon, Icon::Stop) {
+            ui.visuals().error_fg_color
+        } else {
+            visuals.fg_stroke.color
+        },
     );
     response.on_hover_text(label)
 }
@@ -163,7 +173,7 @@ pub(crate) fn mode_button(
     active: bool,
     theme: &crate::theme::InsTheme,
 ) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(73., 56.), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(64., 56.), Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), active, label)
     });
@@ -187,7 +197,7 @@ pub(crate) fn mode_button(
         18.,
         fill,
         Stroke::new(
-            1.,
+            1.0_f32,
             if response.has_focus() {
                 theme.brand_text
             } else {

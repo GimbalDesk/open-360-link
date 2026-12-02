@@ -270,6 +270,9 @@ impl VideoPreviewEngine {
     pub fn capture_fps(&self) -> u32 {
         self.requested.fps
     }
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
     pub fn capture_status(&self) -> CaptureStatus {
         self.stream.state.lock().unwrap().0.clone()
     }

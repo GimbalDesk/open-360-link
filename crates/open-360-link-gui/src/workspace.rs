@@ -149,30 +149,53 @@ impl Insta360App {
                     ui.disable();
                 }
                 let status = self.video_engine.capture_status();
+                let aspect = match status {
+                    CaptureStatus::Live { width, height, .. } => {
+                        width as f32 / height.max(1) as f32
+                    }
+                    _ => 16. / 9.,
+                };
+                let headroom = (ui.available_height() - 150.).max(60.);
+                let height = (ui.available_width() / aspect).min(headroom);
+                ui.add_space(((headroom - height) / 2.).max(0.));
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Camera preview")
-                            .strong()
-                            .size(21.)
-                            .color(theme.text01),
-                    );
+                    let (label, color) = match status {
+                        _ if !self.state.preview_open => ("Preview paused", theme.text02),
+                        CaptureStatus::Live { .. } if self.state.is_recording => {
+                            ("Recording", theme.error)
+                        }
+                        CaptureStatus::Live { .. } => ("Live preview", theme.brand_text),
+                        CaptureStatus::Starting => ("Connecting", theme.text02),
+                        CaptureStatus::Failed(_) => ("Preview unavailable", theme.text02),
+                        CaptureStatus::Idle => ("Offline", theme.text03),
+                    };
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, color);
+                    ui.label(RichText::new(label).strong().color(color));
+                    if self.state.is_recording {
+                        let time = self
+                            .state
+                            .recording_started
+                            .map_or(0, |t| t.elapsed().as_secs());
+                        ui.label(format!("{:02}:{:02}", time / 60, time % 60));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Compact, "Compact controls").clicked() {
                             self.enter_compact_mode(ctx);
                         }
-                        let (label, color) = match status {
-                            _ if !self.state.preview_open => ("Paused", theme.text03),
-                            CaptureStatus::Live { .. } => ("Live", theme.brand_text),
-                            CaptureStatus::Starting => ("Connecting", theme.text02),
-                            CaptureStatus::Failed(_) => ("Unavailable", theme.text02),
-                            CaptureStatus::Idle => ("Offline", theme.text03),
-                        };
-                        ui.label(RichText::new(label).color(color).size(13.));
-                        let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3., color);
+                        if matches!(status, CaptureStatus::Live { .. })
+                            && self.controller.capabilities().support_ptz_drag
+                            && self.state.video_mode == VideoMode::Normal
+                            && ui.available_width() > 220.
+                        {
+                            ui.label(
+                                RichText::new("Drag to pan · Scroll to zoom")
+                                    .size(12.)
+                                    .color(theme.text02),
+                            );
+                        }
                     });
                 });
-                let height = (ui.available_height() - 101.).max(60.);
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width(), height),
                     Layout::top_down(Align::Min),
@@ -182,6 +205,35 @@ impl Insta360App {
                 );
                 ui.add_space(5.);
                 self.preview_footer(ui, theme, &status);
+            });
+    }
+
+    pub(crate) fn render_notice(&self, ctx: &egui::Context, theme: &InsTheme) {
+        let Some((message, since, error)) = &self.state.toast_message else {
+            return;
+        };
+        let timeout = std::time::Duration::from_secs(4);
+        if since.elapsed() >= timeout {
+            return;
+        }
+        ctx.request_repaint_after(timeout.saturating_sub(since.elapsed()));
+        egui::Area::new(egui::Id::new("workspace.notice"))
+            .anchor(egui::Align2::CENTER_TOP, [0., 8.])
+            .interactable(false)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(theme.bg02)
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if *error { theme.error } else { theme.border02 },
+                    ))
+                    .rounding(8.)
+                    .inner_margin(Margin::symmetric(12., 8.))
+                    .show(ui, |ui| {
+                        ui.set_max_width(ctx.screen_rect().width().min(480.) - 32.);
+                        ui.label(RichText::new(message).color(theme.text01));
+                    });
             });
     }
 
@@ -259,141 +311,147 @@ impl Insta360App {
     }
 
     fn preview_footer(&mut self, ui: &mut Ui, theme: &InsTheme, status: &CaptureStatus) {
-        ui.horizontal(|ui| {
-            if let CaptureStatus::Live { width, height, fps } = status {
-                let requested = self.state.format_preset.dimensions();
-                let mismatch = (*width, *height, *fps)
-                    != (
-                        requested.0 as usize,
-                        requested.1 as usize,
-                        self.state.format_preset.fps(),
-                    );
-                let text = if mismatch {
-                    format!("Actual: {width} × {height} · {fps} fps")
-                } else {
-                    format!("{width} × {height} · {fps} fps")
-                };
-                ui.label(RichText::new(text).size(12.).color(theme.text02));
-                if ui.available_width() > 262.
-                    && self.controller.capabilities().support_ptz_drag
-                    && self.state.video_mode == VideoMode::Normal
-                {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new("Drag to pan · Scroll to zoom")
-                                .size(12.)
-                                .color(theme.text03),
-                        );
-                    });
-                }
+        let wide = ui.available_width() >= 780.;
+        let connected = self.has_camera_controls();
+        let live = matches!(status, CaptureStatus::Live { .. });
+        if let CaptureStatus::Live { width, height, fps } = status {
+            let (w, h) = self.state.format_preset.dimensions();
+            if (*width, *height, *fps) != (w as usize, h as usize, self.state.format_preset.fps()) {
+                ui.label(
+                    RichText::new(format!("Using {width} × {height} at {fps} fps"))
+                        .color(theme.text02),
+                );
+            }
+        }
+        let (bar, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), if wide { 66. } else { 46. }),
+            Sense::hover(),
+        );
+        let mut left = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("preview.formats")
+                .max_rect(Rect::from_min_max(
+                    bar.min,
+                    egui::pos2(bar.left() + 170., bar.bottom()),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        left.add_enabled_ui(connected && !self.state.is_recording, |ui| {
+            let (icon, label) = if self.state.preview_open {
+                (Icon::Pause, "Pause preview and release camera")
             } else {
-                ui.allocate_space(Vec2::new(1., 16.));
+                (Icon::Play, "Resume preview")
+            };
+            if icon_button(ui, icon, label).clicked() {
+                self.toggle_preview();
+            }
+            self.format_picker(ui);
+        });
+        let mut right = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("preview.capture")
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(bar.right() - 95., bar.top()),
+                    bar.max,
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        right.add_enabled_ui(live || self.state.is_recording, |ui| {
+            let (icon, label) = if self.state.is_recording {
+                (Icon::Stop, "Stop recording")
+            } else {
+                (Icon::Record, "Record video")
+            };
+            if icon_button(ui, icon, label).clicked() {
+                self.toggle_recording();
             }
         });
-        ui.add_space(7.);
-        ui.separator();
-        let wide = ui.available_width() >= 790.;
-        ui.horizontal_centered(|ui| {
-            ui.set_height(if wide { 56. } else { 38. });
-            ui.spacing_mut().interact_size.y = 34.;
-            let connected = self.has_camera_controls();
-            let live = matches!(status, CaptureStatus::Live { .. });
-            ui.add_enabled_ui(connected && !self.state.is_recording, |ui| {
-                if icon_button(
-                    ui,
-                    if self.state.preview_open {
-                        Icon::Pause
-                    } else {
-                        Icon::Play
-                    },
-                    if self.state.preview_open {
-                        "Pause preview and release camera"
-                    } else {
-                        "Resume preview"
-                    },
-                )
-                .clicked()
+        right.add_enabled_ui(live, |ui| {
+            if icon_button(ui, Icon::Shutter, "Save a screenshot").clicked() {
+                match self
+                    .video_engine
+                    .save_screenshot(&self.state.screenshot_dir, &self.state)
                 {
-                    self.toggle_preview();
+                    Ok(path) => self
+                        .state
+                        .show_toast(format!("Saved {}", path.display()), false),
+                    Err(message) => self.state.show_toast(message, true),
                 }
-                egui::ComboBox::from_id_salt("preview.format")
-                    .width(104.)
-                    .selected_text(self.state.format_preset.label())
-                    .show_ui(ui, |ui| {
-                        for mode in VideoFormatPreset::ALL {
-                            ui.selectable_value(&mut self.state.format_preset, mode, mode.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("Preview resolution and frame rate");
-            });
-            if wide {
-                let cap = self.controller.capabilities();
-                let tracking = if cap.support_auto_track {
-                    VideoMode::AutoTracking
-                } else {
-                    VideoMode::AutoFraming
-                };
-                let gap = ((ui.available_width() - 530.) / 2.).clamp(0., 80.);
-                ui.add_space(gap);
-                ui.add_enabled_ui(connected, |ui| {
-                    for (mode, icon, name) in [
-                        (tracking, Icon::Framing, "Tracking"),
-                        (VideoMode::WhiteBoard, Icon::Board, "Whiteboard"),
-                        (VideoMode::OverheadShot, Icon::Overhead, "Overhead"),
-                        (VideoMode::DeskView, Icon::Desk, "Desk view"),
-                    ] {
-                        if mode == VideoMode::OverheadShot
-                            && self.controller.model() != CameraModel::Link
-                        {
-                            continue;
-                        }
-                        if mode_button(ui, icon, name, self.state.video_mode == mode, theme)
-                            .clicked()
-                        {
-                            self.set_video_mode(mode);
-                        }
-                    }
-                });
             }
-            ui.add_enabled_ui(connected, |ui| {
-                self.mode_picker(ui, wide);
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(live || self.state.is_recording, |ui| {
-                    if icon_button(
-                        ui,
-                        if self.state.is_recording {
-                            Icon::Stop
-                        } else {
-                            Icon::Record
-                        },
-                        if self.state.is_recording {
-                            "Stop recording"
-                        } else {
-                            "Record video"
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.toggle_recording();
-                    }
-                });
-                ui.add_enabled_ui(live, |ui| {
-                    if icon_button(ui, Icon::Shutter, "Save a screenshot").clicked() {
-                        match self
-                            .video_engine
-                            .save_screenshot(&self.state.screenshot_dir, &self.state)
-                        {
-                            Ok(path) => self
-                                .state
-                                .show_toast(format!("Saved {}", path.display()), false),
-                            Err(e) => self.state.show_toast(e, true),
-                        }
-                    }
-                });
-            });
         });
+        let mut modes = vec![(VideoMode::Normal, Icon::Camera, "Manual")];
+        if self.controller.capabilities().support_auto_track {
+            modes.push((VideoMode::AutoTracking, Icon::Framing, "Tracking"));
+        } else if self.controller.capabilities().support_auto_framing {
+            modes.push((VideoMode::AutoFraming, Icon::Framing, "Auto frame"));
+        }
+        modes.push((VideoMode::WhiteBoard, Icon::Board, "Whiteboard"));
+        if self.controller.model() == CameraModel::Link {
+            modes.push((VideoMode::OverheadShot, Icon::Overhead, "Overhead"));
+        }
+        modes.push((VideoMode::DeskView, Icon::Desk, "Desk view"));
+        let width = if wide {
+            (modes.len() as f32) * 67. + 70.
+        } else {
+            124.
+        };
+        let center_x = (bar.center().x - width / 2.).max(bar.left() + 173.);
+        let mid = Rect::from_min_size(
+            egui::pos2(center_x, bar.top()),
+            Vec2::new(width, bar.height()),
+        );
+        let mut center = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("preview.modes")
+                .max_rect(mid)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        center.spacing_mut().item_spacing.x = 3.;
+        center.add_enabled_ui(connected, |ui| {
+            if wide {
+                for (mode, icon, name) in modes {
+                    let active = self.state.video_mode == mode;
+                    if mode_button(ui, icon, name, active, theme).clicked()
+                        && (!active || mode != VideoMode::Normal)
+                    {
+                        self.set_video_mode(mode);
+                    }
+                }
+            }
+            self.mode_picker(ui, wide);
+        });
+    }
+
+    fn format_picker(&mut self, ui: &mut Ui) {
+        egui::ComboBox::from_id_salt("preview.format")
+            .width(110.)
+            .selected_text(self.state.format_preset.label())
+            .show_ui(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 5.;
+                for (section, portrait) in [("Landscape · 16:9", false), ("Portrait · 9:16", true)]
+                {
+                    ui.label(RichText::new(section).strong());
+                    for mode in VideoFormatPreset::ALL
+                        .into_iter()
+                        .filter(|m| m.is_vertical() == portrait)
+                    {
+                        ui.selectable_value(&mut self.state.format_preset, mode, mode.label());
+                    }
+                    if !portrait {
+                        ui.separator();
+                    }
+                }
+                if !self.state.vertical_resolution_mode {
+                    ui.label(
+                        RichText::new(
+                            "Some cameras require Portrait & 60 fps in Device for these formats.",
+                        )
+                        .small(),
+                    );
+                }
+            })
+            .response
+            .on_hover_text("Preview format");
     }
 
     fn mode_picker(&mut self, ui: &mut Ui, wide: bool) {
@@ -404,8 +462,16 @@ impl Insta360App {
             current.name()
         };
         egui::ComboBox::from_id_salt("framing.mode")
-            .width(if wide { 55. } else { 113. })
-            .selected_text(if wide { "Modes" } else { label })
+            .width(if wide { 60. } else { 115. })
+            .selected_text(
+                if wide && matches!(current, VideoMode::SmartWhiteBoard | VideoMode::AutoFraming) {
+                    label
+                } else if wide {
+                    "More"
+                } else {
+                    label
+                },
+            )
             .show_ui(ui, |ui| {
                 for mode in [
                     VideoMode::Normal,
@@ -421,6 +487,10 @@ impl Insta360App {
                         || (mode == VideoMode::AutoFraming && !caps.support_auto_framing)
                         || (mode == VideoMode::OverheadShot
                             && self.controller.model() != CameraModel::Link)
+                    {
+                        continue;
+                    }
+                    if wide && !matches!(mode, VideoMode::SmartWhiteBoard | VideoMode::AutoFraming)
                     {
                         continue;
                     }

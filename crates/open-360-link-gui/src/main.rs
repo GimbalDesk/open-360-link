@@ -15,7 +15,7 @@ mod settings;
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, FontId, Margin, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
 use open_360_link_protocol::{
     list_connected_cameras, CameraModel, DeviceInfo, DiscoveredCamera, Insta360CameraController,
     MockCameraTransport, NusbTransport, PowerLineFrequency, VideoMode, VideoModeAuxData,
@@ -23,9 +23,7 @@ use open_360_link_protocol::{
 
 use crate::app_icon::AppIcon;
 use crate::preference_file::LocalPreference;
-use crate::state::{
-    CameraAppState, ToolbarPopup, UiMode, VideoFormatPreset,
-};
+use crate::state::{CameraAppState, UiMode};
 use crate::theme::InsTheme;
 use crate::transport::{DeviceSelection, GuiTransport};
 use crate::video_engine::VideoPreviewEngine;
@@ -104,6 +102,8 @@ impl Insta360App {
             .map(str::to_owned);
         if let Some(dev_name) = candidate {
             self.video_engine.start_physical_capture(&dev_name);
+        } else {
+            self.video_engine.stop_physical_capture();
         }
     }
 
@@ -136,8 +136,9 @@ impl Insta360App {
                 self.video_engine.stop_physical_capture();
                 self.sync_device_info();
                 self.connect_presets();
-                self.state
-                    .show_toast(format!("Switched to Simulator ({})", model.display_name()), false);
+                if simulators_visible() {
+                    self.state.show_toast(format!("Switched to {} simulator", model.display_name()), false);
+                }
             }
         }
     }
@@ -629,43 +630,6 @@ impl Insta360App {
             });
         }
 
-        // Toast Banner
-        if let Some((msg, ts, is_err)) = &self.state.toast_message {
-            if ts.elapsed().as_secs_f32() < 3.5_f32 {
-                let toast_w = (msg.len() as f32 * 7.5_f32 + 48.0_f32).max(180.0_f32);
-                let toast_rect = Rect::from_center_size(
-                    Pos2::new(video_rect.center().x, video_rect.min.y + 26.0_f32),
-                    Vec2::new(toast_w, 32.0_f32),
-                );
-
-                let badge_color = if *is_err { theme.error } else { theme.brand_green };
-                ui.painter().rect_filled(
-                    toast_rect,
-                    Rounding::same(16.0_f32),
-                    Color32::from_rgba_unmultiplied(18, 24, 34, 235),
-                );
-                ui.painter().rect_stroke(
-                    toast_rect,
-                    Rounding::same(16.0_f32),
-                    Stroke::new(1.0_f32, badge_color),
-                );
-
-                ui.painter().text(
-                    Pos2::new(toast_rect.min.x + 14.0_f32, toast_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    if *is_err { "⚠" } else { "✓" },
-                    FontId::proportional(14.0_f32),
-                    badge_color,
-                );
-                ui.painter().text(
-                    Pos2::new(toast_rect.min.x + 32.0_f32, toast_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    msg,
-                    FontId::proportional(12.5_f32),
-                    theme.text01,
-                );
-            }
-        }
     }
 
     fn render_modals(&mut self, ctx: &egui::Context, theme: &InsTheme) {
@@ -764,6 +728,11 @@ impl eframe::App for Insta360App {
         {
             self.video_engine
                 .set_capture_format(target_w as usize, target_h as usize, target_fps);
+        }
+
+        if self.state.is_recording && !self.video_engine.is_recording() {
+            self.state.is_recording = false;
+            self.state.recording_started = None;
         }
 
         // Continuous repaint loop matching active capture framerate (16ms for 60fps, 33ms for 30fps)
@@ -901,7 +870,9 @@ impl eframe::App for Insta360App {
             }
         }
 
-        // Popups and modals
+        if !self.state.show_preferences {
+            self.render_notice(ctx, &theme);
+        }
         self.render_modals(ctx, &theme);
     }
 }

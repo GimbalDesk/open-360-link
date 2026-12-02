@@ -2588,9 +2588,13 @@ dependencies = [
  "eframe",
  "egui",
  "image",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "open-360-link-protocol",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]

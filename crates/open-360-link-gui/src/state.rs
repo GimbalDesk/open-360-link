@@ -167,6 +167,7 @@ pub const SHUTTER_DENOM_LIST: [u32; 20] = [
 pub struct CameraAppState {
     // Theme & window mode
     pub is_light_mode: bool,
+    pub app_icon: crate::app_icon::AppIcon,
     pub ui_mode: UiMode,
     pub right_tab: RightSidebarTab,
     pub toolbar_popup: ToolbarPopup,
@@ -420,6 +421,7 @@ impl Default for CameraAppState {
         let mut s = Self {
             is_light_mode: false,
             ui_mode: UiMode::MainWindow,
+            app_icon: Default::default(),
             right_tab: RightSidebarTab::View,
             toolbar_popup: ToolbarPopup::None,
             show_preferences: false,

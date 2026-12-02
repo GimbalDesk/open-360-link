@@ -4,6 +4,8 @@ mod theme;
 mod transport;
 mod video_engine;
 
+mod app_icon;
+
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, Margin, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
@@ -12,6 +14,7 @@ use open_360_link_protocol::{
     MockCameraTransport, NusbTransport, PowerLineFrequency, VideoMode, VideoModeAuxData,
 };
 
+use crate::app_icon::AppIcon;
 use crate::right_panel::render_right_settings_panel;
 use crate::state::{
     CameraAppState, PreferenceTab, ToolbarPopup, UiMode, VideoFormatPreset,
@@ -1867,6 +1870,34 @@ impl Insta360App {
                                         ui.radio_value(&mut self.state.is_light_mode, true, "Light");
                                     });
                                     ui.add_space(12.0_f32);
+                                    ui.label("App icon");
+                                    let mut icon = self.state.app_icon;
+                                    ui.horizontal(|ui| {
+                                        ui.radio_value(&mut icon, AppIcon::OrbitLens, "Orbit Lens");
+                                        ui.radio_value(&mut icon, AppIcon::GreenWebcam, "Green Webcam");
+                                    });
+                                    #[cfg(target_os = "macos")]
+                                    ui.label(
+                                        RichText::new("Updates the Dock icon while the app is running.")
+                                            .small()
+                                            .color(theme.text02),
+                                    );
+                                    if icon != self.state.app_icon {
+                                        match icon.save() {
+                                            Ok(()) => {
+                                                icon.apply(ctx);
+                                                self.state.app_icon = icon;
+                                            }
+                                            Err(error) => {
+                                                tracing::warn!(%error, "Could not save the app icon preference");
+                                                self.state.show_toast(
+                                                    "Could not save the app icon preference",
+                                                    true,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    ui.add_space(12.0_f32);
                                     ui.label("Screenshot Save Location:");
                                     ui.label(
                                         RichText::new(self.state.screenshot_dir.display().to_string())
@@ -2515,62 +2546,15 @@ impl eframe::App for Insta360App {
     }
 }
 
-fn build_app_icon() -> egui::IconData {
-    let w = 64u32;
-    let h = 64u32;
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let idx = ((y * w + x) * 4) as usize;
-            let dx = x as f32 - 31.5_f32;
-            let dy = y as f32 - 26.0_f32;
-            let dist = (dx * dx + dy * dy).sqrt();
-            // Dark rounded card background
-            let in_card = x >= 4 && x < 60 && y >= 4 && y < 60;
-            if !in_card {
-                continue;
-            }
-            let (mut r, mut g, mut b) = (20u8, 24u8, 32u8);
-            // Green camera ring
-            if (10.5_f32..=14.0_f32).contains(&dist) {
-                r = 0;
-                g = 230;
-                b = 118;
-            } else if dist < 5.0_f32 {
-                r = 0;
-                g = 230;
-                b = 118;
-            } else if dist < 10.5_f32 {
-                r = 12;
-                g = 15;
-                b = 20;
-            } else if (18..=46).contains(&x) && (44..=52).contains(&y) {
-                // Gimbal base
-                r = 43;
-                g = 50;
-                b = 66;
-            }
-            rgba[idx] = r;
-            rgba[idx + 1] = g;
-            rgba[idx + 2] = b;
-            rgba[idx + 3] = 255;
-        }
-    }
-    egui::IconData {
-        rgba,
-        width: w,
-        height: h,
-    }
-}
-
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
+    let app_icon = AppIcon::load();
 
     // Matching webcam.qml: width: 1440, height: 714, minimumWidth: 1120, minimumHeight: 536
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("open-360-link")
-            .with_icon(build_app_icon())
+            .with_icon(app_icon.viewport_icon())
             .with_inner_size([1440.0_f32, 714.0_f32])
             .with_min_inner_size([1120.0_f32, 536.0_f32])
             .with_title("Open 360 Link"),
@@ -2580,6 +2564,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Open 360 Link",
         native_options,
-        Box::new(|cc| Ok(Box::new(Insta360App::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = Insta360App::new(cc);
+            app.state.app_icon = app_icon;
+            Ok(Box::new(app))
+        }),
     )
 }

@@ -2,11 +2,21 @@
 
 A pure-Rust, cross-platform (**Linux**, **Windows**, **macOS**) hardware controller suite for the **Insta360 Link**, **Insta360 Link 2**, **Insta360 Link 2C**, and **Insta360 Link 2 Pro (PUC3)** 4K AI webcams.
 
-Built by reverse-engineering the proprietary USB & UVC Extension Unit (`XU1` and `XU2`) protocol from the official Insta360 Link Controller desktop binary, this workspace provides full hardware control without proprietary drivers, telemetry, or OS lock-in—including first-class **Linux** support.
+## Quickstart
 
-📄 **Protocol Specification**: See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the complete byte-level UVC Extension Unit documentation.
+On macOS, use the [Homebrew development build](https://github.com/GimbalDesk/homebrew-tap#install-the-development-version) for GUI presets. To run the GUI from a source checkout, use [mise](https://mise.jdx.dev/).
 
----
+```sh
+mise trust
+mise install
+mise run gui
+```
+
+Connect your camera and select **Normal** mode. Drag the live preview or use the arrows to pan and tilt. Use the scroll wheel or zoom buttons to adjust zoom.
+
+### Save a position
+
+In **View → Gimbal Presets**, click **Save** in an empty slot. Click the saved shot to recall it, or open **⋯** to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
 
 ## Workspace Crates
 
@@ -32,29 +42,9 @@ All cameras under Arashi Vision USB Vendor ID `0x2e1a`:
 
 ---
 
-## Quickstart with `mise`
-
-This project includes a [`mise.toml`](mise.toml) configuration that manages the Rust toolchain and exposes convenient task runners:
-
-```bash
-# Trust and install toolchain
-mise trust
-mise install
-
-# Build & launch the desktop GUI
-mise run gui
-
-# Run the CLI (e.g., list cameras or inspect camera info)
-mise run cli -- list
-mise run cli -- info
-
-# Run automated live hardware GUI verification
-mise run self-test
-```
-
 ## Building from Source
 
-Requires Rust `1.78+` (no C/C++ `libusb` system dependency required—uses pure-Rust [`nusb`](https://docs.rs/nusb)):
+Requires a current stable Rust toolchain (no C/C++ `libusb` system dependency required—uses pure-Rust [`nusb`](https://docs.rs/nusb)):
 
 ```bash
 cargo build --release
@@ -99,7 +89,7 @@ cargo run -p open-360-link-cli -- list
 cargo run -p open-360-link-cli -- info
 
 # Move gimbal to absolute pan/tilt angles and set zoom (100 = 1.0x, 200 = 2.0x)
-cargo run -p open-360-link-cli -- ptz set-abs --pan 54000 --tilt -36000
+cargo run -p open-360-link-cli -- ptz set --pan 54000 --tilt -36000
 cargo run -p open-360-link-cli -- ptz zoom 150
 
 # Center / home the gimbal
@@ -160,13 +150,15 @@ cargo run -p open-360-link-gui
 
 ## Roadmap / TODO
 
-- [x] **PTZ Gimbal Presets** in **View**. Save to an empty slot, click a saved shot to recall it, or use its menu to rename or delete it. On the original Link, six positions are stored on this computer for that camera, including measured pan, tilt and zoom. Link 2 uses the camera's preset slots. Names and available thumbnails stay on this computer. Simulator tests cover restart and recall. Physical recall on both models still needs verification.
+- [x] [PTZ gimbal presets in the View tab](#save-a-position)
 - [ ] **Privacy Mode / Sleep Mode**: Hardware privacy sleep toggle (`XU2 0x0f`) and Mute in Privacy Mode (`XU1 0x1b` `UltimatePrivacyMode` bit 11) with gimbal-down standby synchronization.
 - [ ] **Smart Composition**: AI Zoom (`XU1 0x1b` bit 0) and Head / Half Body / Whole Body / Custom composition framing (`XU1 0x13` & `0x18`) during AI Tracking.
 
 ---
 
 ## Protocol Documentation
+
+Built by reverse-engineering the proprietary USB & UVC Extension Unit (`XU1` and `XU2`) protocol from the official Insta360 Link Controller desktop binary, this workspace provides full hardware control without proprietary drivers, telemetry, or OS lock-in—including first-class **Linux** support.
 
 For full reverse-engineering details—including disassembly addresses from `Webcam-desktop` v2.0.2, mixed-endian UVC Extension Unit GUIDs, `XU1` and `XU2` selector tables, `ExtendFunction` bitmasks, and the USB firmware upgrade state machine—see **[`docs/PROTOCOL.md`](docs/PROTOCOL.md)**.
 

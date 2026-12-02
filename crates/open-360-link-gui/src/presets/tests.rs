@@ -747,6 +747,16 @@ fn narrow_sidebar_supports_keyboard_recall_pan_and_tab_switching() {
     view.key(Key::Enter);
     let labels = view.frame(Vec::new());
     assert!(labels.iter().any(|(label, _)| label == "Image adjustments"));
+    view.tab_to("Auto exposure");
+    view.key(Key::Space);
+    view.tab_to("Exposure curve editor");
+    view.frame(Vec::new());
+    let initial_points = view.state.spline_points.len();
+    view.key(Key::Enter);
+    assert_eq!(view.state.spline_points.len(), initial_points + 1);
+    let initial_y = view.state.spline_points[1].1;
+    view.key(Key::ArrowUp);
+    assert!(view.state.spline_points[1].1 > initial_y);
     view.tab_to("Device");
     view.key(Key::Enter);
     let labels = view.frame(Vec::new());

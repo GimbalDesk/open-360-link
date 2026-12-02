@@ -1814,7 +1814,24 @@ fn render_ptz_presets<T: UvcControlTransport>(
     action
 }
 
-/// 236×150 Interactive Exposure Curve Canvas (`DefSplineCanvas.qml`).
+fn move_curve_point(points: &mut [(f32, f32)], index: usize, x: f32, y: f32) {
+    let x = if index == 0 {
+        0.0
+    } else if index == points.len() - 1 {
+        1.0
+    } else {
+        let left = points[index - 1].0 + 0.02;
+        let right = points[index + 1].0 - 0.02;
+        if left <= right {
+            x.clamp(left, right)
+        } else {
+            points[index].0
+        }
+    };
+    points[index] = (x, y.clamp(0.0, 1.0));
+}
+
+/// Manual exposure curve with draggable points and keyboard editing.
 fn render_exposure_curve_canvas<T: UvcControlTransport>(
     ui: &mut Ui,
     state: &mut CameraAppState,
@@ -1862,6 +1879,15 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
         Vec2::new(ui.available_width(), 140.0),
         Sense::click_and_drag(),
     );
+    let response = response.on_hover_text("Left/right selects a point. Up/down adjusts exposure. Shift+left/right moves the point. Enter adds a midpoint.");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Exposure curve editor")
+    });
+    let point_id = response.id.with("selected");
+    let mut selected = ui
+        .data(|d| d.get_temp::<usize>(point_id))
+        .unwrap_or(0)
+        .min(state.spline_points.len() - 1);
     let painter = ui.painter();
 
     painter.rect_filled(canvas_rect, Rounding::same(8.0_f32), theme.bg03);
@@ -1902,6 +1928,39 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
     );
 
     let mut curve_changed = false;
+    let step = arrow_step(ui, &response);
+    if step != Vec2::ZERO {
+        let horizontal_move = ui.input(|i| i.modifiers.shift);
+        if step.x != 0.0 && !horizontal_move {
+            selected = selected
+                .saturating_add_signed(step.x as isize)
+                .min(state.spline_points.len() - 1);
+        } else {
+            let (x, y) = state.spline_points[selected];
+            move_curve_point(
+                &mut state.spline_points,
+                selected,
+                x + step.x * 0.02,
+                y - step.y * 0.02,
+            );
+            curve_changed = state.spline_points[selected] != (x, y);
+        }
+    }
+    if response.has_focus()
+        && state.spline_points.len() < 8
+        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    {
+        let left = selected.min(state.spline_points.len() - 2);
+        let (x1, y1) = state.spline_points[left];
+        let (x2, y2) = state.spline_points[left + 1];
+        if x2 - x1 >= 0.04 {
+            selected = left + 1;
+            state
+                .spline_points
+                .insert(selected, ((x1 + x2) / 2.0, (y1 + y2) / 2.0));
+            curve_changed = true;
+        }
+    }
 
     // Drag point or click to add point
     if response.dragged() {
@@ -1925,16 +1984,8 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
             }
 
             if best_dist < 0.05_f32 {
-                let n = state.spline_points.len();
-                if best_idx == 0 {
-                    state.spline_points[0] = (0.0_f32, norm_y);
-                } else if best_idx == n - 1 {
-                    state.spline_points[best_idx] = (1.0_f32, norm_y);
-                } else {
-                    let min_x = state.spline_points[best_idx - 1].0 + 0.02_f32;
-                    let max_x = state.spline_points[best_idx + 1].0 - 0.02_f32;
-                    state.spline_points[best_idx] = (norm_x.clamp(min_x, max_x), norm_y);
-                }
+                selected = best_idx;
+                move_curve_point(&mut state.spline_points, selected, norm_x, norm_y);
                 curve_changed = true;
             }
         }
@@ -1945,22 +1996,26 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
             let norm_y =
                 ((canvas_rect.bottom() - ptr.y) / canvas_rect.height()).clamp(0.0_f32, 1.0_f32);
 
-            let is_near = state.spline_points.iter().any(|&(px, py)| {
-                let dx = px - norm_x;
-                let dy = py - norm_y;
-                dx * dx + dy * dy < 0.01_f32
-            });
-
-            if !is_near && state.spline_points.len() < 8 {
-                state.spline_points.push((norm_x, norm_y));
-                state
+            if let Some(i) = state
+                .spline_points
+                .iter()
+                .position(|&(px, py)| (px - norm_x).hypot(py - norm_y) < 0.08)
+            {
+                selected = i;
+            } else if state.spline_points.len() < 8
+                && state
                     .spline_points
-                    .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                    .iter()
+                    .all(|&(px, _)| (px - norm_x).abs() >= 0.02)
+            {
+                selected = state.spline_points.partition_point(|p| p.0 < norm_x);
+                state.spline_points.insert(selected, (norm_x, norm_y));
                 curve_changed = true;
             }
         }
     }
 
+    ui.data_mut(|d| d.insert_temp(point_id, selected));
     if curve_changed {
         let curve = build_exposure_curve(&state.spline_points, 0, ISO_LIST[state.iso_index]);
         let _ = ctrl.set_exposure_curve(&curve);
@@ -1982,12 +2037,20 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
     }
 
     // Draw control point circles
-    for &(px, py) in &state.spline_points {
+    for (i, &(px, py)) in state.spline_points.iter().enumerate() {
         let pt = Pos2::new(
             canvas_rect.left() + px * canvas_rect.width(),
             canvas_rect.bottom() - py * canvas_rect.height(),
         );
-        painter.circle_filled(pt, 5.0_f32, theme.bg04);
+        painter.circle_filled(
+            pt,
+            5.0,
+            if response.has_focus() && i == selected {
+                theme.brand_green
+            } else {
+                theme.bg04
+            },
+        );
         painter.circle_stroke(pt, 5.0_f32, Stroke::new(1.5_f32, theme.brand_green));
     }
 }

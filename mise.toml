@@ -35,28 +35,16 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 TARGET="${1:-$(rustc -vV | sed -n 's|host: ||p')}"
-VERSION="${2:-0.0.0}"
-VERSION="${VERSION#v}"
+PACKAGE_ID=$(cargo pkgid --locked -p open-360-link-cli)
+VERSION=${PACKAGE_ID##*[@#]}
+REQUESTED=${2:-$VERSION}
+if [[ "${REQUESTED#v}" != "$VERSION" ]]; then
+  echo "Requested v${REQUESTED#v}, but Cargo.lock contains v$VERSION. Update and commit the workspace version and lockfile before packaging." >&2
+  exit 1
+fi
 
-case "$VERSION" in
-  0.*) ;;
-  *)
-    echo "Error: version must start with 0. (got: $VERSION)" >&2
-    exit 1
-    ;;
-esac
-
-python3 -c '
-import pathlib, re, sys
-ver = sys.argv[1]
-p = pathlib.Path("Cargo.toml")
-txt = p.read_text()
-txt = re.sub(r"(?m)^version\s*=\s*\"[^\"]+\"", f"version = \"{ver}\"", txt, count=1)
-p.write_text(txt)
-' "$VERSION"
-
-rustup target add "$TARGET" 2>/dev/null || true
-cargo build --release --workspace --target "$TARGET"
+rustup target add "$TARGET"
+cargo build --locked --release --workspace --target "$TARGET"
 
 case "$TARGET" in
   x86_64-unknown-linux-gnu)   ASSET_SUFFIX="linux-x86_64"; EXT="tar.gz" ;;
@@ -100,15 +88,18 @@ rm -rf "$STAGE_DIR"
 '''
 
 [tasks.trigger-release]
-description = "Trigger the GitHub Actions release pipeline from master (usage: mise run trigger-release [0.1.0])"
+description = "Trigger a release from the origin repository's master branch (usage: mise run trigger-release 0.x.y)"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-VER="${1:-0.1.0}"
-VER="${VER#v}"
-env -u GITHUB_TOKEN -u GH_TOKEN -u GITHUB_AUTH_TOKEN gh workflow run release.yml \
-  --repo lucasoskorep/open-360-link \
-  --ref master \
-  -f version="$VER"
-echo "Triggered release workflow on master for v${VER}"
+VER="${1:?Usage: mise run trigger-release 0.x.y}"
+ORIGIN=$(git remote get-url origin)
+case "$ORIGIN" in
+  https://github.com/*|ssh://git@github.com/*) REPO=${ORIGIN#*github.com/} ;;
+  git@github.com:*) REPO=${ORIGIN#git@github.com:} ;;
+  *) echo "Expected origin to point to a GitHub repository." >&2; exit 1 ;;
+esac
+REPO=${REPO%.git}
+gh workflow run release.yml --repo "$REPO" --ref master -f version="${VER#v}"
+echo "Triggered $REPO release workflow on master for v${VER#v}"
 '''

@@ -6,33 +6,26 @@ on:
       version:
         description: "Release version (must be 0.x.y, e.g. 0.1.0)"
         required: true
-        default: "0.1.0"
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   validate:
     name: Validate Actor, Branch & 0.x.y Version
     runs-on: ubuntu-latest
-    if: github.actor == 'lucasoskorep' && github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' && (github.repository == 'GimbalDesk/open-360-link' || github.actor == 'lucasoskorep')
     outputs:
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
     steps:
+      - uses: actions/checkout@v4
       - name: Validate release trigger
         id: check
+        env:
+          RAW_VER: ${{ inputs.version }}
         run: |
-          if [ "${{ github.actor }}" != "lucasoskorep" ]; then
-            echo "Error: Only lucasoskorep is authorized to run this workflow." >&2
-            exit 1
-          fi
-          if [ "${{ github.ref }}" != "refs/heads/master" ]; then
-            echo "Error: Releases may only be built from the master branch (got ${{ github.ref }})." >&2
-            exit 1
-          fi
-          RAW_VER="${{ inputs.version }}"
           VER="${RAW_VER#v}"
           if ! [[ "$VER" =~ ^0\.[0-9]+\.[0-9]+$ ]]; then
             echo "Error: Version must be 0.x.y (got '$RAW_VER')." >&2
@@ -40,11 +33,29 @@ jobs:
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+      - name: Check committed release version
+        env:
+          RELEASE_VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          def read_toml(path):
+              return tomllib.loads(path.read_text())
+
+          version = os.environ["RELEASE_VERSION"]
+          workspace = read_toml(Path("Cargo.toml"))["workspace"]
+          members = [read_toml(Path(path) / "Cargo.toml")["package"]["name"] for path in workspace["members"]]
+          locked = {p["name"]: p["version"] for p in read_toml(Path("Cargo.lock"))["package"] if "source" not in p}
+          if workspace["package"]["version"] != version or any(locked.get(name) != version for name in members):
+              raise SystemExit(f"Set workspace.package.version to {version}, update Cargo.lock and merge both into master before releasing.")
+          PYTHON
 
   build:
     name: Build (${{ matrix.label }})
     needs: validate
-    if: github.actor == 'lucasoskorep' && github.ref == 'refs/heads/master'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: true
@@ -57,10 +68,10 @@ jobs:
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
           - label: macos-arm64
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
           - label: macos-x86_64
-            os: macos-14
+            os: macos-15-intel
             target: x86_64-apple-darwin
 
     steps:
@@ -85,7 +96,6 @@ jobs:
         uses: jdx/mise-action@v2
 
       - name: Run workspace tests via mise
-        if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: mise run test
 
@@ -103,7 +113,8 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [validate, build]
-    if: github.actor == 'lucasoskorep' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -121,7 +132,12 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create GitHub Tag & Release
+      - name: Tag the tested commit
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: git push origin "$GITHUB_SHA:refs/tags/$TAG"
+
+      - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.validate.outputs.tag }}

@@ -18,6 +18,12 @@ Connect your Link by USB and select **Manual**. Drag a point in the preview to r
 
 In **Framing → Position presets**, click **Add position** to save the current shot. Click a saved card to recall it. Use its menu to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
 
+### Save image settings
+
+In **Image**, adjust exposure, white balance, focus, and color. Choose **Save profile** and enter a name. Click the saved profile to apply it again. Each camera keeps its profiles on this computer.
+
+Choose **All auto** to enable automatic exposure, white balance, and focus with 0 EV compensation. Your framing, HDR, and color grading stay as set.
+
 ## Workspace Crates
 
 | Crate / Binary | Description |

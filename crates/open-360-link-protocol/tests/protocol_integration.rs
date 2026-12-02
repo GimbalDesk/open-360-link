@@ -1,5 +1,43 @@
 use open_360_link_protocol::*;
 
+#[test]
+fn standard_exposure_readback_uses_shutter_denominators_and_rejects_short_transfers() {
+    struct Readback {
+        info: DiscoveredCamera,
+        bytes: Vec<u8>,
+    }
+
+    impl UvcControlTransport for Readback {
+        fn camera_info(&self) -> &DiscoveredCamera {
+            &self.info
+        }
+
+        fn set_cur(&self, _: u8, _: u8, _: &[u8]) -> Result<(), TransportError> {
+            panic!("reading image settings must not write to the camera");
+        }
+
+        fn get_req(
+            &self, _: UvcRequest, unit: u8, selector: u8, _: usize,
+        ) -> Result<Vec<u8>, TransportError> {
+            if unit == self.info.unit_ids.extension_unit_id && selector == 0x1d {
+                return Err(TransportError::Usb("vendor shutter read unavailable".into()));
+            }
+            assert_eq!(unit, self.info.unit_ids.input_terminal_id);
+            assert_eq!(selector, ct_selectors::EXPOSURE_TIME_ABSOLUTE);
+            Ok(self.bytes.clone())
+        }
+    }
+
+    let mut info = MockCameraTransport::new(CameraModel::Link).camera_info().clone();
+    info.unique_id = "fixture-link".into();
+    let shutter = |bytes| {
+        Insta360CameraController::new(Readback { info: info.clone(), bytes }).get_shutter_speed()
+    };
+    assert_eq!(shutter(167_u32.to_le_bytes().to_vec()).unwrap(), 60);
+    assert!(shutter(0_u32.to_le_bytes().to_vec()).is_err());
+    assert!(shutter(vec![167]).is_err());
+}
+
 /// Builds a synthetic USB Configuration Descriptor containing:
 /// - Standard Interface Descriptor for UVC VideoControl (`bInterfaceNumber = 2`, `CC_VIDEO = 0x0e`, `SC_VIDEOCONTROL = 0x01`)
 /// - `VC_INPUT_TERMINAL` (`bDescriptorSubtype = 0x02`, `bTerminalID = 3`, `wTerminalType = 0x0201` `ITT_CAMERA`)

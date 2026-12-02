@@ -3,6 +3,16 @@ use crate::ids::*;
 use crate::transport::{TransportError, UvcControlTransport};
 use crate::types::*;
 
+fn read_prefix<const N: usize>(bytes: &[u8]) -> Result<[u8; N], CodecError> {
+    bytes
+        .first_chunk()
+        .copied()
+        .ok_or(CodecError::PayloadTooShort {
+            expected: N,
+            actual: bytes.len(),
+        })
+}
+
 /// High-level cross-platform controller for Insta360 Link, Link 2, and Link 2C cameras.
 /// Implements all standard UVC Processing Unit (`PU_*`), Camera Terminal (`CT_*`),
 /// and proprietary Insta360 Extension Unit 1 & 2 (`XU1_*`, `XU2_*`) commands.
@@ -80,7 +90,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             pu_selectors::BRIGHTNESS,
             2,
         )?;
-        Ok(i16::from_le_bytes([b.first().copied().unwrap_or(0), b.get(1).copied().unwrap_or(0)]))
+        Ok(i16::from_le_bytes(read_prefix(&b)?))
     }
 
     pub fn set_brightness(&self, value: i16) -> Result<(), TransportError> {
@@ -102,7 +112,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             pu_selectors::CONTRAST,
             2,
         )?;
-        Ok(u16::from_le_bytes([b.first().copied().unwrap_or(0), b.get(1).copied().unwrap_or(0)]))
+        Ok(u16::from_le_bytes(read_prefix(&b)?))
     }
 
     pub fn set_contrast(&self, value: u16) -> Result<(), TransportError> {
@@ -124,7 +134,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             pu_selectors::SATURATION,
             2,
         )?;
-        Ok(u16::from_le_bytes([b.first().copied().unwrap_or(0), b.get(1).copied().unwrap_or(0)]))
+        Ok(u16::from_le_bytes(read_prefix(&b)?))
     }
 
     pub fn set_saturation(&self, value: u16) -> Result<(), TransportError> {
@@ -146,7 +156,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             pu_selectors::SHARPNESS,
             2,
         )?;
-        Ok(u16::from_le_bytes([b.first().copied().unwrap_or(0), b.get(1).copied().unwrap_or(0)]))
+        Ok(u16::from_le_bytes(read_prefix(&b)?))
     }
 
     pub fn set_sharpness(&self, value: u16) -> Result<(), TransportError> {
@@ -172,7 +182,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             pu_selectors::WHITE_BALANCE_TEMPERATURE,
             2,
         )?;
-        Ok(u16::from_le_bytes([b.first().copied().unwrap_or(0), b.get(1).copied().unwrap_or(0)]))
+        Ok(u16::from_le_bytes(read_prefix(&b)?))
     }
 
     pub fn set_white_balance_temperature(&self, kelvin: u16) -> Result<(), TransportError> {
@@ -190,7 +200,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             pu_selectors::WHITE_BALANCE_TEMPERATURE_AUTO,
             1,
         )?;
-        Ok(b.first().copied().unwrap_or(0) != 0)
+        Ok(read_prefix::<1>(&b)?[0] != 0)
     }
 
     pub fn set_auto_white_balance(&self, auto: bool) -> Result<(), TransportError> {
@@ -255,7 +265,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             ct_selectors::FOCUS_AUTO,
             1,
         )?;
-        Ok(b.first().copied().unwrap_or(0) != 0)
+        Ok(read_prefix::<1>(&b)?[0] != 0)
     }
 
     pub fn set_auto_focus(&self, enabled: bool) -> Result<(), TransportError> {
@@ -277,7 +287,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             ct_selectors::FOCUS_ABSOLUTE,
             2,
         )?;
-        Ok(u16::from_le_bytes([b.first().copied().unwrap_or(0), b.get(1).copied().unwrap_or(0)]))
+        Ok(u16::from_le_bytes(read_prefix(&b)?))
     }
 
     pub fn set_focus(&self, focus: u16) -> Result<(), TransportError> {
@@ -326,10 +336,15 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             ct_selectors::EXPOSURE_TIME_ABSOLUTE,
             4,
         )?;
-        if b.len() < 4 {
-            return Ok(0);
+        let value = u32::from_le_bytes(read_prefix(&b)?);
+        if self.is_hardware() {
+            // UVC exposure time is in 100 µs units. The UI and vendor control use 1/N seconds.
+            if value == 0 {
+                return Err(CodecError::InvalidArgument("camera returned zero exposure time").into());
+            }
+            return Ok((10_000.0 / f64::from(value)).round().max(1.0) as u32);
         }
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        Ok(value)
     }
 
     pub fn set_shutter_speed(&self, exposure_time: u32) -> Result<(), TransportError> {
@@ -1089,7 +1104,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
                 0x1e,
                 1,
             ) {
-                return Ok(b.first().copied().unwrap_or(2) == 2);
+                return Ok(read_prefix::<1>(&b)?[0] == 2);
             }
         }
         Ok(self.get_exposure_curve()?.mode != 0)
@@ -1118,9 +1133,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
                 0x19,
                 8,
             )?;
-            if b.len() >= 2 {
-                return Ok(u16::from_le_bytes([b[0], b[1]]));
-            }
+            return Ok(u16::from_le_bytes(read_prefix(&b)?));
         }
         Ok(self.get_exposure_curve()?.iso)
     }
@@ -1160,7 +1173,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             } else if let Some(&b) = data.first() {
                 return Ok((b as i8 as f32) / 10.0_f32);
             }
-            return Ok(0.0);
+            return Err(CodecError::PayloadTooShort { expected: 1, actual: 0 }.into());
         }
         Ok(decode_exposure_compensation(&data)?)
     }

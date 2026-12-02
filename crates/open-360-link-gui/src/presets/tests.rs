@@ -40,9 +40,11 @@ impl Drop for TestDir {
 struct TestCamera {
     mock: MockCameraTransport,
     info: DiscoveredCamera,
+    descriptor_serial: Option<String>,
     fail_status_in: Mutex<usize>,
     fail_set: AtomicBool,
     ignore_set: AtomicBool,
+    fail_zoom_read: AtomicBool,
 }
 
 impl TestCamera {
@@ -52,14 +54,20 @@ impl TestCamera {
         Self {
             mock,
             info,
+            descriptor_serial: None,
             fail_status_in: Mutex::new(0),
             fail_set: AtomicBool::new(false),
             ignore_set: AtomicBool::new(false),
+            fail_zoom_read: AtomicBool::new(false),
         }
     }
 }
 
 impl UvcControlTransport for TestCamera {
+    fn usb_serial_number(&self) -> Option<&str> {
+        self.descriptor_serial.as_deref()
+    }
+
     fn camera_info(&self) -> &DiscoveredCamera {
         &self.info
     }
@@ -81,6 +89,13 @@ impl UvcControlTransport for TestCamera {
         selector: u8,
         len: usize,
     ) -> Result<Vec<u8>, TransportError> {
+        if unit == self.info.unit_ids.input_terminal_id
+            && selector == open_360_link_protocol::ct_selectors::ZOOM_ABSOLUTE
+            && self.fail_zoom_read.swap(false, Ordering::Relaxed)
+        {
+            // A successful but truncated USB transfer must not turn into a saved 1x zoom.
+            return Ok(vec![]);
+        }
         if unit == self.info.unit_ids.extension_unit_id
             && selector == xu1_selectors::PRESET_POSITION_FLAGS
         {
@@ -164,7 +179,7 @@ fn existing_slots_are_preserved_and_local_metadata_is_per_serial_after_restart()
 fn hardware_errors_and_unconfirmed_changes_preserve_metadata_and_allow_retry() {
     let dir = TestDir::new();
     let ctrl = Insta360CameraController::new(TestCamera::new(
-        MockCameraTransport::new(CameraModel::Link),
+        MockCameraTransport::new(CameraModel::Link2),
         "usb",
     ));
     let mut presets = PtzPresets::new(dir.store());
@@ -199,12 +214,23 @@ fn hardware_errors_and_unconfirmed_changes_preserve_metadata_and_allow_retry() {
     presets.retry(&ctrl);
     assert!(presets.occupied(2));
     assert_eq!(presets.name(2), "Keep me");
+    presets
+        .awaiting_confirmation
+        .get_mut(&presets.connection_key)
+        .unwrap()
+        .deadline = Instant::now();
+    presets.retry(&ctrl);
+    assert!(presets
+        .camera_error
+        .as_deref()
+        .unwrap()
+        .contains("Timed out"));
     io.fail_set.store(true, Ordering::Relaxed);
     assert!(presets.apply(&ctrl, 2, PresetAction::Recall).is_err());
-    assert!(presets.readback_at.is_none());
+    assert!(presets.readback_at().is_none());
     presets.retry(&ctrl);
     presets.apply(&ctrl, 2, PresetAction::Recall).unwrap();
-    assert!(presets.readback_at.is_some());
+    assert!(presets.readback_at().is_some());
 }
 
 #[test]
@@ -222,13 +248,15 @@ fn storage_read_and_write_failures_recover_without_overwriting_camera_slots() {
     presets.retry(&ctrl);
     assert!(presets.storage_error.is_none());
 
-    fs::create_dir(dir.store()).unwrap();
-    presets
+    let lock = fs::File::create(dir.store().with_extension("lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(presets
         .apply(&ctrl, 1, PresetAction::Rename("Desk".into()))
-        .unwrap();
+        .unwrap_err()
+        .contains("Could not save"));
     assert!(presets.storage_error.is_some());
     assert_eq!(presets.name(1), "Desk");
-    fs::remove_dir(dir.store()).unwrap();
+    drop(lock);
     presets.retry(&ctrl);
     assert!(presets.storage_error.is_none());
     assert!(!ctrl
@@ -241,11 +269,206 @@ fn storage_read_and_write_failures_recover_without_overwriting_camera_slots() {
     assert_eq!(restarted.name(1), "Desk");
 }
 
+#[test]
+fn confirmed_empty_slots_discard_old_metadata_before_external_reuse() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link2));
+    let mut presets = PtzPresets::new(dir.store());
+    presets.connect(&ctrl, true, "");
+    ctrl.set_zoom(180).unwrap();
+    presets
+        .apply(
+            &ctrl,
+            2,
+            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
+        )
+        .unwrap();
+    presets
+        .apply(&ctrl, 2, PresetAction::Rename("Desk".into()))
+        .unwrap();
+    assert_eq!(presets.saved_zoom(2), Some(180));
+    ctrl.delete_preset_position(2).unwrap();
+    presets.retry(&ctrl);
+    ctrl.add_preset_position(2).unwrap();
+    let mut restarted = PtzPresets::new(dir.store());
+    restarted.connect(&ctrl, true, "");
+    assert!(restarted.occupied(2));
+    assert!(restarted.metadata(2).is_none());
+}
+
+#[test]
+fn concurrent_instances_merge_only_changed_slots_after_a_lock_retry() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link2));
+    let mut first = PtzPresets::new(dir.store());
+    let mut second = PtzPresets::new(dir.store());
+    first.connect(&ctrl, true, "");
+    second.connect(&ctrl, true, "");
+    let lock = fs::File::create(dir.store().with_extension("lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(first
+        .apply(&ctrl, 0, PresetAction::Rename("Desk".into()))
+        .is_err());
+    drop(lock);
+    second
+        .apply(&ctrl, 1, PresetAction::Rename("Door".into()))
+        .unwrap();
+    first.retry(&ctrl);
+    let mut restarted = PtzPresets::new(dir.store());
+    restarted.connect(&ctrl, true, "");
+    assert_eq!(restarted.name(0), "Desk");
+    assert_eq!(restarted.name(1), "Door");
+}
+
+#[test]
+fn retrying_cleanup_keeps_new_details_for_a_reused_slot() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link2));
+    let mut first = PtzPresets::new(dir.store());
+    let mut second = PtzPresets::new(dir.store());
+    first.connect(&ctrl, true, "");
+    first
+        .apply(&ctrl, 0, PresetAction::Rename("Old position".into()))
+        .unwrap();
+    let lock = fs::File::create(dir.store().with_extension("lock")).unwrap();
+    lock.try_lock().unwrap();
+    ctrl.delete_preset_position(0).unwrap();
+    first.retry(&ctrl);
+    assert!(first.storage_error.is_some());
+    drop(lock);
+    ctrl.add_preset_position(0).unwrap();
+    second.connect(&ctrl, true, "");
+    second
+        .apply(&ctrl, 0, PresetAction::Rename("New position".into()))
+        .unwrap();
+    first.retry(&ctrl);
+    assert_eq!(first.name(0), "New position");
+}
+
+#[test]
+fn camera_switch_and_stale_status_reads_preserve_pending_changes_for_their_camera() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(TestCamera::new(
+        MockCameraTransport::new(CameraModel::Link2),
+        "usb-A",
+    ));
+    let other = Insta360CameraController::new(TestCamera::new(
+        MockCameraTransport::new(CameraModel::Link2),
+        "usb-B",
+    ));
+    let mut presets = PtzPresets::new(dir.store());
+    presets.connect(&ctrl, true, "serial-A");
+    ctrl.set_zoom(190).unwrap();
+    ctrl.transport().ignore_set.store(true, Ordering::Relaxed);
+    let thumb = Some(ColorImage::new(THUMBNAIL_SIZE, Color32::RED));
+    assert!(presets.apply(&ctrl, 2, PresetAction::Save(thumb)).is_err());
+    presets.retry(&ctrl);
+    assert!(presets.camera_error.as_ref().unwrap().contains("Waiting"));
+    presets.connect(&other, true, "serial-B");
+    assert!(presets.camera_error.is_none());
+    presets.apply(&other, 2, PresetAction::Save(None)).unwrap();
+    ctrl.add_preset_position(2).unwrap();
+    ctrl.set_zoom(250).unwrap();
+    presets.connect(&ctrl, true, "serial-A");
+    assert_eq!(presets.saved_zoom(2), Some(190));
+    assert!(presets.metadata(2).unwrap().thumbnail_rgb.is_some());
+    let mut restarted = PtzPresets::new(dir.store());
+    restarted.connect(&ctrl, true, "serial-A");
+    assert_eq!(restarted.saved_zoom(2), Some(190));
+    restarted.connect(&other, true, "serial-B");
+    assert!(restarted.metadata(2).unwrap().thumbnail_rgb.is_none());
+}
+
 struct ViewTest {
     ctx: Context,
     state: CameraAppState,
     controller: Insta360CameraController<MockCameraTransport>,
     video: VideoPreviewEngine,
+}
+
+#[test]
+fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link));
+    let mut first = PtzPresets::new(dir.store());
+    let mut second = PtzPresets::new(dir.store());
+    // Earlier hardware-only annotations are not app-local positions.
+    let legacy = serde_json::json!({ctrl.camera_info().unique_id.clone(): [{"name":"legacy"},null,null,null,null,null]});
+    fs::write(dir.store(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    first.connect(&ctrl, true, "");
+    second.connect(&ctrl, true, "");
+    assert!(first.uses_local_positions());
+    assert!(first.slot_count() == 6 && !first.occupied(0));
+    ctrl.set_pantilt_absolute(-64_800, 28_800).unwrap();
+    ctrl.set_zoom(235).unwrap();
+    first
+        .apply(
+            &ctrl,
+            0,
+            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
+        )
+        .unwrap();
+    first
+        .apply(&ctrl, 0, PresetAction::Rename("Whiteboard".into()))
+        .unwrap();
+    ctrl.set_pantilt_absolute(0, 0).unwrap();
+    ctrl.set_zoom(100).unwrap();
+    // A competing save passed its empty-slot check before the first window wrote.
+    assert!(second
+        .apply_local(&ctrl, 0, PresetAction::Save(None))
+        .unwrap_err()
+        .contains("changed in another window"));
+    first.apply(&ctrl, 1, PresetAction::Save(None)).unwrap();
+    first
+        .apply(&ctrl, 1, PresetAction::Rename("Desk".into()))
+        .unwrap();
+    let mut restarted = PtzPresets::new(dir.store());
+    restarted.connect(&ctrl, true, "");
+    assert_eq!(restarted.name(0), "Whiteboard");
+    assert_eq!(restarted.saved_zoom(0), Some(235));
+    assert!(restarted.thumbnail(0, &Context::default()).is_some());
+    restarted.apply(&ctrl, 0, PresetAction::Recall).unwrap();
+    let due = restarted.readback_at().unwrap();
+    assert_eq!(
+        restarted.poll_recall(&ctrl, due).unwrap(),
+        Some((-64_800, 28_800, 235))
+    );
+    restarted.apply(&ctrl, 1, PresetAction::Recall).unwrap();
+    let due = restarted.readback_at().unwrap();
+    assert_eq!(
+        restarted.poll_recall(&ctrl, due).unwrap(),
+        Some((0, 0, 100))
+    );
+    restarted.apply(&ctrl, 0, PresetAction::Delete).unwrap();
+    restarted.retry(&ctrl);
+    assert!(!restarted.occupied(0));
+    assert_eq!(restarted.name(1), "Desk");
+    assert!(ctrl
+        .transport()
+        .command_log()
+        .iter()
+        .all(|(_, unit, selector, _)| {
+            *unit != ctrl.camera_info().unit_ids.extension_unit_id
+                || !matches!(
+                    *selector,
+                    xu1_selectors::SYSTEM_AND_PRESET_CMD | xu1_selectors::PRESET_POSITION_FLAGS
+                )
+        }));
+    let unidentified = Insta360CameraController::new(TestCamera::new(
+        MockCameraTransport::new(CameraModel::Link),
+        "usb-without-serial",
+    ));
+    restarted.connect(&unidentified, true, "");
+    assert!(restarted
+        .apply(&unidentified, 1, PresetAction::Save(None))
+        .unwrap_err()
+        .contains("serial"));
+    let mut device = unidentified.into_transport();
+    device.descriptor_serial = Some("original-camera-serial".into());
+    let identified = Insta360CameraController::new(device);
+    restarted.connect(&identified, true, "");
+    assert!(restarted.can_rename());
+    assert_eq!(restarted.slot_count(), 6);
 }
 
 impl ViewTest {
@@ -257,7 +480,7 @@ impl ViewTest {
             ..CameraAppState::default()
         };
         state.ptz_presets.connect(&controller, connected, "");
-        let mut video = VideoPreviewEngine::new();
+        let mut video = VideoPreviewEngine::idle();
         video.set_capture_format(160, 90, 30);
         let _ = ctx.run(RawInput::default(), |ctx| {
             let _ = video.render_frame(ctx, &mut state);
@@ -340,6 +563,50 @@ impl ViewTest {
 }
 
 #[test]
+fn original_link_view_offers_six_local_slots_and_saves_from_the_panel() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    let labels = view.frame(Vec::new());
+    assert!(labels
+        .iter()
+        .any(|(label, _)| label == "Positions are saved on this computer for this camera."));
+    assert_eq!(
+        labels.iter().filter(|(label, _)| label == "Save").count(),
+        6
+    );
+    view.controller
+        .set_pantilt_absolute(-36_000, 18_000)
+        .unwrap();
+    view.controller.set_zoom(180).unwrap();
+    view.click("Save", 0);
+    assert_eq!(
+        view.state.ptz_presets.saved_axes(0),
+        Some((-36_000, 18_000))
+    );
+    assert_eq!(view.state.ptz_presets.saved_zoom(0), Some(180));
+}
+
+#[test]
+fn original_link_requires_a_complete_position_before_writing() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(TestCamera::new(
+        MockCameraTransport::new(CameraModel::Link),
+        "mock-link",
+    ));
+    let mut presets = PtzPresets::new(dir.store());
+    presets.connect(&ctrl, true, "");
+    ctrl.transport()
+        .fail_zoom_read
+        .store(true, Ordering::Relaxed);
+    assert!(presets
+        .apply(&ctrl, 0, PresetAction::Save(None))
+        .unwrap_err()
+        .contains("zoom"));
+    assert!(!presets.occupied(0));
+    assert!(!dir.store().exists());
+}
+
+#[test]
 fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     let dir = TestDir::new();
     let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
@@ -415,4 +682,69 @@ fn view_panel_shows_disconnected_and_fixed_lens_states_without_preset_commands()
         assert!(!labels.iter().any(|(text, _)| text == "Save"));
         assert!(view.controller.transport().command_log().is_empty());
     }
+}
+
+#[test]
+fn recall_confirms_the_slot_before_restoring_zoom_and_respects_manual_zoom() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(TestCamera::new(
+        MockCameraTransport::new(CameraModel::Link2),
+        "mock-readback",
+    ));
+    let mut state = CameraAppState {
+        ptz_presets: PtzPresets::new(dir.store()),
+        ..CameraAppState::default()
+    };
+    state.ptz_presets.connect(&ctrl, true, "");
+    ctrl.set_pantilt_absolute(-36_000, 18_000).unwrap();
+    ctrl.set_zoom(235).unwrap();
+    state
+        .ptz_presets
+        .apply(&ctrl, 2, PresetAction::Save(None))
+        .unwrap();
+
+    // A camera acknowledges a recall write, but its active slot never changes.
+    ctrl.recall_preset_position(0).unwrap();
+    ctrl.set_zoom(100).unwrap();
+    ctrl.transport().ignore_set.store(true, Ordering::Relaxed);
+    state
+        .ptz_presets
+        .apply(&ctrl, 2, PresetAction::Recall)
+        .unwrap();
+    let failed = loop {
+        let due = state.ptz_presets.readback_at().unwrap();
+        match state.ptz_presets.poll_recall(&ctrl, due) {
+            Ok(None) => continue,
+            outcome => break outcome,
+        }
+    };
+    assert!(failed
+        .unwrap_err()
+        .contains("did not report this slot as active"));
+    assert_eq!(ctrl.get_zoom().unwrap(), 100);
+    assert!(state.ptz_presets.readback_at().is_none());
+
+    // Firmware restores the axes, but does not restore the preset zoom.
+    state
+        .ptz_presets
+        .apply(&ctrl, 2, PresetAction::Recall)
+        .unwrap();
+    ctrl.set_zoom(100).unwrap();
+    let settled = loop {
+        let due = state.ptz_presets.readback_at().unwrap();
+        if let Some(ptz) = state.ptz_presets.poll_recall(&ctrl, due).unwrap() {
+            break ptz;
+        }
+    };
+    assert_eq!(settled, (-36_000, 18_000, 235));
+
+    state
+        .ptz_presets
+        .apply(&ctrl, 2, PresetAction::Recall)
+        .unwrap();
+    let due = state.ptz_presets.readback_at().unwrap();
+    state.zoom_x = 3.0;
+    state.apply_manual_zoom(&ctrl);
+    assert!(state.ptz_presets.poll_recall(&ctrl, due).unwrap().is_none());
+    assert_eq!(ctrl.get_zoom().unwrap(), 300);
 }

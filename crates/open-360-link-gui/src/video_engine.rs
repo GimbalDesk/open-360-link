@@ -3,7 +3,7 @@ use crate::state::{
     SHUTTER_DENOM_LIST,
 };
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
-use open_360_link_protocol::{TrackSpeed, UvcRect, VideoMode};
+use open_360_link_protocol::{DiscoveredCamera, TrackSpeed, UvcRect, VideoMode};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -49,10 +49,17 @@ impl RgbFloat {
     }
 }
 
+struct RenderedFrame {
+    image: ColorImage,
+    capture_device: Option<String>,
+}
+
 /// Real-time live camera capture engine supporting hardware webcams via `ffmpeg`
 /// and a high-performance 60fps virtual studio simulator.
 pub struct VideoPreviewEngine {
     available_devices: Vec<String>,
+    #[cfg(target_os = "linux")]
+    capture_addresses: std::collections::HashMap<String, (u8, u8)>,
     active_device: Option<String>,
     capture_width: usize,
     capture_height: usize,
@@ -67,7 +74,7 @@ pub struct VideoPreviewEngine {
     recording_child: Option<Child>,
     recording_path: Option<PathBuf>,
     texture_handle: Option<TextureHandle>,
-    latest_frame: Option<ColorImage>,
+    latest_frame: Option<RenderedFrame>,
     start_time: Instant,
     last_frame_time: Instant,
     auto_pan: f32,
@@ -91,8 +98,16 @@ impl Drop for VideoPreviewEngine {
 impl VideoPreviewEngine {
     /// Creates a new preview engine and discovers system capture devices.
     pub fn new() -> Self {
-        let mut engine = Self {
+        let mut engine = Self::idle();
+        engine.refresh_capture_devices();
+        engine
+    }
+
+    pub(crate) fn idle() -> Self {
+        Self {
             available_devices: Vec::new(),
+            #[cfg(target_os = "linux")]
+            capture_addresses: Default::default(),
             active_device: None,
             capture_width: 1920,
             capture_height: 1080,
@@ -113,9 +128,7 @@ impl VideoPreviewEngine {
             auto_pan: 0.0_f32,
             auto_tilt: 0.0_f32,
             auto_zoom: 1.0_f32,
-        };
-        engine.refresh_capture_devices();
-        engine
+        }
     }
 
     /// Updates the target capture resolution and frame rate, restarting the physical capture stream if active.
@@ -147,6 +160,50 @@ impl VideoPreviewEngine {
     /// List of discovered hardware capture devices.
     pub fn available_capture_devices(&self) -> &[String] {
         &self.available_devices
+    }
+
+    /// Finds the capture input belonging to the selected USB control device.
+    pub fn capture_device_for(
+        &self,
+        selected: &DiscoveredCamera,
+        connected: &[DiscoveredCamera],
+    ) -> Option<&str> {
+        if !connected
+            .iter()
+            .any(|cam| cam.unique_id == selected.unique_id)
+        {
+            return None;
+        }
+        let matches = self.available_devices.iter().filter(|spec| {
+            #[cfg(target_os = "linux")]
+            {
+                self.capture_addresses.get(spec.as_str())
+                    == Some(&(selected.bus_number, selected.device_address))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let name = spec
+                    .split_once("] ")
+                    .map_or(spec.as_str(), |(_, name)| name);
+                let named = |cam: &DiscoveredCamera| {
+                    name.eq_ignore_ascii_case(&cam.name)
+                        || name.eq_ignore_ascii_case(cam.model.display_name())
+                };
+                named(selected) && connected.iter().filter(|cam| named(cam)).count() == 1
+            }
+        });
+        let mut matches = matches.map(String::as_str);
+        let only = matches.next()?;
+        matches.next().is_none().then_some(only)
+    }
+
+    /// The cached pixels and their source are published together after rendering.
+    pub fn latest_frame_from(&self, source: Option<&str>) -> bool {
+        self.active_capture_device() == source
+            && self
+                .latest_frame
+                .as_ref()
+                .is_some_and(|frame| frame.capture_device.as_deref() == source)
     }
 
     /// Currently active hardware capture device name, or None if in virtual studio mode.
@@ -209,6 +266,7 @@ impl VideoPreviewEngine {
 
         #[cfg(target_os = "linux")]
         {
+            self.capture_addresses.clear();
             for i in 0..16 {
                 let dev_path = format!("/dev/video{}", i);
                 if !Path::new(&dev_path).exists() {
@@ -227,12 +285,26 @@ impl VideoPreviewEngine {
                     .unwrap_or_default()
                     .trim()
                     .to_string();
-                if card_name.is_empty() {
-                    self.available_devices.push(dev_path);
+                let spec = if card_name.is_empty() {
+                    dev_path
                 } else {
-                    self.available_devices
-                        .push(format!("[{}] {}", dev_path, card_name));
+                    format!("[{}] {}", dev_path, card_name)
+                };
+                if let Ok(interface) = sys_dir.join("device").canonicalize() {
+                    if let Some(port) = interface.parent() {
+                        let number = |attr| {
+                            std::fs::read_to_string(port.join(attr))
+                                .ok()?
+                                .trim()
+                                .parse::<u8>()
+                                .ok()
+                        };
+                        if let (Some(bus), Some(addr)) = (number("busnum"), number("devnum")) {
+                            self.capture_addresses.insert(spec.clone(), (bus, addr));
+                        }
+                    }
                 }
+                self.available_devices.push(spec);
             }
         }
 
@@ -272,13 +344,20 @@ impl VideoPreviewEngine {
         self.stop_physical_capture();
 
         self.active_device = Some(device_spec.to_string());
-        self.capture_stop.store(false, Ordering::SeqCst);
+        // Each worker owns its buffers. A previous worker may still be unwinding
+        // after FFmpeg exits and must never publish a frame into this stream.
+        self.capture_stop = Arc::new(AtomicBool::new(false));
+        self.capture_child = Arc::new(Mutex::new(None));
+        self.capture_frame = Arc::new(Mutex::new(None));
+        self.frame_seq = Arc::new(AtomicU64::new(0));
 
         let device_arg = if device_spec.starts_with('[') {
             if let Some(end) = device_spec.find(']') {
                 let bracketed = device_spec[1..end].trim();
                 let name = device_spec[end + 1..].trim();
-                if bracketed.starts_with("/dev/") {
+                if bracketed.starts_with("/dev/")
+                    || (cfg!(target_os = "macos") && bracketed.parse::<u32>().is_ok())
+                {
                     bracketed.to_string()
                 } else if !name.is_empty() {
                     name.to_string()
@@ -450,12 +529,20 @@ impl VideoPreviewEngine {
                 };
 
                 if let Ok(mut lock) = child_store.lock() {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return;
+                    }
                     *lock = Some(child);
                 }
 
                 let mut got_any_frame = false;
                 while !stop_flag.load(Ordering::Relaxed) {
                     if stdout.read_exact(&mut buffer).is_ok() {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            break;
+                        }
                         got_any_frame = true;
                         if let Ok(mut rec_lock) = rec_stdin.lock() {
                             if let Some((ref mut stdin, rw, rh)) = *rec_lock {
@@ -617,7 +704,14 @@ impl VideoPreviewEngine {
             th
         };
 
-        self.latest_frame = Some(color_image);
+        self.latest_frame = Some(RenderedFrame {
+            image: color_image,
+            capture_device: if is_physical_active {
+                self.active_device.clone()
+            } else {
+                None
+            },
+        });
         handle
     }
 
@@ -1012,7 +1106,7 @@ impl VideoPreviewEngine {
     /// Downscales the latest rendered frame for a preset tile.
     pub fn latest_thumbnail(&self) -> Option<ColorImage> {
         let [tw, th] = crate::presets::THUMBNAIL_SIZE;
-        let src = self.latest_frame.as_ref()?;
+        let src = &self.latest_frame.as_ref()?.image;
         let [sw, sh] = src.size;
         let mut pixels = Vec::with_capacity(tw * th);
         for ty in 0..th {
@@ -1087,6 +1181,7 @@ impl VideoPreviewEngine {
         let img = self
             .latest_frame
             .as_ref()
+            .map(|frame| &frame.image)
             .ok_or_else(|| "No video frame available to save".to_string())?;
 
         let out_w = self.capture_width.max(1);
@@ -1889,5 +1984,120 @@ fn apply_defocus_blur(pixels: &mut [RgbFloat], width: usize, height: usize, radi
             }
             pixels[row + x] = RgbFloat::new(sum_r / count, sum_g / count, sum_b / count);
         }
+    }
+}
+
+#[cfg(test)]
+mod preset_preview_tests {
+    use super::*;
+    use crate::transport::{DeviceSelection, GuiTransport};
+    use crate::Insta360App;
+    use open_360_link_protocol::{
+        CameraModel, Insta360CameraController, MockCameraTransport, UvcControlTransport,
+    };
+
+    fn camera(model: CameraModel, address: u8) -> DiscoveredCamera {
+        let mock = MockCameraTransport::new(model);
+        DiscoveredCamera {
+            name: model.display_name().into(),
+            unique_id: format!("usb-{address}"),
+            device_address: address,
+            ..mock.camera_info().clone()
+        }
+    }
+
+    #[test]
+    fn selects_only_the_capture_input_belonging_to_the_usb_camera() {
+        let mut engine = VideoPreviewEngine::idle();
+        let a = camera(CameraModel::Link, 2);
+        let b = camera(CameraModel::Link2, 3);
+        let mut connected = vec![a.clone(), b.clone()];
+        let feed_a = "[0] Insta360 Link";
+        let feed_b = "[1] Insta360 Link 2";
+        engine.available_devices = vec![
+            feed_a.into(),
+            feed_b.into(),
+            "Insta360 Virtual Camera".into(),
+        ];
+        #[cfg(target_os = "linux")]
+        {
+            engine
+                .capture_addresses
+                .insert(feed_a.into(), (a.bus_number, a.device_address));
+            engine
+                .capture_addresses
+                .insert(feed_b.into(), (b.bus_number, b.device_address));
+        }
+        assert_eq!(engine.capture_device_for(&b, &connected), Some(feed_b));
+        assert_eq!(engine.capture_device_for(&b, &[]), None);
+
+        let c = camera(CameraModel::Link2, 4);
+        connected.push(c);
+        engine.available_devices.push("[2] Insta360 Link 2".into());
+        #[cfg(target_os = "linux")]
+        {
+            engine
+                .capture_addresses
+                .insert("[2] Insta360 Link 2".into(), (1, 4));
+            assert_eq!(engine.capture_device_for(&b, &connected), Some(feed_b));
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(engine.capture_device_for(&b, &connected), None);
+    }
+
+    #[test]
+    fn arriving_usb_pixels_do_not_relabel_a_rendered_studio_frame() {
+        let mut engine = VideoPreviewEngine::idle();
+        let mut state = CameraAppState::default();
+        let ctx = Context::default();
+        let feed = "[0] Insta360 Link";
+        engine.active_device = Some(feed.into());
+        let _ = ctx.run(Default::default(), |ctx| {
+            let _ = engine.render_frame(ctx, &mut state);
+        });
+        *engine.capture_frame.lock().unwrap() = Some((2, 2, vec![255; 12]));
+        engine.frame_seq.store(1, Ordering::Release);
+        assert!(engine.has_live_physical_frame());
+        assert!(!engine.latest_frame_from(Some(feed)));
+        let _ = ctx.run(Default::default(), |ctx| {
+            let _ = engine.render_frame(ctx, &mut state);
+        });
+        assert!(engine.latest_frame_from(Some(feed)));
+        assert!(!engine.latest_frame_from(Some("[1] Insta360 Link 2")));
+        assert!(engine
+            .latest_thumbnail()
+            .unwrap()
+            .pixels
+            .iter()
+            .all(|p| *p == Color32::WHITE));
+        engine.stop_physical_capture();
+        assert!(!engine.latest_frame_from(Some(feed)));
+        assert!(!engine.latest_frame_from(None));
+    }
+
+    #[test]
+    fn switching_cameras_drops_queued_deskview_and_nudge_commands() {
+        let model = CameraModel::Link;
+        let mut app = Insta360App {
+            state: CameraAppState::default(),
+            controller: Insta360CameraController::new(GuiTransport::Mock(
+                MockCameraTransport::new(model),
+            )),
+            video_engine: VideoPreviewEngine::idle(),
+            connected_cameras: vec![],
+            selected_device: DeviceSelection::Simulate(model),
+            self_test_enabled: false,
+            self_test_start: None,
+            self_test_step: 0,
+        };
+        app.state.pending_ptz_restore = Some((Instant::now(), -90_000, 15_000));
+        app.state.nudge_stop_at = Some(Instant::now());
+        app.state.last_ptz_cmd = (4, 1, 4, -1);
+        app.state.joystick_dragging = true;
+        app.switch_camera(DeviceSelection::Simulate(CameraModel::Link2C));
+        assert!(app.state.pending_ptz_restore.is_none());
+        assert!(app.state.nudge_stop_at.is_none());
+        assert_eq!(app.state.last_ptz_cmd, (0, 0, 0, 0));
+        assert!(!app.state.joystick_dragging);
     }
 }

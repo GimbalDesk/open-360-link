@@ -27,6 +27,13 @@ impl GuiTransport {
 }
 
 impl UvcControlTransport for GuiTransport {
+    fn usb_serial_number(&self) -> Option<&str> {
+        match self {
+            Self::Usb(usb) => usb.usb_serial_number(),
+            Self::Mock(_) => None,
+        }
+    }
+
     fn camera_info(&self) -> &DiscoveredCamera {
         match self {
             Self::Usb(usb) => usb.camera_info(),

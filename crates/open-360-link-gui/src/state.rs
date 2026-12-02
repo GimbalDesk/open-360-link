@@ -547,6 +547,11 @@ impl Default for CameraAppState {
 }
 
 impl CameraAppState {
+    pub fn apply_manual_zoom<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+        self.ptz_presets.cancel_recall();
+        let _ = ctrl.set_zoom((self.zoom_x * 100.0) as u16);
+    }
+
     pub fn load() -> Self {
         let mut state = Self::default();
         if let Some(saved) = PersistedAppSettings::load() {

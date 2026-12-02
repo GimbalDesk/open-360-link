@@ -160,7 +160,7 @@ cargo run -p open-360-link-gui
 
 ## Roadmap / TODO
 
-- [x] **PTZ Gimbal Presets**: Save, recall, rename, and delete up to six camera-stored positions in the **View** sidebar. Names and preview thumbnails are stored locally per camera.
+- [x] **PTZ Gimbal Presets** in **View**. Save to an empty slot, click a saved shot to recall it, or use its menu to rename or delete it. On the original Link, six positions are stored on this computer for that camera, including measured pan, tilt and zoom. Link 2 uses the camera's preset slots. Names and available thumbnails stay on this computer. Simulator tests cover restart and recall. Physical recall on both models still needs verification.
 - [ ] **Privacy Mode / Sleep Mode**: Hardware privacy sleep toggle (`XU2 0x0f`) and Mute in Privacy Mode (`XU1 0x1b` `UltimatePrivacyMode` bit 11) with gimbal-down standby synchronization.
 - [ ] **Smart Composition**: AI Zoom (`XU1 0x1b` bit 0) and Head / Half Body / Whole Body / Custom composition framing (`XU1 0x13` & `0x18`) during AI Tracking.
 

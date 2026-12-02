@@ -43,8 +43,7 @@ impl Insta360App {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         // Enumerate physical USB cameras and OS video capture devices on startup
         let connected_cameras = list_connected_cameras().unwrap_or_default();
-        let mut video_engine = VideoPreviewEngine::new();
-        video_engine.refresh_capture_devices();
+        let video_engine = VideoPreviewEngine::new();
 
         // Connect to physical USB camera if detected, otherwise default to simulator
         let (controller, selected_device) = if let Some(first_cam) = connected_cameras.first() {
@@ -105,19 +104,8 @@ impl Insta360App {
 
         let candidate = self
             .video_engine
-            .available_capture_devices()
-            .iter()
-            .find(|d| {
-                let low = d.to_lowercase();
-                low.contains("insta360") && !low.contains("virtual")
-            })
-            .or_else(|| {
-                self.video_engine
-                    .available_capture_devices()
-                    .iter()
-                    .find(|d| d.to_lowercase().contains("insta360"))
-            })
-            .cloned();
+            .capture_device_for(self.controller.camera_info(), &self.connected_cameras)
+            .map(str::to_owned);
         if let Some(dev_name) = candidate {
             self.video_engine.start_physical_capture(&dev_name);
         }
@@ -127,6 +115,7 @@ impl Insta360App {
         match selection.clone() {
             DeviceSelection::Usb(cam) => match NusbTransport::open_by_info(cam.clone()) {
                 Ok(transport) => {
+                    self.cancel_camera_motion();
                     self.controller =
                         Insta360CameraController::new(GuiTransport::Usb(transport));
                     self.selected_device = selection;
@@ -144,6 +133,7 @@ impl Insta360App {
             },
             DeviceSelection::Simulate(model) => {
                 let mock = MockCameraTransport::new(model);
+                self.cancel_camera_motion();
                 self.controller = Insta360CameraController::new(GuiTransport::Mock(mock));
                 self.selected_device = selection;
                 self.video_engine.stop_physical_capture();
@@ -153,6 +143,20 @@ impl Insta360App {
                     .show_toast(format!("Switched to Simulator ({})", model.display_name()), false);
             }
         }
+    }
+
+    fn cancel_camera_motion(&mut self) {
+        if self.state.last_ptz_cmd != (0, 0, 0, 0) || self.state.nudge_stop_at.is_some() {
+            let _ = self.controller.stop_pantilt_relative();
+        }
+        self.state.pending_ptz_restore = None;
+        self.state.nudge_stop_at = None;
+        self.state.last_ptz_cmd = (0, 0, 0, 0);
+        self.state.last_ptz_send_time = None;
+        self.state.joystick_dragging = false;
+        self.state.ready_auto_track = false;
+        self.state.last_track_poll = None;
+        self.state.tracked_targets.clear();
     }
 
     fn sync_device_info(&mut self) {
@@ -300,28 +304,26 @@ impl Insta360App {
     }
 
     fn sync_recalled_preset(&mut self, ctx: &egui::Context) {
-        let Some(read_at) = self.state.ptz_presets.readback_at else {
-            return;
-        };
-        if let Some(wait) = read_at.checked_duration_since(Instant::now()) {
-            ctx.request_repaint_after(wait);
-            return;
-        }
-        self.state.ptz_presets.readback_at = None;
-        self.state.ptz_presets.retry(&self.controller);
         if self.state.video_mode != VideoMode::Normal
             || self.state.ready_auto_track
             || self.state.last_ptz_cmd != (0, 0, 0, 0)
             || self.state.pending_ptz_restore.is_some()
         {
+            self.state.ptz_presets.cancel_recall();
             return;
         }
-        if let Ok((pan, tilt)) = self.controller.get_pantilt_absolute() {
-            self.state.pan_deg = (pan as f32 / 3600.0).clamp(-130.0, 130.0);
-            self.state.tilt_deg = (tilt as f32 / 3600.0).clamp(-90.0, 90.0);
+        let now = Instant::now();
+        match self.state.ptz_presets.poll_recall(&self.controller, now) {
+            Ok(Some((pan, tilt, zoom))) => {
+                self.state.pan_deg = (pan as f32 / 3600.0).clamp(-130.0, 130.0);
+                self.state.tilt_deg = (tilt as f32 / 3600.0).clamp(-90.0, 90.0);
+                self.state.zoom_x = (zoom as f32 / 100.0).clamp(1.0, 4.0);
+            }
+            Ok(None) => {}
+            Err(message) => self.state.show_toast(message, true),
         }
-        if let Ok(zoom) = self.controller.get_zoom() {
-            self.state.zoom_x = (zoom as f32 / 100.0).clamp(1.0, 4.0);
+        if let Some(at) = self.state.ptz_presets.readback_at() {
+            ctx.request_repaint_after(at.saturating_duration_since(now));
         }
     }
 
@@ -329,18 +331,13 @@ impl Insta360App {
         if !self.state.preview_open {
             return false;
         }
-        if self.controller.transport().is_mock() {
-            return !self.video_engine.is_using_physical_capture();
-        }
-        self.connected_cameras.len() == 1
-            && self.video_engine.has_live_physical_frame()
-            && self
+        match &self.selected_device {
+            DeviceSelection::Simulate(_) => self.video_engine.latest_frame_from(None),
+            DeviceSelection::Usb(camera) => self
                 .video_engine
-                .active_capture_device()
-                .is_some_and(|feed| {
-                    let feed = feed.to_ascii_lowercase();
-                    feed.contains("insta360") && !feed.contains("virtual")
-                })
+                .capture_device_for(camera, &self.connected_cameras)
+                .is_some_and(|source| self.video_engine.latest_frame_from(Some(source))),
+        }
     }
 
     fn apply_saved_settings_to_hardware(&mut self) {
@@ -413,6 +410,7 @@ impl Insta360App {
     }
 
     fn set_video_mode(&mut self, target_mode: VideoMode) {
+        self.state.ptz_presets.cancel_recall();
         let prev_mode = self.state.video_mode;
         let mode_to_set = if self.state.video_mode == target_mode {
             VideoMode::Normal
@@ -458,7 +456,7 @@ impl Insta360App {
         if (prev_mode == VideoMode::DeskView || prev_mode == VideoMode::OverheadShot)
             && mode_to_set == VideoMode::Normal
         {
-            let _ = self.controller.set_zoom((self.state.zoom_x * 100.0_f32) as u16);
+            self.state.apply_manual_zoom(&self.controller);
             self.state.pending_ptz_restore = Some((
                 Instant::now() + Duration::from_millis(800),
                 (self.state.pan_deg * 3600.0_f32) as i32,
@@ -958,7 +956,7 @@ impl Insta360App {
             if scroll_delta.abs() > 0.1_f32 {
                 let zoom_change = if scroll_delta > 0.0_f32 { 0.1_f32 } else { -0.1_f32 };
                 self.state.zoom_x = (self.state.zoom_x + zoom_change).clamp(1.0_f32, 4.0_f32);
-                let _ = self.controller.set_zoom((self.state.zoom_x * 100.0_f32) as u16);
+                self.state.apply_manual_zoom(&self.controller);
             }
         }
 
@@ -1708,6 +1706,7 @@ impl Insta360App {
                             if d.length() < 7.5_f32 && pad_resp.clicked() {
                                 self.state.pan_deg = 0.0_f32;
                                 self.state.tilt_deg = 0.0_f32;
+                                self.state.ptz_presets.cancel_recall();
                                 let _ = self.controller.reset_gimbal();
                             } else if d.length() >= 7.5_f32 {
                                 let pan_dir = if d.x.abs() > d.y.abs() * 0.5_f32 {
@@ -1751,7 +1750,7 @@ impl Insta360App {
                         .clicked()
                     {
                         self.state.zoom_x = (self.state.zoom_x - 0.25_f32).clamp(1.0_f32, 4.0_f32);
-                        let _ = self.controller.set_zoom((self.state.zoom_x * 100.0_f32) as u16);
+                        self.state.apply_manual_zoom(&self.controller);
                     }
                     ui.spacing_mut().slider_width = 64.0_f32;
                     if ui
@@ -1762,7 +1761,7 @@ impl Insta360App {
                         .on_hover_text(format!("Zoom: {:.1}x", self.state.zoom_x))
                         .changed()
                     {
-                        let _ = self.controller.set_zoom((self.state.zoom_x * 100.0_f32) as u16);
+                        self.state.apply_manual_zoom(&self.controller);
                     }
                     if ui
                         .add_sized([22.0_f32, 26.0_f32], egui::Button::new("+"))
@@ -1770,7 +1769,7 @@ impl Insta360App {
                         .clicked()
                     {
                         self.state.zoom_x = (self.state.zoom_x + 0.25_f32).clamp(1.0_f32, 4.0_f32);
-                        let _ = self.controller.set_zoom((self.state.zoom_x * 100.0_f32) as u16);
+                        self.state.apply_manual_zoom(&self.controller);
                     }
 
                     ui.add_space(8.0_f32);
@@ -2284,6 +2283,7 @@ impl eframe::App for Insta360App {
             }
         }
 
+        self.state.ptz_presets.poll_confirmation(&self.controller, ctx);
         self.sync_recalled_preset(ctx);
 
         // 4. Periodic hardware sync (`onGetVideoModeTimeOut` every 500ms)

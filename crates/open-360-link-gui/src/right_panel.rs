@@ -136,7 +136,7 @@ fn render_view_tab<T: UvcControlTransport>(
             state.host_ptz_x = 0.5_f32;
             state.host_ptz_y = 0.5_f32;
             let _ = ctrl.reset_gimbal();
-            let _ = ctrl.set_zoom(100);
+            state.apply_manual_zoom(ctrl);
         }
 
         ui.add_space(6.0_f32);
@@ -184,11 +184,8 @@ fn render_view_tab<T: UvcControlTransport>(
                 }
                 Err(err) => state.show_toast(err, true),
             }
-            if let Some(read_at) = state.ptz_presets.readback_at {
-                ui.ctx().request_repaint_after(
-                    read_at.saturating_duration_since(std::time::Instant::now()),
-                );
-            }
+            // Schedule the first confirmation poll even when the sidebar is closed next frame.
+            ui.ctx().request_repaint();
         }
     });
     ui.add_space(10.0_f32);
@@ -1215,7 +1212,7 @@ fn render_zoom_rocker<T: UvcControlTransport>(
             .clicked()
         {
             state.zoom_x = (state.zoom_x + 0.1_f32).min(4.0_f32);
-            let _ = ctrl.set_zoom((state.zoom_x * 100.0_f32) as u16);
+            state.apply_manual_zoom(ctrl);
         }
 
         ui.add_space(8.0_f32);
@@ -1239,7 +1236,7 @@ fn render_zoom_rocker<T: UvcControlTransport>(
             .clicked()
         {
             state.zoom_x = (state.zoom_x - 0.1_f32).max(1.0_f32);
-            let _ = ctrl.set_zoom((state.zoom_x * 100.0_f32) as u16);
+            state.apply_manual_zoom(ctrl);
         }
     });
 }
@@ -1268,6 +1265,9 @@ fn render_ptz_presets<T: UvcControlTransport>(
             return None;
         }
         PresetAvailability::Ready => {}
+    }
+    if presets.uses_local_positions() {
+        ui.label("Positions are saved on this computer for this camera.");
     }
     if let Some(err) = &presets.camera_error {
         ui.label(err);

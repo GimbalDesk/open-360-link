@@ -118,6 +118,30 @@ pub struct PtzPresets {
     awaiting_confirmation: BTreeMap<String, PendingChange>,
 }
 
+pub(crate) fn camera_storage_key<T: UvcControlTransport>(
+    ctrl: &Insta360CameraController<T>,
+    serial: &str,
+) -> Option<String> {
+    let camera = ctrl.camera_info();
+    let serial = ctrl
+        .transport()
+        .usb_serial_number()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(serial.trim());
+    if camera.unique_id.starts_with("mock-") {
+        Some(camera.unique_id.clone())
+    } else if !serial.is_empty() {
+        Some(format!(
+            "{:04x}:{:04x}:{serial}",
+            camera.vendor_id,
+            camera.product_id
+        ))
+    } else {
+        None
+    }
+}
+
 impl Default for PtzPresets {
     fn default() -> Self {
         Self::new(PersistedAppSettings::config_path().with_file_name("ptz-presets.json"))
@@ -183,24 +207,7 @@ impl PtzPresets {
         serial: &str,
     ) {
         let camera = ctrl.camera_info();
-        let serial = ctrl
-            .transport()
-            .usb_serial_number()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(serial.trim());
-        let key = if camera.unique_id.starts_with("mock-") {
-            Some(camera.unique_id.clone())
-        } else if !serial.trim().is_empty() {
-            Some(format!(
-                "{:04x}:{:04x}:{}",
-                camera.vendor_id,
-                camera.product_id,
-                serial.trim()
-            ))
-        } else {
-            None
-        };
+        let key = camera_storage_key(ctrl, serial);
         // Keep computer-local positions separate from camera-slot labels.
         self.device_key = key.map(|key| {
             if self.local_positions {

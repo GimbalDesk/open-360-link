@@ -523,6 +523,8 @@ fn render_effects_tab<T: UvcControlTransport>(
     preview_available: bool,
     theme: &InsTheme,
 ) {
+    section(ui, theme, |ui| crate::image_profiles::render(ui, state, ctrl));
+    ui.add_space(6.);
     // ------------------------------------------------------------------------
     // Card 1: `Color` (`ImageScreen.qml`)
     // ------------------------------------------------------------------------
@@ -2136,7 +2138,7 @@ fn render_color_presets<T: UvcControlTransport>(
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
         ui.label(
-            RichText::new("Color presets")
+            RichText::new("Camera color templates")
                 .size(14.0)
                 .strong()
                 .color(theme.text01),

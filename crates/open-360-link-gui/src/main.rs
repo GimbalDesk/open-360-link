@@ -1,5 +1,6 @@
 mod compact;
 mod framing;
+mod image_profiles;
 mod presets;
 mod right_panel;
 mod state;

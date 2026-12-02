@@ -1,0 +1,420 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use egui::{Align, Layout, RichText, Ui};
+use open_360_link_protocol::{
+    ExtendFunction, Insta360CameraController, TransportError, UvcControlTransport,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::presets::camera_storage_key;
+use crate::state::{CameraAppState, PersistedAppSettings, ISO_LIST, SHUTTER_DENOM_LIST};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum Exposure {
+    Auto { ev: f32 },
+    Manual { iso: u16, shutter: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ImageSettings {
+    exposure: Exposure,
+    manual_focus: Option<u16>,
+    manual_kelvin: Option<u16>,
+    brightness: i16,
+    contrast: u16,
+    saturation: u16,
+    sharpness: u16,
+}
+
+impl ImageSettings {
+    fn read<T: UvcControlTransport>(
+        camera: &Insta360CameraController<T>,
+    ) -> Result<Self, TransportError> {
+        let exposure = if camera.get_auto_exposure()? {
+            Exposure::Auto {
+                ev: camera.get_exposure_compensation()?,
+            }
+        } else {
+            Exposure::Manual {
+                iso: camera.get_iso()?,
+                shutter: camera.get_shutter_speed()?,
+            }
+        };
+        Ok(Self {
+            exposure,
+            manual_focus: if camera.get_auto_focus()? {
+                None
+            } else {
+                Some(camera.get_focus()?)
+            },
+            manual_kelvin: if camera.get_auto_white_balance()? {
+                None
+            } else {
+                Some(camera.get_white_balance_temperature()?)
+            },
+            brightness: camera.get_brightness()?,
+            contrast: camera.get_contrast()?,
+            saturation: camera.get_saturation()?,
+            sharpness: camera.get_sharpness()?,
+        })
+    }
+
+    fn apply<T: UvcControlTransport>(
+        &self,
+        camera: &Insta360CameraController<T>,
+        state: &mut CameraAppState,
+    ) -> Result<(), String> {
+        let setting = |name: &str, result: Result<(), TransportError>| {
+            result.map_err(|e| format!("Profile incomplete. Couldn’t set {name}: {e}"))
+        };
+        let hdr = camera
+            .get_extend_function_status()
+            .map_err(|e| format!("Couldn’t read HDR state: {e}"))?
+            .contains(&(ExtendFunction::Hdr, true));
+        if hdr {
+            // The camera owns exposure while HDR is active. Apply compatible profiles only.
+            let Exposure::Auto { ev } = self.exposure else {
+                return Err("Turn off HDR to recall this exposure profile.".into());
+            };
+            let auto = camera
+                .get_auto_exposure()
+                .map_err(|e| format!("Couldn’t read exposure mode: {e}"))?;
+            let current_ev = camera
+                .get_exposure_compensation()
+                .map_err(|e| format!("Couldn’t read exposure compensation: {e}"))?;
+            if !auto || (current_ev - ev).abs() >= 0.01 {
+                return Err("Turn off HDR to recall this exposure profile.".into());
+            }
+            state.auto_exposure = auto;
+            state.ev_compensation = current_ev;
+        } else {
+            let auto = matches!(self.exposure, Exposure::Auto { .. });
+            setting("exposure mode", camera.set_auto_exposure(auto))?;
+            state.auto_exposure = auto;
+            match self.exposure {
+                Exposure::Auto { ev } => {
+                    setting(
+                        "exposure compensation",
+                        camera.set_exposure_compensation(ev),
+                    )?;
+                    state.ev_compensation = ev;
+                }
+                Exposure::Manual { iso, shutter } => {
+                    setting("ISO", camera.set_iso(iso))?;
+                    if let Some(i) = ISO_LIST.iter().position(|v| *v == iso) {
+                        state.iso_index = i;
+                    }
+                    setting("shutter", camera.set_shutter_speed(shutter))?;
+                    if let Some(i) = SHUTTER_DENOM_LIST.iter().position(|v| *v == shutter) {
+                        state.shutter_index = i;
+                    }
+                }
+            }
+        }
+        setting(
+            "white balance mode",
+            camera.set_auto_white_balance(self.manual_kelvin.is_none()),
+        )?;
+        state.auto_white_balance = self.manual_kelvin.is_none();
+        if let Some(k) = self.manual_kelvin {
+            setting("white balance", camera.set_white_balance_temperature(k))?;
+            state.wb_kelvin = k;
+        }
+        setting(
+            "focus mode",
+            camera.set_auto_focus(self.manual_focus.is_none()),
+        )?;
+        state.auto_focus = self.manual_focus.is_none();
+        if let Some(focus) = self.manual_focus {
+            setting("focus", camera.set_focus(focus))?;
+            state.manual_focus = focus;
+        }
+        setting("brightness", camera.set_brightness(self.brightness))?;
+        state.brightness = self.brightness;
+        setting("contrast", camera.set_contrast(self.contrast))?;
+        state.contrast = self.contrast;
+        setting("saturation", camera.set_saturation(self.saturation))?;
+        state.saturation = self.saturation;
+        setting("sharpness", camera.set_sharpness(self.sharpness))?;
+        state.sharpness = self.sharpness;
+        Ok(())
+    }
+}
+
+type CameraProfiles = BTreeMap<String, ImageSettings>;
+type Store = BTreeMap<String, CameraProfiles>;
+
+fn read_store(path: &Path) -> io::Result<Store> {
+    match fs::File::open(path) {
+        Ok(f) => Ok(serde_json::from_reader(f)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
+enum Editor {
+    Name { old: Option<String>, draft: String },
+    Delete(String),
+}
+
+pub(crate) struct ImageProfiles {
+    path: PathBuf,
+    key: Option<String>,
+    entries: CameraProfiles,
+    editor: Option<Editor>,
+    error: Option<String>,
+}
+
+impl Default for ImageProfiles {
+    fn default() -> Self {
+        Self::new(PersistedAppSettings::config_path().with_file_name("image-profiles.json"))
+    }
+}
+
+impl ImageProfiles {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            key: None,
+            entries: Default::default(),
+            editor: None,
+            error: None,
+        }
+    }
+
+    fn reload(&mut self) {
+        self.entries.clear();
+        self.error = None;
+        if let Some(key) = &self.key {
+            match read_store(&self.path) {
+                Ok(mut store) => self.entries = store.remove(key).unwrap_or_default(),
+                Err(e) => self.error = Some(format!("Couldn’t load profiles: {e}")),
+            }
+        }
+    }
+
+    fn select_camera(&mut self, key: Option<String>) {
+        if self.key != key {
+            self.key = key;
+            self.editor = None;
+            self.reload();
+        }
+    }
+
+    fn edit(
+        &mut self,
+        change: impl FnOnce(&mut CameraProfiles) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let key = self.key.as_ref().ok_or("Camera serial unavailable")?;
+        let directory = self.path.parent().unwrap();
+        let storage_error = |e: io::Error| format!("Couldn’t save profiles: {e}");
+        fs::create_dir_all(directory).map_err(storage_error)?;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("lock"))
+            .map_err(storage_error)?;
+        lock.try_lock()
+            .map_err(|e| format!("Couldn’t lock profiles: {e}"))?;
+        let mut store = read_store(&self.path).map_err(storage_error)?;
+        change(store.entry(key.clone()).or_default())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(directory).map_err(storage_error)?;
+        serde_json::to_writer(&mut tmp, &store).map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(storage_error)?;
+        tmp.persist(&self.path)
+            .map_err(|e| storage_error(e.error))?;
+        self.entries = store.remove(key).unwrap_or_default();
+        Ok(())
+    }
+
+    fn save<T: UvcControlTransport>(
+        &mut self,
+        name: &str,
+        camera: &Insta360CameraController<T>,
+    ) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a profile name.".into());
+        }
+        let settings = ImageSettings::read(camera)
+            .map_err(|e| format!("Couldn’t read camera settings: {e}"))?;
+        self.edit(|entries| {
+            if entries.contains_key(name) {
+                return Err("A profile already has this name.".into());
+            }
+            entries.insert(name.into(), settings);
+            Ok(())
+        })
+    }
+
+    fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
+        let new = new.trim();
+        if new.is_empty() {
+            return Err("Enter a profile name.".into());
+        }
+        self.edit(|entries| {
+            if old != new && entries.contains_key(new) {
+                return Err("A profile already has this name.".into());
+            }
+            let settings = entries
+                .remove(old)
+                .ok_or("This profile is no longer available.")?;
+            entries.insert(new.into(), settings);
+            Ok(())
+        })
+    }
+
+    fn delete(&mut self, name: &str) -> Result<(), String> {
+        self.edit(|entries| {
+            entries.remove(name);
+            Ok(())
+        })
+    }
+
+    fn editor<T: UvcControlTransport>(
+        &mut self,
+        ui: &mut Ui,
+        camera: &Insta360CameraController<T>,
+    ) {
+        let Some(mut editor) = self.editor.take() else {
+            return;
+        };
+        let mut submit = false;
+        let mut cancel = false;
+        match &mut editor {
+            Editor::Name { old, draft } => {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(draft)
+                        .hint_text("Profile name")
+                        .char_limit(64)
+                        .desired_width(f32::INFINITY),
+                );
+                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    let label = if old.is_some() { "Rename" } else { "Save" };
+                    submit |= ui
+                        .add_enabled(!draft.trim().is_empty(), egui::Button::new(label))
+                        .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            }
+            Editor::Delete(name) => {
+                ui.label(format!("Delete “{name}”?"));
+                ui.horizontal(|ui| {
+                    submit = ui.button("Delete").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            }
+        }
+        if cancel {
+            self.error = None;
+            return;
+        }
+        if submit {
+            let result = match &editor {
+                Editor::Name { old: None, draft } => self.save(draft, camera),
+                Editor::Name {
+                    old: Some(old),
+                    draft,
+                } => self.rename(old, draft),
+                Editor::Delete(name) => self.delete(name),
+            };
+            self.error = result.err();
+            if self.error.is_none() {
+                return;
+            }
+        }
+        self.editor = Some(editor);
+    }
+
+    fn show<T: UvcControlTransport>(
+        &mut self,
+        ui: &mut Ui,
+        camera: &Insta360CameraController<T>,
+        serial: &str,
+    ) -> Option<(String, ImageSettings)> {
+        self.select_camera(camera_storage_key(camera, serial));
+        let mut recall = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Image profiles").strong().size(14.));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(self.key.is_some(), egui::Button::new("Save profile"))
+                    .on_hover_text("Save this camera’s exposure, focus, white balance and color settings on this computer.")
+                    .clicked() {
+                    self.editor = Some(Editor::Name { old: None, draft: String::new() });
+                }
+            });
+        });
+        if self.key.is_none() {
+            ui.weak("Camera serial unavailable. Refresh the camera to use profiles.");
+        }
+        for name in self.entries.keys() {
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 48.).max(60.);
+                if ui
+                    .add_sized([width, 28.], egui::Button::new(name).truncate())
+                    .on_hover_text(format!("Apply {name}"))
+                    .clicked()
+                {
+                    recall = Some(name.clone());
+                }
+                ui.menu_button("More", |ui| {
+                    if ui.button("Rename").clicked() {
+                        self.editor = Some(Editor::Name {
+                            old: Some(name.clone()),
+                            draft: name.clone(),
+                        });
+                        ui.close_menu();
+                    }
+                    if ui.button("Delete").clicked() {
+                        self.editor = Some(Editor::Delete(name.clone()));
+                        ui.close_menu();
+                    }
+                })
+                .response
+                .on_hover_text(format!("Manage {name}"));
+            });
+        }
+        self.editor(ui, camera);
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            if ui.button("Reload profiles").clicked() {
+                self.reload();
+            }
+        }
+        let name = recall?;
+        self.reload();
+        let Some(settings) = self.entries.get(&name) else {
+            if self.error.is_none() {
+                self.error = Some("This profile is no longer available.".into());
+            }
+            return None;
+        };
+        Some((name, settings.clone()))
+    }
+}
+
+pub(crate) fn render<T: UvcControlTransport>(
+    ui: &mut Ui,
+    state: &mut CameraAppState,
+    camera: &Insta360CameraController<T>,
+) {
+    if let Some((name, profile)) =
+        state
+            .image_profiles
+            .show(ui, camera, &state.device_info.serial_number)
+    {
+        match profile.apply(camera, state) {
+            Ok(()) => state.show_toast(format!("Applied {name}"), false),
+            Err(error) => state.show_toast(error, true),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

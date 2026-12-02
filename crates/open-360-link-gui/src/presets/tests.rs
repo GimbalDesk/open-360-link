@@ -478,6 +478,9 @@ impl ViewTest {
         crate::theme::configure(&ctx);
         ctx.set_theme(egui::Theme::Dark);
         let mut state = CameraAppState {
+            image_profiles: crate::image_profiles::ImageProfiles::new(
+                path.with_file_name("image-profiles.json"),
+            ),
             ptz_presets: PtzPresets::new(path),
             ..CameraAppState::default()
         };
@@ -1022,4 +1025,28 @@ fn recall_confirms_the_slot_before_restoring_zoom_and_respects_manual_zoom() {
     state.apply_manual_zoom(&ctrl);
     assert!(state.ptz_presets.poll_recall(&ctrl, due).unwrap().is_none());
     assert_eq!(ctrl.get_zoom().unwrap(), 300);
+}
+
+#[test]
+fn original_link_image_tab_saves_and_recalls_a_named_profile_after_restart() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    view.controller.set_auto_white_balance(false).unwrap();
+    view.controller.set_white_balance_temperature(4600).unwrap();
+    view.click("Image", 0);
+    view.click("Save profile", 0);
+    view.click("Profile name", 0);
+    view.frame(vec![Event::Text("Window light".into())]);
+    view.click("Save", 0);
+    drop(view);
+
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    view.controller.set_auto_white_balance(true).unwrap();
+    view.click("Image", 0);
+    view.click("Window light", 0);
+    assert!(!view.controller.get_auto_white_balance().unwrap());
+    assert_eq!(
+        view.controller.get_white_balance_temperature().unwrap(),
+        4600
+    );
 }

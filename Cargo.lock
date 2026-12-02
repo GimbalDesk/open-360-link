@@ -2584,6 +2584,7 @@ dependencies = [
 name = "open-360-link-gui"
 version = "0.0.0"
 dependencies = [
+ "cc",
  "eframe",
  "egui",
  "image",

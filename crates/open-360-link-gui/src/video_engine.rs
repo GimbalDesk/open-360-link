@@ -11,6 +11,31 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+fn ffmpeg_command() -> Command {
+    #[cfg(target_os = "macos")]
+    if let Some(path) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| bundled_ffmpeg(&exe))
+    {
+        return Command::new(path);
+    }
+    Command::new("ffmpeg")
+}
+
+#[cfg(target_os = "macos")]
+fn bundled_ffmpeg(executable: &Path) -> Option<PathBuf> {
+    let executable = executable.canonicalize().ok()?;
+    let macos = executable.parent()?;
+    if !macos.ends_with("Contents/MacOS") {
+        return None;
+    }
+    // Finder launches the app without the Homebrew shell PATH.
+    let resource = macos.parent()?.join("Resources/ffmpeg-path");
+    let text = std::fs::read_to_string(resource).ok()?;
+    let path = PathBuf::from(text.trim_end_matches(['\r', '\n']));
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct RgbFloat {
     r: f32,
@@ -233,7 +258,7 @@ impl VideoPreviewEngine {
 
         #[cfg(target_os = "macos")]
         {
-            if let Ok(output) = Command::new("ffmpeg")
+            if let Ok(output) = ffmpeg_command()
                 .args(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""])
                 .output()
             {
@@ -310,7 +335,7 @@ impl VideoPreviewEngine {
 
         #[cfg(target_os = "windows")]
         {
-            if let Ok(output) = Command::new("ffmpeg")
+            if let Ok(output) = ffmpeg_command()
                 .args(["-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy"])
                 .output()
             {
@@ -395,7 +420,7 @@ impl VideoPreviewEngine {
                         break;
                     }
                 }
-                let mut cmd = Command::new("ffmpeg");
+                let mut cmd = ffmpeg_command();
 
                 #[cfg(target_os = "macos")]
                 {
@@ -1231,7 +1256,7 @@ impl VideoPreviewEngine {
         let size_arg = format!("{w}x{h}");
         let fps_arg = fps.to_string();
 
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = ffmpeg_command();
         cmd.args([
             "-y",
             "-hide_banner",
@@ -2099,5 +2124,40 @@ mod preset_preview_tests {
         assert!(app.state.nudge_stop_at.is_none());
         assert_eq!(app.state.last_ptz_cmd, (0, 0, 0, 0));
         assert!(!app.state.joystick_dragging);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod ffmpeg_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn resolves_the_packaged_ffmpeg_through_a_cli_symlink() {
+        let root = std::env::temp_dir().join(format!(
+            "open360-ffmpeg-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let contents = root.join("Open 360 Link.app/Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::create_dir(contents.join("Resources")).unwrap();
+        let executable = contents.join("MacOS/open-360-link-gui");
+        fs::write(&executable, []).unwrap();
+        let cli = root.join("open-360-link-gui");
+        symlink(executable, &cli).unwrap();
+        assert_eq!(bundled_ffmpeg(&cli), None);
+
+        let ffmpeg = root.join("test ffmpeg");
+        fs::write(&ffmpeg, []).unwrap();
+        let resource = contents.join("Resources/ffmpeg-path");
+        fs::write(&resource, format!("{}\n", ffmpeg.display())).unwrap();
+        assert_eq!(bundled_ffmpeg(&cli).as_ref(), Some(&ffmpeg));
+        fs::write(&resource, "relative/ffmpeg\n").unwrap();
+        assert_eq!(bundled_ffmpeg(&cli), None);
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -7,6 +7,7 @@ mod presets;
 mod right_panel;
 mod startup;
 mod state;
+mod store_lock;
 mod theme;
 mod transport;
 mod video_engine;

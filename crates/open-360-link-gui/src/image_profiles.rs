@@ -212,14 +212,7 @@ impl ImageProfiles {
         let directory = self.path.parent().unwrap();
         let storage_error = |e: io::Error| format!("Couldn’t save profiles: {e}");
         fs::create_dir_all(directory).map_err(storage_error)?;
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("lock"))
-            .map_err(storage_error)?;
-        lock.try_lock()
+        let _lock = crate::store_lock::StoreLock::acquire(&self.path)
             .map_err(|e| format!("Couldn’t lock profiles: {e}"))?;
         let mut store = read_store(&self.path).map_err(storage_error)?;
         change(store.entry(key.clone()).or_default())?;

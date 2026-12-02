@@ -705,14 +705,7 @@ impl PtzPresets {
         if let Some(directory) = self.path.parent() {
             fs::create_dir_all(directory)?;
         }
-        // Lock a separate, permanent file: replacing the JSON changes its inode.
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("lock"))?;
-        lock.try_lock()?;
+        let _lock = crate::store_lock::StoreLock::acquire(&self.path)?;
         let mut devices = self.read_storage()?;
         edit(&mut devices)?;
         let json = serde_json::to_vec(&devices)?;

@@ -171,25 +171,10 @@ impl Insta360App {
                 };
                 let wide = ui.available_width() >= 780.;
                 let footer_height = if wide { 66. } else { 46. };
-                // Reserve room for the format-fallback notice only while it is visible.
-                let format_mismatch = match status {
-                    CaptureStatus::Live { width, height, fps } => {
-                        let (w, h) = self.state.format_preset.dimensions();
-                        (width, height, fps)
-                            != (w as usize, h as usize, self.state.format_preset.fps())
-                    }
-                    _ => false,
-                };
-                let notice_height = if format_mismatch {
-                    ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y
-                } else {
-                    0.
-                };
                 let headroom = (ui.available_height()
                     - 38.
                     - footer_height
                     - 5.
-                    - notice_height
                     - 4. * ui.spacing().item_spacing.y)
                     .max(60.);
                 let height = (ui.available_width() / aspect).min(headroom);
@@ -197,13 +182,22 @@ impl Insta360App {
                 ui.horizontal(|ui| {
                     ui.set_min_height(38.);
                     let (label, color) = match status {
-                        _ if !self.state.preview_open => ("Preview paused", theme.text02),
+                        _ if !self.state.preview_open
+                            && matches!(self.selected_device, DeviceSelection::Usb(_)) =>
+                        {
+                            ("Preview paused", theme.text02)
+                        }
                         CaptureStatus::Live { .. } if self.state.is_recording => {
                             ("Recording", theme.error)
                         }
                         CaptureStatus::Live { .. } => ("Live preview", theme.brand_text),
                         CaptureStatus::Starting => ("Connecting", theme.text02),
                         CaptureStatus::Failed(_) => ("Preview unavailable", theme.text02),
+                        CaptureStatus::Idle
+                            if matches!(self.selected_device, DeviceSelection::Usb(_)) =>
+                        {
+                            ("Preview unavailable", theme.text02)
+                        }
                         CaptureStatus::Idle => ("Offline", theme.text03),
                     };
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
@@ -241,7 +235,7 @@ impl Insta360App {
                     },
                 );
                 ui.add_space(5.);
-                self.preview_footer(ui, theme, &status, format_mismatch, wide);
+                self.preview_footer(ui, theme, &status, wide);
             });
     }
 
@@ -287,10 +281,14 @@ impl Insta360App {
     pub(crate) fn empty_preview(&mut self, ui: &mut Ui, rect: Rect, theme: &InsTheme) {
         ui.painter().rect_filled(rect, 12., theme.bg03);
         let status = self.video_engine.capture_status();
-        let (heading, detail, action) = if !self.state.preview_open {
+        let connected = matches!(self.selected_device, DeviceSelection::Usb(_));
+        let show_framing_hint = connected
+            && (!self.state.preview_open
+                || matches!(status, CaptureStatus::Failed(_) | CaptureStatus::Idle));
+        let (heading, detail, action) = if !self.state.preview_open && connected {
             (
                 "Preview paused",
-                "The camera is available to other apps.".to_owned(),
+                "Open the Link in your meeting or streaming app.".to_owned(),
                 Some("Resume preview"),
             )
         } else {
@@ -301,10 +299,16 @@ impl Insta360App {
                     None,
                 ),
                 CaptureStatus::Failed(message) => {
-                    ("Preview unavailable", message, Some("Retry preview"))
+                    let failure = message.to_lowercase();
+                    let detail = if failure.contains("busy") || failure.contains("in use") {
+                        "Another app may be using the Link. To restore this preview, pause video there and retry.".into()
+                    } else {
+                        message
+                    };
+                    ("Preview unavailable", detail, Some("Retry preview"))
                 }
                 CaptureStatus::Idle if matches!(self.selected_device, DeviceSelection::Usb(_)) => (
-                    "Camera feed unavailable",
+                    "Preview unavailable",
                     "Check camera access and refresh the connected camera.".into(),
                     Some("Refresh camera"),
                 ),
@@ -319,7 +323,8 @@ impl Insta360App {
             rect.center(),
             Vec2::new(
                 (rect.width() - 24.).clamp(24., 390.),
-                rect.height().min(154.),
+                rect.height()
+                    .min(if show_framing_hint { 186. } else { 154. }),
             ),
         );
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content), |ui| {
@@ -334,6 +339,12 @@ impl Insta360App {
                         .color(theme.text01),
                 );
                 ui.label(RichText::new(detail).color(theme.text02));
+                if show_framing_hint {
+                    ui.label(
+                        RichText::new("Framing controls still adjust your shot in other apps.")
+                            .color(theme.text02),
+                    );
+                }
                 if let Some(action) = action {
                     if ui.button(action).clicked() {
                         if self.state.preview_open {
@@ -352,16 +363,10 @@ impl Insta360App {
         ui: &mut Ui,
         theme: &InsTheme,
         status: &CaptureStatus,
-        show_format_notice: bool,
         wide: bool,
     ) {
         let connected = self.has_camera_controls();
         let live = matches!(status, CaptureStatus::Live { .. });
-        if let (true, CaptureStatus::Live { width, height, fps }) = (show_format_notice, status) {
-            ui.label(
-                RichText::new(format!("Using {width} × {height} at {fps} fps")).color(theme.text02),
-            );
-        }
         let (bar, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), if wide { 66. } else { 46. }),
             Sense::hover(),
@@ -384,7 +389,7 @@ impl Insta360App {
             if icon_button(ui, icon, label).clicked() {
                 self.toggle_preview();
             }
-            self.format_picker(ui);
+            self.format_picker(ui, status);
         });
         let mut right = ui.new_child(
             egui::UiBuilder::new()
@@ -461,36 +466,53 @@ impl Insta360App {
         });
     }
 
-    fn format_picker(&mut self, ui: &mut Ui) {
+    fn format_picker(&mut self, ui: &mut Ui, status: &CaptureStatus) {
+        let requested = self.state.format_preset;
+        let actual = match *status {
+            CaptureStatus::Live { width, height, fps } => Some((width, height, fps)),
+            _ => None,
+        };
+        let (w, h) = requested.dimensions();
+        let fallback = actual.filter(|m| *m != (w as usize, h as usize, requested.fps()));
+        let label = match fallback {
+            Some((3840, 2160, fps)) => format!("4K {fps}fps"),
+            Some((w, h, fps)) if w < h => format!("Portrait {fps}fps"),
+            Some((_, h, fps)) => format!("{h}p {fps}fps"),
+            None => requested.label().to_owned(),
+        };
+        let summary = fallback.map(|(w, h, fps)| format!("Live · {w} × {h} at {fps} fps"));
         egui::ComboBox::from_id_salt("preview.format")
             .width(110.)
-            .selected_text(self.state.format_preset.label())
+            .height((ui.ctx().screen_rect().height() - 70.).clamp(170., 380.))
+            .selected_text(label)
             .show_ui(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 5.;
-                for (section, portrait) in [("Landscape · 16:9", false), ("Portrait · 9:16", true)]
-                {
-                    ui.label(RichText::new(section).strong());
-                    for mode in VideoFormatPreset::ALL
-                        .into_iter()
-                        .filter(|m| m.is_vertical() == portrait)
-                    {
-                        ui.selectable_value(&mut self.state.format_preset, mode, mode.label());
-                    }
-                    if !portrait {
-                        ui.separator();
-                    }
+                ui.set_width(268.);
+                ui.spacing_mut().item_spacing.y = 4.;
+                if let Some(actual) = &summary {
+                    ui.label(RichText::new(actual).strong());
+                    ui.label(format!("Requested · {}", requested.label()));
+                    ui.separator();
                 }
+                ui.columns(2, |cols| {
+                    for (col, (heading, portrait)) in cols.iter_mut().zip([("Landscape · 16:9", false), ("Portrait · 9:16", true)]) {
+                        col.label(RichText::new(heading).strong());
+                        for mode in VideoFormatPreset::ALL.into_iter().filter(|m| m.is_vertical() == portrait) {
+                            if col.selectable_value(&mut self.state.format_preset, mode, mode.label()).clicked() {
+                                col.close_menu();
+                            }
+                        }
+                    }
+                });
                 if !self.state.vertical_resolution_mode {
-                    ui.label(
-                        RichText::new(
-                            "Some cameras require Portrait & 60 fps in Device for these formats.",
-                        )
-                        .small(),
-                    );
+                    ui.separator();
+                    ui.add(egui::Label::new(RichText::new("Some cameras require Portrait & 60 fps in Device for these formats.").small()).wrap());
                 }
             })
             .response
-            .on_hover_text("Preview format");
+            .on_hover_text(match summary {
+                Some(actual) => format!("{actual}\nRequested · {}", requested.label()),
+                None => "Choose preview format".into(),
+            });
     }
 
     fn mode_picker(&mut self, ui: &mut Ui, wide: bool) {
@@ -502,6 +524,7 @@ impl Insta360App {
         };
         egui::ComboBox::from_id_salt("framing.mode")
             .width(if wide { 60. } else { 115. })
+            .height((ui.ctx().screen_rect().height() - 70.).clamp(170., 380.))
             .selected_text(
                 if wide && matches!(current, VideoMode::SmartWhiteBoard | VideoMode::AutoFraming) {
                     label

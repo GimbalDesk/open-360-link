@@ -7,7 +7,7 @@ use egui::{
     ViewportCommand, WidgetInfo, WidgetType, WindowLevel,
 };
 use open_360_link_protocol::{
-    CameraModel, Gesture, PowerLineFrequency, TrackSpeed, TransportError, VideoMode,
+    Gesture, PowerLineFrequency, TrackSpeed, TransportError, VideoMode,
 };
 
 use crate::{
@@ -206,23 +206,9 @@ impl Insta360App {
     }
 
     fn compact_modes(&mut self, ui: &mut Ui) {
-        let caps = self.controller.capabilities();
-        let link = self.controller.model() == CameraModel::Link;
         ui.horizontal_wrapped(|ui| {
-            for (mode, supported) in [
-                (VideoMode::Normal, true),
-                (VideoMode::AutoTracking, caps.support_auto_track),
-                (VideoMode::AutoFraming, caps.support_auto_framing),
-                (VideoMode::WhiteBoard, true),
-                (VideoMode::SmartWhiteBoard, !link),
-                (VideoMode::OverheadShot, link),
-                (VideoMode::DeskView, true),
-            ] {
-                if supported
-                    && ui
-                        .selectable_label(self.state.video_mode == mode, mode_label(mode))
-                        .clicked()
-                {
+            for mode in crate::workspace::framing_modes(self.controller.model()) {
+                if ui.selectable_label(self.state.video_mode == mode, mode_label(mode)).clicked() {
                     if self.state.video_mode != mode {
                         self.set_video_mode(mode);
                     }
@@ -617,7 +603,7 @@ mod tests {
     #[test]
     fn keyboard_controls_reach_the_camera_and_restore_the_window() {
         for size in [COMPACT_SIZE, vec2(320.0, 145.0)] {
-            let model = CameraModel::Link2;
+            let model = open_360_link_protocol::CameraModel::Link2;
             let mut app = Insta360App {
                 state: CameraAppState::default(),
                 controller: Insta360CameraController::new(GuiTransport::Mock(

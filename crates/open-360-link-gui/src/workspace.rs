@@ -24,6 +24,22 @@ fn camera_label(camera: &DiscoveredCamera, connected: &[DiscoveredCamera]) -> St
     }
 }
 
+/// Framing choices shared by both window layouts.
+pub(super) fn framing_modes(model: CameraModel) -> impl Iterator<Item = VideoMode> {
+    let caps = open_360_link_protocol::DeviceCapabilities::for_pid(model.pid());
+    [
+        (VideoMode::Normal, true),
+        (VideoMode::AutoTracking, caps.support_auto_track),
+        (VideoMode::AutoFraming, caps.support_auto_framing),
+        (VideoMode::WhiteBoard, true),
+        (VideoMode::SmartWhiteBoard, model != CameraModel::Link),
+        (VideoMode::OverheadShot, model == CameraModel::Link),
+        (VideoMode::DeskView, true),
+    ]
+    .into_iter()
+    .filter_map(|(mode, supported)| supported.then_some(mode))
+}
+
 impl Insta360App {
     pub(super) fn has_camera_controls(&self) -> bool {
         !self.startup.is_pending()
@@ -505,19 +521,31 @@ impl Insta360App {
                 }
             }
         });
-        let mut modes = vec![(VideoMode::Normal, Icon::Camera, "Manual")];
-        if self.controller.capabilities().support_auto_track {
-            modes.push((VideoMode::AutoTracking, Icon::Framing, "Tracking"));
-        } else if self.controller.capabilities().support_auto_framing {
-            modes.push((VideoMode::AutoFraming, Icon::Framing, "Auto frame"));
+        let model = self.controller.model();
+        let mut buttons = Vec::new();
+        let mut menu = Vec::new();
+        for mode in framing_modes(model) {
+            let button = match mode {
+                VideoMode::Normal => Some((Icon::Camera, "Manual")),
+                VideoMode::AutoTracking => Some((Icon::Framing, "Tracking")),
+                VideoMode::AutoFraming if !self.controller.capabilities().support_auto_track => {
+                    Some((Icon::Framing, "Auto frame"))
+                }
+                VideoMode::WhiteBoard => Some((Icon::Board, "Whiteboard")),
+                VideoMode::OverheadShot => Some((Icon::Overhead, "Overhead")),
+                VideoMode::DeskView => Some((Icon::Desk, "Desk view")),
+                _ => None,
+            };
+            if let Some((icon, label)) = button.filter(|_| wide) {
+                buttons.push((mode, icon, label));
+            } else {
+                menu.push(mode);
+            }
         }
-        modes.push((VideoMode::WhiteBoard, Icon::Board, "Whiteboard"));
-        if self.controller.model() == CameraModel::Link {
-            modes.push((VideoMode::OverheadShot, Icon::Overhead, "Overhead"));
-        }
-        modes.push((VideoMode::DeskView, Icon::Desk, "Desk view"));
+        let show_menu = !menu.is_empty() || model == CameraModel::Link2
+            || self.state.video_mode == VideoMode::DeskView;
         let width = if wide {
-            (modes.len() as f32) * 76. + 70.
+            buttons.len() as f32 * 76. + if show_menu { 70. } else { 0. }
         } else {
             124.
         };
@@ -534,17 +562,17 @@ impl Insta360App {
         );
         center.spacing_mut().item_spacing.x = 4.;
         center.add_enabled_ui(connected, |ui| {
-            if wide {
-                for (mode, icon, name) in modes {
-                    let active = self.state.video_mode == mode;
-                    if mode_button(ui, icon, name, active, theme).clicked()
-                        && (!active || mode != VideoMode::Normal)
-                    {
-                        self.set_video_mode(mode);
-                    }
+            for (mode, icon, name) in buttons {
+                let active = self.state.video_mode == mode;
+                if mode_button(ui, icon, name, active, theme).clicked()
+                    && (!active || mode != VideoMode::Normal)
+                {
+                    self.set_video_mode(mode);
                 }
             }
-            self.mode_picker(ui, wide);
+            if show_menu {
+                self.mode_picker(ui, wide, &menu);
+            }
         });
     }
 
@@ -597,7 +625,7 @@ impl Insta360App {
             });
     }
 
-    fn mode_picker(&mut self, ui: &mut Ui, wide: bool) {
+    fn mode_picker(&mut self, ui: &mut Ui, wide: bool, modes: &[VideoMode]) {
         let current = self.state.video_mode;
         let label = if current == VideoMode::Normal {
             "Manual"
@@ -608,36 +636,14 @@ impl Insta360App {
             .width(if wide { 60. } else { 115. })
             .height((ui.ctx().screen_rect().height() - 70.).clamp(170., 380.))
             .selected_text(
-                if wide && matches!(current, VideoMode::SmartWhiteBoard | VideoMode::AutoFraming) {
-                    label
-                } else if wide {
+                if wide && !modes.contains(&current) {
                     "More"
                 } else {
                     label
                 },
             )
             .show_ui(ui, |ui| {
-                for mode in [
-                    VideoMode::Normal,
-                    VideoMode::AutoTracking,
-                    VideoMode::AutoFraming,
-                    VideoMode::WhiteBoard,
-                    VideoMode::SmartWhiteBoard,
-                    VideoMode::OverheadShot,
-                    VideoMode::DeskView,
-                ] {
-                    let caps = self.controller.capabilities();
-                    if (mode == VideoMode::AutoTracking && !caps.support_auto_track)
-                        || (mode == VideoMode::AutoFraming && !caps.support_auto_framing)
-                        || (mode == VideoMode::OverheadShot
-                            && self.controller.model() != CameraModel::Link)
-                    {
-                        continue;
-                    }
-                    if wide && !matches!(mode, VideoMode::SmartWhiteBoard | VideoMode::AutoFraming)
-                    {
-                        continue;
-                    }
+                for &mode in modes {
                     let name = if mode == VideoMode::Normal {
                         "Manual"
                     } else {
@@ -685,6 +691,41 @@ impl Insta360App {
                 }
                 Err(message) => self.state.show_toast(message, true),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod framing_menu_tests {
+    use super::*;
+    use crate::state::CameraAppState;
+    use open_360_link_protocol::{Insta360CameraController, MockCameraTransport};
+
+    #[test]
+    fn original_link_has_no_empty_more_menu_and_keeps_desk_angle_accessible() {
+        let ctx = egui::Context::default();
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        let mut footer_has_more = |model, mode| {
+            app.controller = Insta360CameraController::new(crate::transport::GuiTransport::Mock(
+                MockCameraTransport::new(model),
+            ));
+            app.state.ptz_presets.availability = crate::presets::PresetAvailability::Ready;
+            app.state.video_mode = mode;
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.preview_footer(ui, &InsTheme::new(false), &CaptureStatus::Idle, true);
+                });
+            });
+            output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, egui::Shape::Text(text) if text.galley.text() == "More")
+            })
+        };
+        assert!(!framing_modes(CameraModel::Link).any(|mode| mode == VideoMode::SmartWhiteBoard));
+        assert!(!footer_has_more(CameraModel::Link, VideoMode::Normal));
+        assert!(footer_has_more(CameraModel::Link, VideoMode::DeskView));
+        for model in [CameraModel::Link2, CameraModel::Link2C] {
+            assert!(framing_modes(model).any(|mode| mode == VideoMode::SmartWhiteBoard));
+            assert!(footer_has_more(model, VideoMode::Normal));
         }
     }
 }

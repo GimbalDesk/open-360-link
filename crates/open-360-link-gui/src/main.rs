@@ -1,3 +1,4 @@
+mod compact;
 mod framing;
 mod presets;
 mod right_panel;
@@ -667,649 +668,6 @@ impl Insta360App {
         }
     }
 
-    // ========================================================================
-    // Compact Floating Toolbar Mode (Toolbar.qml - 780x74 or 780x280 with popup)
-    // ========================================================================
-    fn render_toolbar_mode(&mut self, ctx: &egui::Context, theme: &InsTheme) {
-        // Keep physical camera frame pipeline alive in background so AI tracking and hardware commands work
-        let _ = self.video_engine.render_frame(ctx, &mut self.state);
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(theme.bg01)
-                    .inner_margin(Margin::symmetric(8.0_f32, 5.0_f32)),
-            )
-            .show(ctx, |ui| {
-                // 1. Optional Popover Panel above the toolbar (`ToolbarPopup`)
-                if self.state.toolbar_popup != ToolbarPopup::None {
-                    let pop_h = (ui.available_height() - 68.0_f32).max(150.0_f32);
-                    let (pop_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), pop_h),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(pop_rect, Rounding::same(8.0_f32), theme.bg02);
-                    ui.painter().rect_stroke(
-                        pop_rect,
-                        Rounding::same(8.0_f32),
-                        Stroke::new(1.0_f32, theme.border01),
-                    );
-
-                    let inner_rect = pop_rect.shrink2(egui::vec2(14.0_f32, 10.0_f32));
-                    let mut pop_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
-                    pop_ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            let title = match self.state.toolbar_popup {
-                                ToolbarPopup::PictureSetting => "Image & Effects Settings",
-                                ToolbarPopup::GestureCtrl => "Gesture Control",
-                                ToolbarPopup::RemoteCtrl => "Mobile Remote Control",
-                                ToolbarPopup::MoreSetting => "More Camera Settings",
-                                _ => "Settings",
-                            };
-                            ui.label(RichText::new(title).strong().size(13.5_f32).color(theme.text01));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("✕").clicked() {
-                                    self.state.toolbar_popup = ToolbarPopup::None;
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                                        egui::vec2(780.0_f32, 74.0_f32),
-                                    ));
-                                }
-                            });
-                        });
-                        ui.add_space(6.0_f32);
-
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| match self.state.toolbar_popup {
-                                ToolbarPopup::GestureCtrl => {
-                                    if theme::ins_switch_row(
-                                        ui,
-                                        "Enable Gesture Control",
-                                        None,
-                                        &mut self.state.enable_all_gestures,
-                                        true,
-                                        theme,
-                                    ) {
-                                        let _ = self
-                                            .controller
-                                            .set_all_gestures_enabled(self.state.enable_all_gestures);
-                                    }
-                                    ui.add_space(4.0_f32);
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .checkbox(&mut self.state.use_gesture_palm, "✋ AI Tracking")
-                                            .changed()
-                                        {
-                                            let _ = self.controller.set_gesture_enabled(
-                                                open_360_link_protocol::Gesture::Palm,
-                                                self.state.use_gesture_palm,
-                                            );
-                                        }
-                                        ui.add_space(12.0_f32);
-                                        if ui
-                                            .checkbox(&mut self.state.use_gesture_v, "✌ Whiteboard")
-                                            .changed()
-                                        {
-                                            let _ = self.controller.set_gesture_enabled(
-                                                open_360_link_protocol::Gesture::VShape,
-                                                self.state.use_gesture_v,
-                                            );
-                                        }
-                                        ui.add_space(12.0_f32);
-                                        if ui
-                                            .checkbox(&mut self.state.use_gesture_l, "👆 Zoom")
-                                            .changed()
-                                        {
-                                            let _ = self.controller.set_gesture_enabled(
-                                                open_360_link_protocol::Gesture::LShape,
-                                                self.state.use_gesture_l,
-                                            );
-                                        }
-                                    });
-                                }
-                                ToolbarPopup::PictureSetting => {
-                                    ui.columns(2, |cols| {
-                                        cols[0].vertical(|ui| {
-                                            if theme::ins_switch_row(
-                                                ui,
-                                                "Auto Exposure",
-                                                None,
-                                                &mut self.state.auto_exposure,
-                                                !self.state.hdr_enabled,
-                                                theme,
-                                            ) {
-                                                let _ = self
-                                                    .controller
-                                                    .set_auto_exposure(self.state.auto_exposure);
-                                            }
-                                            if self.state.auto_exposure {
-                                                if theme::ins_slider_f32(
-                                                    ui,
-                                                    Some("EV"),
-                                                    &mut self.state.ev_compensation,
-                                                    -3.0,
-                                                    3.0,
-                                                    0.3,
-                                                    1,
-                                                    "EV",
-                                                    !self.state.hdr_enabled,
-                                                    theme,
-                                                ) {
-                                                    let _ = self
-                                                        .controller
-                                                        .set_exposure_compensation(
-                                                            self.state.ev_compensation,
-                                                        );
-                                                }
-                                            }
-                                            if theme::ins_switch_row(
-                                                ui,
-                                                "Auto Focus",
-                                                None,
-                                                &mut self.state.auto_focus,
-                                                true,
-                                                theme,
-                                            ) {
-                                                let _ =
-                                                    self.controller.set_auto_focus(self.state.auto_focus);
-                                            }
-                                            if theme::ins_switch_row(
-                                                ui,
-                                                "Auto White Balance",
-                                                None,
-                                                &mut self.state.auto_white_balance,
-                                                true,
-                                                theme,
-                                            ) {
-                                                let _ = self.controller.set_auto_white_balance(
-                                                    self.state.auto_white_balance,
-                                                );
-                                            }
-                                        });
-                                        cols[1].vertical(|ui| {
-                                            let mut br = self.state.brightness as i32;
-                                            if theme::ins_slider_i32(
-                                                ui,
-                                                Some("Brightness"),
-                                                &mut br,
-                                                0,
-                                                100,
-                                                "%",
-                                                true,
-                                                theme,
-                                            ) {
-                                                self.state.brightness = br as i16;
-                                                let _ = self
-                                                    .controller
-                                                    .set_brightness(self.state.brightness);
-                                            }
-                                            let mut ct = self.state.contrast as i32;
-                                            if theme::ins_slider_i32(
-                                                ui,
-                                                Some("Contrast"),
-                                                &mut ct,
-                                                0,
-                                                100,
-                                                "%",
-                                                true,
-                                                theme,
-                                            ) {
-                                                self.state.contrast = ct as u16;
-                                                let _ =
-                                                    self.controller.set_contrast(self.state.contrast);
-                                            }
-                                            let mut sat = self.state.saturation as i32;
-                                            if theme::ins_slider_i32(
-                                                ui,
-                                                Some("Saturation"),
-                                                &mut sat,
-                                                0,
-                                                100,
-                                                "%",
-                                                true,
-                                                theme,
-                                            ) {
-                                                self.state.saturation = sat as u16;
-                                                let _ = self
-                                                    .controller
-                                                    .set_saturation(self.state.saturation);
-                                            }
-                                            if theme::ins_switch_row(
-                                                ui,
-                                                "HDR",
-                                                None,
-                                                &mut self.state.hdr_enabled,
-                                                true,
-                                                theme,
-                                            ) {
-                                                let _ =
-                                                    self.controller.set_hdr(self.state.hdr_enabled);
-                                            }
-                                        });
-                                    });
-                                }
-                                ToolbarPopup::RemoteCtrl => {
-                                    ui.label(
-                                        RichText::new(
-                                            "Open http://127.0.0.1:9360 on your phone or browser to control the camera remotely.",
-                                        )
-                                        .color(theme.text02),
-                                    );
-                                }
-                                ToolbarPopup::MoreSetting | _ => {
-                                    ui.columns(2, |cols| {
-                                        cols[0].vertical(|ui| {
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.state.horizontal_mirror,
-                                                    "Horizontal Flip",
-                                                )
-                                                .changed()
-                                            {
-                                                let _ = self.controller.set_horizontal_mirror(
-                                                    self.state.horizontal_mirror,
-                                                );
-                                            }
-                                            if self.controller.capabilities().support_mirror_vertically
-                                                && ui
-                                                    .checkbox(
-                                                        &mut self.state.vertical_mirror,
-                                                        "Vertical Flip",
-                                                    )
-                                                    .changed()
-                                            {
-                                                let _ = self.controller.set_vertical_mirror(
-                                                    self.state.vertical_mirror,
-                                                );
-                                            }
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.state.audio_denoise,
-                                                    "AI Audio Noise Reduction",
-                                                )
-                                                .changed()
-                                            {
-                                                let _ = self.controller.set_audio_noise_reduction(
-                                                    self.state.audio_denoise,
-                                                );
-                                            }
-                                        });
-                                        cols[1].vertical(|ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label("Tracking Speed:");
-                                                egui::ComboBox::from_id_salt("tb_track_speed")
-                                                    .selected_text(match self.state.track_speed {
-                                                        open_360_link_protocol::TrackSpeed::Fast => {
-                                                            "Quick"
-                                                        }
-                                                        open_360_link_protocol::TrackSpeed::Normal => {
-                                                            "Ordinary"
-                                                        }
-                                                        open_360_link_protocol::TrackSpeed::Slow => {
-                                                            "Slow"
-                                                        }
-                                                    })
-                                                    .show_ui(ui, |ui| {
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.state.track_speed,
-                                                                open_360_link_protocol::TrackSpeed::Fast,
-                                                                "Quick",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            let _ = self.controller.set_track_speed(
-                                                                open_360_link_protocol::TrackSpeed::Fast,
-                                                            );
-                                                        }
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.state.track_speed,
-                                                                open_360_link_protocol::TrackSpeed::Normal,
-                                                                "Ordinary",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            let _ = self.controller.set_track_speed(
-                                                                open_360_link_protocol::TrackSpeed::Normal,
-                                                            );
-                                                        }
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.state.track_speed,
-                                                                open_360_link_protocol::TrackSpeed::Slow,
-                                                                "Slow",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            let _ = self.controller.set_track_speed(
-                                                                open_360_link_protocol::TrackSpeed::Slow,
-                                                            );
-                                                        }
-                                                    });
-                                            });
-                                            ui.horizontal(|ui| {
-                                                ui.label("Anti-Flicker:");
-                                                egui::ComboBox::from_id_salt("tb_anti_flicker")
-                                                    .selected_text(match self.state.anti_flicker {
-                                                        PowerLineFrequency::Auto => "Auto",
-                                                        PowerLineFrequency::Hz50 => "50Hz",
-                                                        PowerLineFrequency::Hz60 => "60Hz",
-                                                        PowerLineFrequency::Disabled => "Off",
-                                                    })
-                                                    .show_ui(ui, |ui| {
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.state.anti_flicker,
-                                                                PowerLineFrequency::Auto,
-                                                                "Auto",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            let _ = self
-                                                                .controller
-                                                                .set_power_line_frequency(
-                                                                    PowerLineFrequency::Auto,
-                                                                );
-                                                        }
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.state.anti_flicker,
-                                                                PowerLineFrequency::Hz50,
-                                                                "50Hz",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            let _ = self
-                                                                .controller
-                                                                .set_power_line_frequency(
-                                                                    PowerLineFrequency::Hz50,
-                                                                );
-                                                        }
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.state.anti_flicker,
-                                                                PowerLineFrequency::Hz60,
-                                                                "60Hz",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            let _ = self
-                                                                .controller
-                                                                .set_power_line_frequency(
-                                                                    PowerLineFrequency::Hz60,
-                                                                );
-                                                        }
-                                                    });
-                                            });
-                                        });
-                                    });
-                                }
-                            });
-                    });
-                    ui.add_space(4.0_f32);
-                }
-
-                // 2. Main 64px Pill Bar (`Toolbar.qml` `toolbarRect`)
-                let (bar_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 64.0_f32),
-                    egui::Sense::hover(),
-                );
-                ui.painter()
-                    .rect_filled(bar_rect, Rounding::same(8.0_f32), theme.bg02);
-                ui.painter().rect_stroke(
-                    bar_rect,
-                    Rounding::same(8.0_f32),
-                    Stroke::new(1.0_f32, theme.border01),
-                );
-
-                let inner_bar = bar_rect.shrink2(egui::vec2(10.0_f32, 6.0_f32));
-                let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_bar));
-                bar_ui.horizontal_centered(|ui| {
-                    // Leftmost stacked Close + Switch to Main Window (`Toolbar.qml` lines 473-511)
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0_f32;
-                        if ui
-                            .add_sized([22.0_f32, 22.0_f32], egui::Button::new(RichText::new("✕").size(11.0_f32)))
-                            .on_hover_text("Close Application")
-                            .clicked()
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui
-                            .add_sized([22.0_f32, 22.0_f32], egui::Button::new(RichText::new("🗖").size(11.0_f32)))
-                            .on_hover_text("Switch to Main Window")
-                            .clicked()
-                        {
-                            self.state.ui_mode = UiMode::MainWindow;
-                            self.state.toolbar_popup = ToolbarPopup::None;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                                1440.0_f32, 714.0_f32,
-                            )));
-                        }
-                    });
-
-                    ui.add_space(6.0_f32);
-                    let (d0, _) = ui.allocate_exact_size(egui::vec2(1.0_f32, 32.0_f32), egui::Sense::hover());
-                    ui.painter().rect_filled(d0, Rounding::ZERO, theme.border01);
-                    ui.add_space(6.0_f32);
-
-                    // PTZ Circular D-Pad (`PTZController.qml` 44x44 circle with directional sectors + center reset)
-                    let (pad_rect, pad_resp) = ui.allocate_exact_size(
-                        egui::vec2(46.0_f32, 46.0_f32),
-                        egui::Sense::click_and_drag(),
-                    );
-                    let center = pad_rect.center();
-                    let radius = 22.0_f32;
-                    ui.painter().circle_filled(center, radius, theme.overlay03);
-                    ui.painter().circle_stroke(center, radius, Stroke::new(1.0_f32, theme.border01));
-                    ui.painter().circle_filled(center, 7.0_f32, theme.bg02);
-
-                    // Directional chevrons on the circular pad
-                    for (pos, glyph) in [
-                        (Pos2::new(center.x, center.y - 14.5_f32), "▴"),
-                        (Pos2::new(center.x, center.y + 14.5_f32), "▾"),
-                        (Pos2::new(center.x - 14.5_f32, center.y), "◂"),
-                        (Pos2::new(center.x + 14.5_f32, center.y), "▸"),
-                    ] {
-                        ui.painter().text(
-                            pos,
-                            Align2::CENTER_CENTER,
-                            glyph,
-                            FontId::proportional(11.0_f32),
-                            theme.text02,
-                        );
-                    }
-
-                    if pad_resp.is_pointer_button_down_on() {
-                        if let Some(ptr) = pad_resp.interact_pointer_pos() {
-                            let d = ptr - center;
-                            if d.length() < 7.5_f32 && pad_resp.clicked() {
-                                self.state.pan_deg = 0.0_f32;
-                                self.state.tilt_deg = 0.0_f32;
-                                self.state.ptz_presets.cancel_recall();
-                                let _ = self.controller.reset_gimbal();
-                            } else if d.length() >= 7.5_f32 {
-                                let pan_dir = if d.x.abs() > d.y.abs() * 0.5_f32 {
-                                    if d.x > 0.0_f32 { 1i8 } else { -1i8 }
-                                } else {
-                                    0i8
-                                };
-                                let tilt_dir = if d.y.abs() > d.x.abs() * 0.5_f32 {
-                                    if d.y > 0.0_f32 { 1i8 } else { -1i8 }
-                                } else {
-                                    0i8
-                                };
-                                let can_send = self
-                                    .state
-                                    .last_ptz_send_time
-                                    .map(|t| t.elapsed().as_millis() >= 60)
-                                    .unwrap_or(true);
-                                if can_send {
-                                    let _ = self.controller.set_pantilt_relative_ext(
-                                        if pan_dir == 0 { 0 } else { 4 },
-                                        pan_dir,
-                                        if tilt_dir == 0 { 0 } else { 4 },
-                                        tilt_dir,
-                                    );
-                                    self.state.last_ptz_cmd = (4, pan_dir, 4, tilt_dir);
-                                    self.state.last_ptz_send_time = Some(Instant::now());
-                                    self.state.nudge_stop_at =
-                                        Some(Instant::now() + Duration::from_millis(140));
-                                }
-                            }
-                        }
-                    }
-                    pad_resp.on_hover_text("Drag or click arrows to Pan/Tilt • Click center dot to Reset");
-
-                    ui.add_space(6.0_f32);
-
-                    // Compact Zoom controls (`−`, slider, `+`)
-                    if ui
-                        .add_sized([22.0_f32, 26.0_f32], egui::Button::new("−"))
-                        .on_hover_text("Zoom Out")
-                        .clicked()
-                    {
-                        self.state.zoom_x = (self.state.zoom_x - 0.25_f32).clamp(1.0_f32, 4.0_f32);
-                        self.state.apply_manual_zoom(&self.controller);
-                    }
-                    ui.spacing_mut().slider_width = 64.0_f32;
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut self.state.zoom_x, 1.0_f32..=4.0_f32)
-                                .show_value(false),
-                        )
-                        .on_hover_text(format!("Zoom: {:.1}x", self.state.zoom_x))
-                        .changed()
-                    {
-                        self.state.apply_manual_zoom(&self.controller);
-                    }
-                    if ui
-                        .add_sized([22.0_f32, 26.0_f32], egui::Button::new("+"))
-                        .on_hover_text("Zoom In")
-                        .clicked()
-                    {
-                        self.state.zoom_x = (self.state.zoom_x + 0.25_f32).clamp(1.0_f32, 4.0_f32);
-                        self.state.apply_manual_zoom(&self.controller);
-                    }
-
-                    ui.add_space(8.0_f32);
-                    let (d1, _) = ui.allocate_exact_size(egui::vec2(1.0_f32, 32.0_f32), egui::Sense::hover());
-                    ui.painter().rect_filled(d1, Rounding::ZERO, theme.border01);
-                    ui.add_space(8.0_f32);
-
-                    // AI Modes (`SecondLastSubarea.qml`: 40x40 rounded icon buttons with tooltips)
-                    let trk_act = self.state.video_mode == VideoMode::AutoTracking
-                        || self.state.video_mode == VideoMode::AutoFraming;
-                    let wb_act = self.state.video_mode == VideoMode::WhiteBoard;
-                    let ovh_act = self.state.video_mode == VideoMode::OverheadShot;
-                    let swb_act = self.state.video_mode == VideoMode::SmartWhiteBoard;
-                    let dsk_act = self.state.video_mode == VideoMode::DeskView;
-
-                    for (icon, tooltip, active, target_mode) in [
-                        ("🎯", "AI Tracking", trk_act, VideoMode::AutoTracking),
-                        ("📋", "Whiteboard", wb_act, VideoMode::WhiteBoard),
-                        ("⬇", "Overhead", ovh_act, VideoMode::OverheadShot),
-                        ("🖽", "Smart Whiteboard", swb_act, VideoMode::SmartWhiteBoard),
-                        ("📐", "DeskView", dsk_act, VideoMode::DeskView),
-                    ] {
-                        let fill = if active {
-                            theme.brand_green
-                        } else {
-                            theme.overlay03
-                        };
-                        let fg = if active {
-                            Color32::BLACK
-                        } else {
-                            theme.text01
-                        };
-                        let btn = egui::Button::new(RichText::new(icon).size(16.0_f32).color(fg))
-                            .fill(fill)
-                            .rounding(Rounding::same(8.0_f32));
-                        if ui
-                            .add_sized([40.0_f32, 40.0_f32], btn)
-                            .on_hover_text(tooltip)
-                            .clicked()
-                        {
-                            self.set_video_mode(target_mode);
-                        }
-                        ui.add_space(2.0_f32);
-                    }
-
-                    ui.add_space(6.0_f32);
-                    let (d2, _) = ui.allocate_exact_size(egui::vec2(1.0_f32, 32.0_f32), egui::Sense::hover());
-                    ui.painter().rect_filled(d2, Rounding::ZERO, theme.border01);
-                    ui.add_space(6.0_f32);
-
-                    // Quick Popover Buttons (`LastSubarea.qml`: Gesture, Image/Effects, Remote, More)
-                    for (icon, tooltip, popup) in [
-                        ("✋", "Gesture Control", ToolbarPopup::GestureCtrl),
-                        ("🎨", "Image & Effects", ToolbarPopup::PictureSetting),
-                        ("📱", "Remote Control", ToolbarPopup::RemoteCtrl),
-                        ("⚙", "More Settings", ToolbarPopup::MoreSetting),
-                    ] {
-                        let active = self.state.toolbar_popup == popup;
-                        let fill = if active {
-                            theme.brand_green
-                        } else {
-                            theme.overlay03
-                        };
-                        let fg = if active {
-                            Color32::BLACK
-                        } else {
-                            theme.text01
-                        };
-                        let btn = egui::Button::new(RichText::new(icon).size(15.0_f32).color(fg))
-                            .fill(fill)
-                            .rounding(Rounding::same(8.0_f32));
-                        if ui
-                            .add_sized([38.0_f32, 40.0_f32], btn)
-                            .on_hover_text(tooltip)
-                            .clicked()
-                        {
-                            if active {
-                                self.state.toolbar_popup = ToolbarPopup::None;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                                    egui::vec2(780.0_f32, 74.0_f32),
-                                ));
-                            } else {
-                                self.state.toolbar_popup = popup;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                                    egui::vec2(780.0_f32, 270.0_f32),
-                                ));
-                            }
-                        }
-                        ui.add_space(2.0_f32);
-                    }
-
-                    ui.add_space(6.0_f32);
-                    if ui
-                        .add_sized(
-                            [92.0_f32, 36.0_f32],
-                            egui::Button::new(
-                                RichText::new("🗖 Main View")
-                                    .size(12.0_f32)
-                                    .color(theme.text01),
-                            )
-                            .fill(theme.overlay03)
-                            .rounding(Rounding::same(8.0_f32)),
-                        )
-                        .on_hover_text("Restore full Insta360 Link Controller window")
-                        .clicked()
-                    {
-                        self.state.ui_mode = UiMode::MainWindow;
-                        self.state.toolbar_popup = ToolbarPopup::None;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                            1440.0_f32, 714.0_f32,
-                        )));
-                    }
-                });
-            });
-    }
-
-    // ========================================================================
-    // Modals & Dialogs (Preferences, Virtual Cam, Remote QR, Factory Reset, DeskView Pitch)
-    // ========================================================================
     fn render_modals(&mut self, ctx: &egui::Context, theme: &InsTheme) {
         if self.state.show_preferences {
             let connected = matches!(self.selected_device, DeviceSelection::Usb(_));
@@ -1323,142 +681,75 @@ impl Insta360App {
             return;
         }
 
-        // Virtual Camera modal (DefVirCamPop.qml)
-        if self.state.show_virtual_cam_pop {
-            let mut open = self.state.show_virtual_cam_pop;
-            egui::Window::new("Virtual Camera")
-                .fixed_size([420.0_f32, 230.0_f32])
-                .collapsible(false)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.label(RichText::new("Virtual Camera Output").strong().color(theme.text01));
-                    ui.add_space(6.0_f32);
-                    ui.horizontal(|ui| {
-                        ui.label("Enable Virtual Camera:");
-                        let mut vcam = self.state.virtual_camera_enabled;
-                        if ui.checkbox(&mut vcam, "").changed() {
-                            self.state.virtual_camera_enabled = vcam;
-                            let msg = if vcam {
-                                "Virtual Camera enabled"
-                            } else {
-                                "Virtual Camera disabled"
-                            };
-                            self.state.show_toast(msg, false);
-                        }
-                    });
-                    ui.add_space(8.0_f32);
-                    ui.label(
-                        RichText::new(
-                            "Virtual Camera allows you to output video with AI tracking, filters, and background effects to third-party applications like Zoom, Microsoft Teams, OBS, and Google Meet.",
-                        )
-                        .size(12.0_f32)
-                        .color(theme.text02),
-                    );
-                    ui.add_space(4.0_f32);
-                    ui.label(
-                        RichText::new(
-                            "Select 'Insta360 Virtual Camera' as the video input in your conferencing software.",
-                        )
-                        .size(12.0_f32)
-                        .color(theme.text03),
-                    );
-                });
-            self.state.show_virtual_cam_pop = open;
-        }
-
-        // Remote Control modal (QRCodeDialog.qml)
-        if self.state.show_qr_dialog {
-            let mut open = self.state.show_qr_dialog;
-            egui::Window::new("Mobile Remote Control")
-                .fixed_size([380.0_f32, 240.0_f32])
-                .collapsible(false)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.label(RichText::new("Local Web Remote").strong().color(theme.text01));
-                    ui.add_space(6.0_f32);
-                    ui.label(
-                        "Scan QR code or open the following URL in your phone or browser on the same Wi-Fi network:",
-                    );
-                    ui.add_space(8.0_f32);
-                    ui.label(
-                        RichText::new("http://127.0.0.1:9360")
-                            .monospace()
-                            .size(14.0_f32)
-                            .color(theme.brand_green),
-                    );
-                    ui.add_space(8.0_f32);
-                    ui.label(
-                        RichText::new(
-                            "Remotely control gimbal pan/tilt, AI tracking mode, zoom factor, and preset positions.",
-                        )
-                        .size(12.0_f32)
-                        .color(theme.text02),
-                    );
-                });
-            self.state.show_qr_dialog = open;
-        }
-
-        // Factory Reset confirmation modal
         if self.state.show_factory_reset_pop {
-            let mut open = self.state.show_factory_reset_pop;
-            egui::Window::new("Restore Factory Settings")
-                .fixed_size([360.0_f32, 160.0_f32])
+            let mut open = true;
+            let mut close = false;
+            egui::Window::new("Restore factory settings")
                 .collapsible(false)
+                .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new("Are you sure you want to restore factory settings?")
-                            .strong()
-                            .color(theme.text01),
-                    );
-                    ui.add_space(6.0_f32);
-                    ui.label(
-                        "This will reset all gimbal presets, image parameters, and tracking settings to factory defaults.",
-                    );
-                    ui.add_space(14.0_f32);
+                    ui.label("Restore this camera's settings to their factory defaults?");
                     ui.horizontal(|ui| {
                         if ui.button("Cancel").clicked() {
-                            self.state.show_factory_reset_pop = false;
+                            close = true;
                         }
                         if ui
-                            .button(RichText::new("Confirm").color(theme.error).strong())
+                            .button(RichText::new("Restore settings").color(theme.error))
                             .clicked()
                         {
-                            let _ = self.controller.restore_factory_settings(false);
-                            self.state.show_factory_reset_pop = false;
-                            self.state
-                                .show_toast("Restored camera to factory default settings", false);
+                            close = true;
+                            match self.controller.restore_factory_settings(false) {
+                                Ok(()) => {
+                                    self.sync_device_info();
+                                    self.connect_presets();
+                                    self.state.show_toast("Camera settings restored", false);
+                                }
+                                Err(e) => self
+                                    .state
+                                    .show_toast(format!("Could not restore settings: {e}"), true),
+                            }
                         }
                     });
                 });
-            self.state.show_factory_reset_pop = open;
+            self.state.show_factory_reset_pop = open && !close;
         }
 
-        // DeskView Vertical Correction Pitch Popover
         if self.state.show_deskview_pitch_pop {
-            let mut open = self.state.show_deskview_pitch_pop;
-            egui::Window::new("DeskView Vertical Correction")
-                .fixed_size([260.0_f32, 120.0_f32])
+            let mut open = self.state.video_mode == VideoMode::DeskView;
+            let mut done = false;
+            egui::Window::new("DeskView tilt")
                 .collapsible(false)
+                .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.label("DeskView Pitch Correction:");
-                    let mut pitch_deg = self.state.deskview_pitch as f32 / 10.0_f32;
+                    let mut degrees = f32::from(self.state.deskview_pitch) / 10.0;
                     if ui
-                        .add(egui::Slider::new(&mut pitch_deg, -90.0_f32..=0.0_f32).text("°"))
+                        .add(
+                            egui::Slider::new(&mut degrees, -90.0..=0.0)
+                                .text("Pitch")
+                                .suffix("°"),
+                        )
                         .changed()
                     {
-                        self.state.deskview_pitch = (pitch_deg * 10.0_f32) as i16;
-                        let mut aux = VideoModeAuxData::default();
-                        aux.pitch = self.state.deskview_pitch;
-                        let _ = self.controller.set_video_mode(VideoMode::DeskView, &aux);
+                        let pitch = (degrees * 10.0).round() as i16;
+                        let aux = VideoModeAuxData {
+                            pitch,
+                            ..Default::default()
+                        };
+                        match self
+                            .controller
+                            .set_video_mode_raw(VideoMode::DeskView, &aux)
+                        {
+                            Ok(()) => self.state.deskview_pitch = pitch,
+                            Err(e) => self
+                                .state
+                                .show_toast(format!("Could not adjust tilt: {e}"), true),
+                        }
                     }
-                    ui.add_space(8.0_f32);
-                    if ui.button("Close").clicked() {
-                        self.state.show_deskview_pitch_pop = false;
-                    }
+                    done = ui.button("Done").clicked();
                 });
-            self.state.show_deskview_pitch_pop = open;
+            self.state.show_deskview_pitch_pop = open && !done;
         }
     }
 }

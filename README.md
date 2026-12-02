@@ -4,7 +4,7 @@ A pure-Rust, cross-platform (**Linux**, **Windows**, **macOS**) hardware control
 
 ## Quickstart
 
-On macOS, use the [Homebrew development build](https://github.com/GimbalDesk/homebrew-tap#install-the-development-version) for GUI presets. To run the GUI from a source checkout, use [mise](https://mise.jdx.dev/).
+On macOS, follow the [Homebrew installation instructions](https://github.com/GimbalDesk/homebrew-tap#install-and-launch). To run the GUI from a source checkout, use [mise](https://mise.jdx.dev/).
 
 ```sh
 mise trust

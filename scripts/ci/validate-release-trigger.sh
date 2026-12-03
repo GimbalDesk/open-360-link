@@ -13,7 +13,12 @@ case "$GITHUB_EVENT_NAME" in
     fi
     RAW_VER=${GITHUB_REF#refs/tags/}
     ;;
-  workflow_dispatch) ;;
+  workflow_dispatch)
+    if [[ "$GITHUB_REF" != refs/heads/master && "$GITHUB_REF" != "refs/tags/v${RAW_VER#v}" ]]; then
+      echo "Select master or the tag matching the requested release version." >&2
+      exit 1
+    fi
+    ;;
   *) echo "Unsupported release event: $GITHUB_EVENT_NAME" >&2; exit 1 ;;
 esac
 

@@ -32,3 +32,5 @@ Merge the workspace and lockfile version into `master`. Push a tag such as `v1.0
 In the [GitHub Releases form](https://github.com/GimbalDesk/open-360-link/releases/new), choose the tag `v1.0.0`, target `master`, and enter `1.0.0` as the title. Publishing a stable release there starts the upload to that release and preserves its notes. The page is public while the packages build. If immutable releases are enabled, push the tag and let the workflow attach the assets before it publishes.
 
 Once `SHA256SUMS.txt` and all seven downloads are public, run the [tap bottle workflow](https://github.com/GimbalDesk/homebrew-tap/actions/workflows/macos.yaml) on tap `master` with the numeric version (`1.0.0`).
+
+Apple Silicon releases build and run their tests on a standard ARM64 Mac. If GitHub cannot allocate one, **Re-run failed jobs** retries on ARM64. For a sustained capacity outage, start a new run for the same tag with the Intel fallback selected. For example, `gh workflow run release.yaml --ref v1.0.0 -f version=1.0.0 -f intel_fallback=true` rebuilds all targets from that tag and cross-compiles the Apple Silicon package on Intel.

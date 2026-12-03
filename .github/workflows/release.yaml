@@ -20,6 +20,10 @@ on:
         description: "Stable release version (e.g. 1.0.0)"
         required: true
         type: string
+      intel_fallback:
+        description: "Cross-build the Apple Silicon download on Intel if ARM runners are unavailable"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,7 +39,7 @@ jobs:
     if: >-
       github.repository == 'GimbalDesk/open-360-link' &&
       (github.event_name == 'pull_request' ||
-       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+       (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag')) ||
        (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
        (github.event_name == 'release' && !github.event.release.prerelease))
     outputs:
@@ -62,12 +66,12 @@ jobs:
         run: python3 scripts/ci/check-release-version.py
 
       - name: Check that the tagged source is on master
-        if: github.event_name == 'push' || github.event_name == 'release'
+        if: github.ref_type == 'tag'
         run: git merge-base --is-ancestor HEAD origin/master
 
       - name: Check for an already completed tag release
         id: existing
-        if: github.event_name == 'push' || github.event_name == 'release'
+        if: github.ref_type == 'tag'
         env:
           TAG: ${{ steps.check.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
@@ -77,11 +81,11 @@ jobs:
     name: Build (${{ matrix.label }})
     needs: validate
     if: needs.validate.outputs.complete != 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.label == 'macos-arm64' && inputs.intel_fallback && 'macos-15-intel' || matrix.os }}
     env:
       RUSTUP_TOOLCHAIN: stable
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - label: linux-x86_64
@@ -91,7 +95,7 @@ jobs:
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
           - label: macos-arm64
-            os: macos-15-intel
+            os: macos-15
             target: aarch64-apple-darwin
           - label: macos-x86_64
             os: macos-15-intel
@@ -112,11 +116,11 @@ jobs:
         run: rustup toolchain install stable --profile minimal --no-self-update --target "${{ matrix.target }}"
 
       - name: Test release sources
-        if: matrix.label != 'macos-arm64'
+        if: matrix.label != 'macos-arm64' || runner.arch == 'ARM64'
         run: cargo test --locked --workspace
 
       - name: Cross-compile and link the Apple Silicon tests on Intel
-        if: matrix.label == 'macos-arm64'
+        if: matrix.label == 'macos-arm64' && runner.arch == 'X64'
         run: cargo test --locked --release --workspace --target aarch64-apple-darwin --no-run
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0

@@ -3,7 +3,7 @@ use egui::{
     ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
 };
 use open_360_link_protocol::{
-    AudioCaptureMode, CameraModel, CompositionStyle, ExposureCurve, FilterMode, HostPtzInfo,
+    AudioCaptureMode, CameraModel, ExposureCurve, FilterMode, HostPtzInfo,
     ImageOperation, Insta360CameraController, PowerLineFrequency, TrackSpeed, UvcControlTransport,
     Gesture,
 };
@@ -1425,93 +1425,6 @@ fn render_ptz_presets<T: UvcControlTransport>(
         });
     }
     action
-}
-
-/// 3 Visual Composition Cards (`72.0 x 68.0` each).
-fn render_composition_cards<T: UvcControlTransport>(
-    ui: &mut Ui,
-    state: &mut CameraAppState,
-    ctrl: &mut Insta360CameraController<T>,
-    theme: &InsTheme,
-) {
-    let cards = [
-        (CompositionStyle::Head, "Head"),
-        (CompositionStyle::HalfBody, "Half Body"),
-        (CompositionStyle::WholeBody, "Whole Body"),
-    ];
-
-    ui.horizontal(|ui| {
-        for (style, label) in cards {
-            let is_selected = state.composition_style == style;
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(72.0_f32, 68.0_f32), Sense::click());
-            let thumb_rect = Rect::from_min_size(rect.min, Vec2::new(72.0_f32, 48.0_f32));
-
-            let stroke = if is_selected {
-                Stroke::new(2.0_f32, theme.brand_green)
-            } else if resp.hovered() {
-                Stroke::new(1.0_f32, theme.text02)
-            } else {
-                Stroke::new(1.0_f32, theme.border02)
-            };
-
-            ui.painter().rect_filled(thumb_rect, Rounding::same(6.0_f32), theme.bg03);
-            ui.painter().rect_stroke(thumb_rect, Rounding::same(6.0_f32), stroke);
-
-            // Silhouette icon
-            let cx = thumb_rect.center().x;
-            let cy = thumb_rect.center().y;
-            let sil_color = if is_selected { theme.brand_green } else { theme.text02 };
-
-            match style {
-                CompositionStyle::Head => {
-                    ui.painter().circle_filled(Pos2::new(cx, cy - 4.0_f32), 9.0_f32, sil_color);
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(Pos2::new(cx, cy + 14.0_f32), Vec2::new(32.0_f32, 12.0_f32)),
-                        Rounding::same(4.0_f32),
-                        sil_color,
-                    );
-                }
-                CompositionStyle::HalfBody => {
-                    ui.painter().circle_filled(Pos2::new(cx, cy - 8.0_f32), 6.5_f32, sil_color);
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(Pos2::new(cx, cy + 8.0_f32), Vec2::new(22.0_f32, 18.0_f32)),
-                        Rounding::same(3.0_f32),
-                        sil_color,
-                    );
-                }
-                CompositionStyle::WholeBody | CompositionStyle::Custom => {
-                    ui.painter().circle_filled(Pos2::new(cx, cy - 12.0_f32), 4.5_f32, sil_color);
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(Pos2::new(cx, cy - 1.0_f32), Vec2::new(14.0_f32, 14.0_f32)),
-                        Rounding::same(2.0_f32),
-                        sil_color,
-                    );
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(Pos2::new(cx, cy + 12.0_f32), Vec2::new(10.0_f32, 10.0_f32)),
-                        Rounding::same(1.0_f32),
-                        sil_color,
-                    );
-                }
-            }
-
-            ui.painter().text(
-                Pos2::new(rect.center().x, rect.max.y - 8.0_f32),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(11.0_f32),
-                if is_selected { theme.brand_green } else { theme.text02 },
-            );
-
-            if resp.clicked() {
-                if !state.ai_zoom_enabled {
-                    state.ai_zoom_enabled = true;
-                    let _ = ctrl.set_ai_zoom(true);
-                }
-                state.composition_style = style;
-                let _ = ctrl.set_composition_style(style);
-            }
-        }
-    });
 }
 
 /// 236×150 Interactive Exposure Curve Canvas (`DefSplineCanvas.qml`).

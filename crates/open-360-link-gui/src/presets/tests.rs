@@ -392,9 +392,6 @@ fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
     let ctrl = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link));
     let mut first = PtzPresets::new(dir.store());
     let mut second = PtzPresets::new(dir.store());
-    // Earlier hardware-only annotations are not app-local positions.
-    let legacy = serde_json::json!({ctrl.camera_info().unique_id.clone(): [{"name":"legacy"},null,null,null,null,null]});
-    fs::write(dir.store(), serde_json::to_vec(&legacy).unwrap()).unwrap();
     first.connect(&ctrl, true, "");
     second.connect(&ctrl, true, "");
     assert!(first.uses_local_positions());

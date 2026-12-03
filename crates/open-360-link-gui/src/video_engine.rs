@@ -2111,9 +2111,6 @@ mod preset_preview_tests {
             video_engine: VideoPreviewEngine::idle(),
             connected_cameras: vec![],
             selected_device: DeviceSelection::Simulate(model),
-            self_test_enabled: false,
-            self_test_start: None,
-            self_test_step: 0,
         };
         app.state.pending_ptz_restore = Some((Instant::now(), -90_000, 15_000));
         app.state.nudge_stop_at = Some(Instant::now());

@@ -25,10 +25,6 @@ run = "cargo build --release --workspace"
 description = "Run all workspace unit and integration tests"
 run = "cargo test --locked --workspace"
 
-[tasks.self-test]
-description = "Run the automated live hardware GUI verification sequence"
-run = "INSTA360_GUI_SELF_TEST=1 cargo run --release -p open-360-link-gui"
-
 [tasks.package-release]
 description = "Build and package release binaries for a target (usage: mise run package-release [target] [version])"
 run = "bash scripts/ci/package-release.sh"

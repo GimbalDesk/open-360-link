@@ -34,9 +34,6 @@ pub struct Insta360App {
     video_engine: VideoPreviewEngine,
     connected_cameras: Vec<DiscoveredCamera>,
     selected_device: DeviceSelection,
-    self_test_enabled: bool,
-    self_test_start: Option<Instant>,
-    self_test_step: u8,
 }
 
 impl Insta360App {
@@ -69,18 +66,12 @@ impl Insta360App {
         };
 
         let state = CameraAppState::load();
-        let self_test_enabled = std::env::var("INSTA360_GUI_SELF_TEST")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
         let mut app = Self {
             state,
             controller,
             video_engine,
             connected_cameras,
             selected_device,
-            self_test_enabled,
-            self_test_start: None,
-            self_test_step: 0,
         };
         app.sync_device_info();
         app.connect_presets();
@@ -2193,7 +2184,7 @@ impl eframe::App for Insta360App {
             self.state.stream_initialized = true;
             let had_saved_settings = self.state.last_saved_settings.is_some();
             self.sync_device_info();
-            if had_saved_settings && !self.self_test_enabled {
+            if had_saved_settings {
                 self.apply_saved_settings_to_hardware();
             } else {
                 self.state.last_saved_settings = Some(self.state.to_persisted());
@@ -2211,7 +2202,7 @@ impl eframe::App for Insta360App {
         }
 
         // 1b. Persist app settings when modified
-        if self.state.stream_initialized && !self.self_test_enabled {
+        if self.state.stream_initialized {
             let cur_persisted = self.state.to_persisted();
             if self.state.last_saved_settings.as_ref() != Some(&cur_persisted) {
                 cur_persisted.save();
@@ -2258,12 +2249,6 @@ impl eframe::App for Insta360App {
                             .clamp(0.05_f32, 0.95_f32);
                         let cy = (((r.y as f32) + (r.height as f32) * 0.5_f32) / 10000.0_f32)
                             .clamp(0.05_f32, 0.95_f32);
-                        if self.self_test_enabled {
-                            println!(
-                                "[GUI-SELF-TEST] Detected 1 person rect={:?}, locking onto ({:.3}, {:.3})",
-                                r, cx, cy
-                            );
-                        }
                         let _ = self.controller.select_track_object_norm(cx, cy, 0.0_f32, 0.0_f32);
                         std::thread::sleep(Duration::from_millis(30));
                         self.state.ready_auto_track = false;
@@ -2318,189 +2303,6 @@ impl eframe::App for Insta360App {
                             (tilt_arc as f32 / 3600.0_f32).clamp(-90.0_f32, 90.0_f32);
                     }
                 }
-            }
-        }
-
-        // 5. Optional automated live hardware GUI verification (`INSTA360_GUI_SELF_TEST=1`)
-        if self.self_test_enabled && self.state.stream_initialized {
-            let start = *self.self_test_start.get_or_insert_with(Instant::now);
-            let elapsed = start.elapsed().as_secs_f32();
-            if self.self_test_step == 0 && elapsed >= 3.2 {
-                self.self_test_step = 1;
-                if self.state.video_mode != VideoMode::Normal {
-                    self.set_video_mode(VideoMode::Normal);
-                }
-                if let Ok((p, t)) = self.controller.get_pantilt_absolute() {
-                    self.state.pan_deg = p as f32 / 3600.0;
-                    self.state.tilt_deg = t as f32 / 3600.0;
-                }
-                println!(
-                    "[GUI-SELF-TEST] Step 1: Stream initialized, device='{}', fw='{}', mode={:?}, pan={:.1}, tilt={:.1}",
-                    self.state.device_info.device_name,
-                    self.state.device_info.firmware_version,
-                    self.state.video_mode,
-                    self.state.pan_deg,
-                    self.state.tilt_deg
-                );
-
-                // Start 1080p video recording test
-                let out_dir = std::env::temp_dir();
-                if let Ok(rec_path) = self.video_engine.start_recording(&out_dir) {
-                    println!(
-                        "[GUI-SELF-TEST] Started 1920x1080 video recording to {}",
-                        rec_path.display()
-                    );
-                }
-            } else if self.self_test_step == 1 && elapsed >= 4.8 {
-                self.self_test_step = 2;
-                let out_dir = std::env::temp_dir();
-                if let Ok(rec_path) = self.video_engine.stop_recording() {
-                    let size = std::fs::metadata(&rec_path).map(|m| m.len()).unwrap_or(0);
-                    println!(
-                        "[GUI-SELF-TEST] Stopped 1920x1080 video recording: {} ({} bytes)",
-                        rec_path.display(),
-                        size
-                    );
-                }
-                if let Ok(snap_1080) = self.video_engine.save_screenshot(&out_dir, &self.state) {
-                    println!(
-                        "[GUI-SELF-TEST] Saved 1920x1080 screenshot: {}",
-                        snap_1080.display()
-                    );
-                }
-
-                // Verify View Tab & Effects Tab & More Tab hardware settings readback
-                let _ = self.controller.set_zoom(200);
-                let z_read = self.controller.get_zoom().unwrap_or(0);
-                let _ = self.controller.set_zoom(100);
-
-                let _ = self.controller.set_track_speed(open_360_link_protocol::TrackSpeed::Fast);
-                let ts_fast = self.controller.get_track_speed().ok();
-                let _ = self.controller.set_track_speed(open_360_link_protocol::TrackSpeed::Normal);
-                let ts_norm = self.controller.get_track_speed().ok();
-
-                let _ = self.controller.set_auto_exposure(true);
-                let _ = self.controller.set_exposure_compensation(1.5);
-                let ev_15 = self.controller.get_exposure_compensation().unwrap_or(0.0);
-                let _ = self.controller.set_exposure_compensation(0.0);
-                let ev_0 = self.controller.get_exposure_compensation().unwrap_or(99.0);
-
-                let _ = self.controller.set_auto_exposure(false);
-                let ae_off = self.controller.get_auto_exposure().unwrap_or(true);
-                let _ = self.controller.set_iso(400);
-                let iso_400 = self.controller.get_iso().unwrap_or(0);
-                let _ = self.controller.set_shutter_speed(120);
-                let sh_120 = self.controller.get_shutter_speed().unwrap_or(0);
-                let _ = self.controller.set_auto_exposure(true);
-                let ae_on = self.controller.get_auto_exposure().unwrap_or(false);
-
-                let _ = self.controller.set_auto_focus(false);
-                let af_off = self.controller.get_auto_focus().unwrap_or(true);
-                let _ = self.controller.set_focus(60);
-                let f_60 = self.controller.get_focus().unwrap_or(0);
-                let _ = self.controller.set_auto_focus(true);
-                let af_on = self.controller.get_auto_focus().unwrap_or(false);
-
-                let _ = self.controller.set_auto_white_balance(false);
-                let awb_off = self.controller.get_auto_white_balance().unwrap_or(true);
-                let _ = self.controller.set_white_balance_temperature(4200);
-                let wb_4200 = self.controller.get_white_balance_temperature().unwrap_or(0);
-                let _ = self.controller.set_auto_white_balance(true);
-                let awb_on = self.controller.get_auto_white_balance().unwrap_or(false);
-
-                let _ = self.controller.set_brightness(65);
-                let br_65 = self.controller.get_brightness().unwrap_or(0);
-                let _ = self.controller.set_brightness(50);
-
-                let _ = self.controller.set_contrast(65);
-                let ct_65 = self.controller.get_contrast().unwrap_or(0);
-                let _ = self.controller.set_contrast(50);
-
-                let _ = self.controller.set_saturation(65);
-                let sat_65 = self.controller.get_saturation().unwrap_or(0);
-                let _ = self.controller.set_saturation(50);
-
-                let _ = self.controller.set_sharpness(65);
-                let sh_65 = self.controller.get_sharpness().unwrap_or(0);
-                let _ = self.controller.set_sharpness(50);
-
-                let _ = self.controller.set_power_line_frequency(PowerLineFrequency::Hz50);
-                let pl_50 = self.controller.get_power_line_frequency().ok();
-                let _ = self.controller.set_power_line_frequency(PowerLineFrequency::Hz60);
-                let pl_60 = self.controller.get_power_line_frequency().ok();
-
-                let _ = self.controller.set_audio_noise_reduction(false);
-                let nr_off = self.controller.get_audio_noise_reduction().ok();
-                let _ = self.controller.set_audio_noise_reduction(true);
-                let nr_on = self.controller.get_audio_noise_reduction().ok();
-
-                let _ = self.controller.set_all_gestures_enabled(true);
-                let _ = self
-                    .controller
-                    .set_gesture_enabled(open_360_link_protocol::Gesture::Palm, true);
-                let gest = self.controller.get_gesture_status().ok();
-
-                println!(
-                    "[GUI-SELF-TEST] Hardware Settings Verified:\n  zoom={z_read}, track_speed=({ts_fast:?} -> {ts_norm:?})\n  AE=({ae_off} -> {ae_on}), EV=({ev_15:.1} -> {ev_0:.1}), ISO={iso_400}, Shutter=1/{sh_120}s\n  AF=({af_off} -> {af_on}), Focus={f_60}, AWB=({awb_off} -> {awb_on}), WB={wb_4200}K\n  Bright={br_65}, Contrast={ct_65}, Sat={sat_65}, Sharp={sh_65}\n  AntiFlicker=({pl_50:?} -> {pl_60:?}), AudioDenoise=({nr_off:?} -> {nr_on:?}), Gestures={gest:?}"
-                );
-
-                println!(
-                    "[GUI-SELF-TEST] Step 2: Starting smooth joystick velocity pan(speed=3, dir=1) from pan={:.1} deg, tilt={:.1} deg",
-                    self.state.pan_deg, self.state.tilt_deg
-                );
-                let _ = self.controller.set_pantilt_relative_ext(3, 1, 0, 0);
-                self.state.last_ptz_cmd = (3, 1, 0, 0);
-            } else if self.self_test_step == 2 && elapsed >= 5.5 {
-                self.self_test_step = 3;
-                let _ = self.controller.stop_pantilt_relative();
-                self.state.last_ptz_cmd = (0, 0, 0, 0);
-                if let Ok((p, t)) = self.controller.get_pantilt_absolute() {
-                    self.state.pan_deg = p as f32 / 3600.0;
-                    self.state.tilt_deg = t as f32 / 3600.0;
-                }
-                println!(
-                    "[GUI-SELF-TEST] Step 3: Stopped joystick velocity (pan={:.1}, tilt={:.1}); testing Toolbar Mode & activating AI Tracking",
-                    self.state.pan_deg, self.state.tilt_deg
-                );
-                self.state.ui_mode = UiMode::Toolbar;
-                self.set_video_mode(VideoMode::AutoTracking);
-            } else if self.self_test_step == 3
-                && ((!self.state.ready_auto_track && elapsed >= 7.0) || elapsed >= 10.5)
-            {
-                self.self_test_step = 4;
-                std::thread::sleep(Duration::from_millis(500));
-                self.state.ui_mode = UiMode::MainWindow;
-                let hw_mode = self.controller.get_video_mode().ok().map(|m| m.0);
-                println!(
-                    "[GUI-SELF-TEST] Step 4: AI Tracking active (ui_mode={:?}, hw_mode={:?}); switching to DeskView",
-                    self.state.video_mode, hw_mode
-                );
-                self.set_video_mode(VideoMode::DeskView);
-            } else if self.self_test_step == 4 && elapsed >= 12.5 {
-                self.self_test_step = 5;
-                let hw_mode = self.controller.get_video_mode().ok().map(|m| m.0);
-                println!(
-                    "[GUI-SELF-TEST] Step 5: DeskView active (hw_mode={:?}); restoring Normal mode",
-                    hw_mode
-                );
-                self.set_video_mode(VideoMode::Normal);
-            } else if self.self_test_step == 5 && elapsed >= 15.0 {
-                self.self_test_step = 6;
-                if let Ok((p, t)) = self.controller.get_pantilt_absolute() {
-                    self.state.pan_deg = p as f32 / 3600.0;
-                    self.state.tilt_deg = t as f32 / 3600.0;
-                }
-                let out_dir = std::env::temp_dir();
-                if let Ok(path) = self.video_engine.save_screenshot(&out_dir, &self.state) {
-                    println!(
-                        "[GUI-SELF-TEST] Step 6: Restored pan={:.1} deg, tilt={:.1} deg; saved final live GUI video frame to {}",
-                        self.state.pan_deg,
-                        self.state.tilt_deg,
-                        path.display()
-                    );
-                }
-                println!("[GUI-SELF-TEST] ALL GUI HARDWARE INTERACTION STEPS PASSED");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
 

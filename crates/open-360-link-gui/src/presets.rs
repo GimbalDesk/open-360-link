@@ -201,7 +201,7 @@ impl PtzPresets {
         } else {
             None
         };
-        // Earlier versions stored only annotations for the camera's native slots.
+        // Keep computer-local positions separate from camera-slot labels.
         self.device_key = key.map(|key| {
             if self.local_positions {
                 format!("local:{key}")

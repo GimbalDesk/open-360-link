@@ -396,10 +396,10 @@ fn camera_switch_and_stale_status_reads_preserve_pending_changes_for_their_camer
     assert!(restarted.metadata(2).unwrap().thumbnail_rgb.is_none());
 }
 
-struct ViewTest {
+struct ViewTest<T: UvcControlTransport = MockCameraTransport> {
     ctx: Context,
     state: CameraAppState,
-    controller: Insta360CameraController<MockCameraTransport>,
+    controller: Insta360CameraController<T>,
     video: VideoPreviewEngine,
     width: f32,
     height: f32,
@@ -490,7 +490,13 @@ fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
 
 impl ViewTest {
     fn new(path: PathBuf, model: CameraModel, connected: bool) -> Self {
-        let controller = Insta360CameraController::new(MockCameraTransport::new(model));
+        Self::with_camera(path, MockCameraTransport::new(model), connected)
+    }
+}
+
+impl<T: UvcControlTransport> ViewTest<T> {
+    fn with_camera(path: PathBuf, transport: T, connected: bool) -> Self {
+        let controller = Insta360CameraController::new(transport);
         let ctx = Context::default();
         crate::theme::configure(&ctx);
         ctx.set_theme(egui::Theme::Dark);
@@ -678,11 +684,11 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     let dir = TestDir::new();
     let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
     let labels = view.frame(Vec::new());
-    assert!(labels.iter().any(|(text, _)| text == "Position presets"));
+    assert!(labels.iter().any(|(text, _)| text == "Presets"));
     assert_eq!(
         labels
             .iter()
-            .filter(|(text, _)| text == "Add position")
+            .filter(|(text, _)| text == "Add preset")
             .count(),
         1
     );
@@ -690,7 +696,7 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
         .set_pantilt_absolute(108_000, -36_000)
         .unwrap();
     view.controller.set_zoom(235).unwrap();
-    view.click("Add position", 0);
+    view.click("Add preset", 0);
     assert!(view.state.ptz_presets.occupied(2));
     assert!(view.state.ptz_presets.thumbnail(2, &view.ctx).is_none());
     view.click("...", 3);
@@ -734,8 +740,8 @@ fn renaming_a_position_keeps_inspector_actions_inside_the_rail() {
     // Matches the usable rail of the minimum-width window, including scroll space.
     view.width = 252.0;
     view.height = 630.0;
-    view.click("Add position", 0);
-    view.click("Add position", 0);
+    view.click("Add preset", 0);
+    view.click("Add preset", 0);
     view.click("...", 2);
     view.click("Rename", 0);
     assert_eq!(view.state.ptz_presets.rename.as_ref().unwrap().0, 1);
@@ -766,7 +772,10 @@ fn renaming_a_position_keeps_inspector_actions_inside_the_rail() {
         }
     }
     view.click("Quick", 0);
-    assert_eq!(view.state.track_speed, open_360_link_protocol::TrackSpeed::Fast);
+    assert_eq!(
+        view.state.track_speed,
+        open_360_link_protocol::TrackSpeed::Fast
+    );
     let initial = view.state.enable_single_tap_tracking;
     let row = view.label_center("Tap camera to track", 0);
     view.click_at(Pos2::new(view.width - 26.0, row.y));
@@ -791,6 +800,35 @@ fn renaming_a_position_keeps_inspector_actions_inside_the_rail() {
     view.frame(vec![Event::Text(long_name.clone())]);
     view.click("Save", 0);
     assert_eq!(view.state.ptz_presets.name(1), long_name.trim());
+}
+
+#[test]
+fn failed_tracking_changes_keep_the_previous_selection_and_allow_retry() {
+    let dir = TestDir::new();
+    let camera = TestCamera::new(MockCameraTransport::new(CameraModel::Link), "mock-link");
+    let mut view = ViewTest::with_camera(dir.store(), camera, true);
+    let initial_speed = view.state.track_speed;
+    view.controller
+        .transport()
+        .fail_set
+        .store(true, Ordering::Relaxed);
+    view.click("Quick", 0);
+    assert_eq!(view.state.track_speed, initial_speed);
+    view.click("Quick", 0);
+    assert_eq!(
+        view.state.track_speed,
+        open_360_link_protocol::TrackSpeed::Fast
+    );
+
+    let initial_tap = view.state.enable_single_tap_tracking;
+    view.controller
+        .transport()
+        .fail_set
+        .store(true, Ordering::Relaxed);
+    view.click("Tap camera to track", 0);
+    assert_eq!(view.state.enable_single_tap_tracking, initial_tap);
+    view.click("Tap camera to track", 0);
+    assert_ne!(view.state.enable_single_tap_tracking, initial_tap);
 }
 
 #[test]
@@ -909,8 +947,22 @@ fn compact_framing_keeps_complete_thumbnails_and_zoom_controls_in_view() {
                     })
                     .unwrap_or_else(|| panic!("missing header text {label}"))
             };
+            view.click("Preset 1", 0);
+            assert!(!view.state.ptz_presets.active(1));
+            view.click("...", 2);
+            view.click("Rename", 0);
+            view.frame(Vec::new());
+            view.frame(vec![Event::Text("Temporary name".into())]);
+            assert_eq!(
+                view.state.ptz_presets.rename.as_ref().unwrap().1,
+                "Temporary name"
+            );
+            view.key(Key::Escape);
+            assert!(view.state.ptz_presets.rename.is_none());
+            assert_eq!(view.state.ptz_presets.name(1), "Preset 2");
+            assert!(!view.state.ptz_presets.active(1));
             let title = text("Presets");
-            let add_label = text("Add position");
+            let add_label = text("Add preset");
             let add_button = output
                 .shapes
                 .iter()
@@ -924,10 +976,10 @@ fn compact_framing_keeps_complete_thumbnails_and_zoom_controls_in_view() {
                     }
                     _ => None,
                 })
-                .expect("painted Add position button");
+                .expect("painted Add preset button");
             assert!(
                 add_button.left() - title.right() >= 12.0,
-                "title touches Add position: {title:?} and {add_button:?}"
+                "title touches Add preset: {title:?} and {add_button:?}"
             );
             let size = image_size(&mut view, &output, 0);
             assert!(
@@ -1022,7 +1074,7 @@ fn view_panel_shows_disconnected_and_fixed_lens_states_without_preset_commands()
         let mut view = ViewTest::new(dir.store(), model, connected);
         let labels = view.frame(Vec::new());
         assert!(labels.iter().any(|(text, _)| text == message));
-        assert!(!labels.iter().any(|(text, _)| text == "Add position"));
+        assert!(!labels.iter().any(|(text, _)| text == "Add preset"));
         assert!(view.controller.transport().command_log().is_empty());
     }
 }

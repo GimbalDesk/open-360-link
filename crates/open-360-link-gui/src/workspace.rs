@@ -127,7 +127,7 @@ impl Insta360App {
                 ui.painter().hline(
                     ui.max_rect().x_range(),
                     ui.cursor().top(),
-                    egui::Stroke::new(1.0_f32, theme.border01),
+                    egui::Stroke::new(1.0_f32, theme.border02),
                 );
                 ui.add_space(4.0);
                 let (rect, response) =

@@ -404,14 +404,24 @@ fn render_view_tab<T: UvcControlTransport>(
         return;
     }
     section(ui, theme, |ui| {
-        let title = if ctrl.capabilities().support_ptz_drag {
-            "Tracking"
+        let speed_heading =
+            ctrl.capabilities().support_track_speed && !ctrl.capabilities().support_area_track;
+        if speed_heading {
+            ui.label(
+                RichText::new("Tracking speed")
+                    .size(15.0)
+                    .strong()
+                    .color(theme.text01),
+            );
         } else {
-            "Auto framing"
-        };
-        ins_section_header(ui, title, theme);
-
-        ui.add_space(6.0_f32);
+            let title = if ctrl.capabilities().support_ptz_drag {
+                "Tracking"
+            } else {
+                "Auto framing"
+            };
+            ins_section_header(ui, title, theme);
+            ui.add_space(6.0);
+        }
 
         // Pause-Track Area row
         if ctrl.capabilities().support_area_track {
@@ -449,11 +459,13 @@ fn render_view_tab<T: UvcControlTransport>(
         }
 
         if ctrl.capabilities().support_track_speed {
-            ui.label(
-                RichText::new("Tracking speed")
-                    .size(13.0)
-                    .color(theme.text02),
-            );
+            if !speed_heading {
+                ui.label(
+                    RichText::new("Tracking speed")
+                        .size(13.0)
+                        .color(theme.text02),
+                );
+            }
             let choices = [
                 (TrackSpeed::Slow, "Slow"),
                 (TrackSpeed::Normal, "Normal"),
@@ -468,6 +480,7 @@ fn render_view_tab<T: UvcControlTransport>(
                         } else {
                             theme.text02
                         }))
+                        .rounding(6.0)
                         .selected(current)
                         .fill(if current {
                             theme.brand_light
@@ -487,8 +500,13 @@ fn render_view_tab<T: UvcControlTransport>(
                         .clicked()
                         && !current
                     {
-                        state.track_speed = speed;
-                        let _ = ctrl.set_track_speed(speed);
+                        match ctrl.set_track_speed(speed) {
+                            Ok(()) => state.track_speed = speed,
+                            Err(error) => state.show_toast(
+                                format!("Couldn't change tracking speed: {error}"),
+                                true,
+                            ),
+                        }
                     }
                 }
             });
@@ -505,7 +523,12 @@ fn render_view_tab<T: UvcControlTransport>(
                 true,
                 theme,
             ) {
-                let _ = ctrl.set_single_tap_tracking_enabled(state.enable_single_tap_tracking);
+                if let Err(error) =
+                    ctrl.set_single_tap_tracking_enabled(state.enable_single_tap_tracking)
+                {
+                    state.enable_single_tap_tracking = !state.enable_single_tap_tracking;
+                    state.show_toast(format!("Couldn't change tap tracking: {error}"), true);
+                }
             }
         }
     });
@@ -1500,7 +1523,9 @@ fn preset_card(
     theme: &InsTheme,
 ) -> egui::Response {
     let image_height = (width * 9.0 / 16.0).round();
-    let caption_height = if compact { 18.0 } else { 28.0 };
+    // Dense grids leave the entire thumbnail visible; the menu hit area also
+    // covers the bottom corner of the image above its caption.
+    let caption_height = if compact && width < 100.0 { 18.0 } else { 28.0 };
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(width, image_height + caption_height),
         Sense::click(),
@@ -1548,7 +1573,7 @@ fn preset_card(
     let galley = egui::WidgetText::from(RichText::new(name).size(12.0).color(color)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
-        (width - if compact { 10.0 } else { 37.0 }).max(12.0),
+        (width - if compact { 30.0 } else { 37.0 }).max(12.0),
         egui::TextStyle::Button,
     );
     painter.galley(
@@ -1570,8 +1595,15 @@ fn preset_card(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn preset_card_menu(ui: &mut Ui, card: Rect, name: &str, contents: impl FnOnce(&mut Ui)) {
-    let rect = Rect::from_min_max(card.right_bottom() - Vec2::new(28.0, 28.0), card.max);
+fn preset_card_menu(
+    ui: &mut Ui,
+    card: Rect,
+    name: &str,
+    compact: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
+    let side = if compact { 24.0 } else { 28.0 };
+    let rect = Rect::from_min_max(card.right_bottom() - Vec2::splat(side), card.max);
     let mut menu = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -1600,7 +1632,7 @@ fn rename_position(
             ui.add(egui::Image::new((texture.id(), Vec2::new(48.0, 27.0))).rounding(4.0));
         }
         ui.heading(
-            RichText::new(format!("Rename position {}", slot + 1))
+            RichText::new(format!("Rename preset {}", slot + 1))
                 .size(15.0)
                 .color(theme.text01),
         );
@@ -1611,13 +1643,14 @@ fn rename_position(
             .id(preset_name_id(slot))
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(8.0, 6.0))
-            .hint_text("Position name")
+            .hint_text("Preset name")
             .char_limit(64),
     );
     let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     let escape = ui.is_enabled()
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     let can_save = !name.trim().is_empty();
+    ui.add_space(4.0);
     let (save, cancel) = ui
         .allocate_ui_with_layout(
             Vec2::new(ui.available_width(), 30.0),
@@ -1628,6 +1661,7 @@ fn rename_position(
                         can_save,
                         egui::Button::new(RichText::new("Save").color(theme.brand_text))
                             .fill(theme.brand_light)
+                            .stroke(Stroke::new(1.0_f32, theme.brand_text))
                             .min_size(Vec2::new(64.0, 30.0)),
                     )
                     .clicked();
@@ -1659,10 +1693,11 @@ fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str)
         let id = preset_name_id(slot);
         ui.memory_mut(|memory| memory.request_focus(id));
         let mut edit = egui::text_edit::TextEditState::default();
-        edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(name.chars().count()),
-        )));
+        edit.cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(name.chars().count()),
+            )));
         edit.store(ui.ctx(), id);
     }
     if ui
@@ -1684,7 +1719,7 @@ fn render_ptz_presets<T: UvcControlTransport>(
     theme: &InsTheme,
 ) -> Option<(usize, PresetAction)> {
     if !matches!(presets.availability, PresetAvailability::Ready) {
-        ins_section_header(ui, "Position presets", theme);
+        ins_section_header(ui, "Presets", theme);
         ui.label("This camera has no hardware gimbal.");
         return None;
     }
@@ -1697,15 +1732,14 @@ fn render_ptz_presets<T: UvcControlTransport>(
     let first_free = (0..presets.slot_count()).find(|&slot| !presets.occupied(slot));
     let can_save = can_move && presets.can_edit_slots() && presets.camera_error.is_none();
     let mut action = None;
-    // Leave room for both actions on narrow camera sidebars.
-    let title = if ui.available_width() < 260.0 {
-        "Presets"
-    } else {
-        "Position presets"
-    };
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
-        ui.label(RichText::new(title).strong().size(15.0).color(theme.text01));
+        ui.label(
+            RichText::new("Presets")
+                .strong()
+                .size(15.0)
+                .color(theme.text01),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding.x = 5.0;
@@ -1725,7 +1759,9 @@ fn render_ptz_presets<T: UvcControlTransport>(
                     for slot in 0..presets.slot_count() {
                         if presets.occupied(slot) {
                             let name = presets.name(slot);
-                            ui.menu_button(&name, |ui| position_menu(ui, presets, slot, &name));
+                            ui.menu_button(format!("{}. {name}", slot + 1), |ui| {
+                                position_menu(ui, presets, slot, &name)
+                            });
                             continue;
                         }
                         if ui
@@ -1742,14 +1778,14 @@ fn render_ptz_presets<T: UvcControlTransport>(
                 },
             );
             manage.response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Manage positions")
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Manage presets")
             });
-            manage.response.on_hover_text("Manage positions");
+            manage.response.on_hover_text("Manage presets");
             if let Some(slot) = first_free {
                 if ui
                     .add_enabled(
                         can_save,
-                        egui::Button::new("Add position").min_size(Vec2::new(75.0, 30.0)),
+                        egui::Button::new("Add preset").min_size(Vec2::new(75.0, 30.0)),
                     )
                     .on_hover_text(format!("Save the current position in slot {}", slot + 1))
                     .on_disabled_hover_text("Finish tracking or moving the gimbal before saving.")
@@ -1801,6 +1837,9 @@ fn render_ptz_presets<T: UvcControlTransport>(
     if occupied.is_empty() && !presets.uses_local_positions() {
         ui.label(RichText::new("No saved positions yet.").color(theme.text02));
     }
+    if columns <= 2 {
+        ui.add_space(3.0);
+    }
     for row in occupied.chunks(columns) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -1828,11 +1867,9 @@ fn render_ptz_presets<T: UvcControlTransport>(
                     if card.clicked() {
                         action = Some((slot, PresetAction::Recall));
                     }
-                    if !compact {
-                        preset_card_menu(ui, card.rect, &name, |ui| {
-                            position_menu(ui, presets, slot, &name)
-                        });
-                    }
+                    preset_card_menu(ui, card.rect, &name, compact, |ui| {
+                        position_menu(ui, presets, slot, &name)
+                    });
                 });
             }
         });

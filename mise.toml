@@ -31,75 +31,8 @@ run = "INSTA360_GUI_SELF_TEST=1 cargo run --release -p open-360-link-gui"
 
 [tasks.package-release]
 description = "Build and package release binaries for a target (usage: mise run package-release [target] [version])"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-TARGET="${1:-$(rustc -vV | sed -n 's|host: ||p')}"
-PACKAGE_ID=$(cargo pkgid --locked -p open-360-link-cli)
-VERSION=${PACKAGE_ID##*[@#]}
-REQUESTED=${2:-$VERSION}
-if [[ "${REQUESTED#v}" != "$VERSION" ]]; then
-  echo "Requested v${REQUESTED#v}, but Cargo.lock contains v$VERSION. Update and commit the workspace version and lockfile before packaging." >&2
-  exit 1
-fi
-
-rustup target add "$TARGET"
-cargo build --locked --release --workspace --target "$TARGET"
-
-case "$TARGET" in
-  x86_64-unknown-linux-gnu)   ASSET_SUFFIX="linux-x86_64"; EXT="tar.gz" ;;
-  aarch64-unknown-linux-gnu)  ASSET_SUFFIX="linux-arm64";  EXT="tar.gz" ;;
-  aarch64-apple-darwin)       ASSET_SUFFIX="macos-arm64";  EXT="tar.gz" ;;
-  x86_64-apple-darwin)        ASSET_SUFFIX="macos-x86_64"; EXT="tar.gz" ;;
-  x86_64-pc-windows-msvc|x86_64-pc-windows-gnu) ASSET_SUFFIX="windows-x86_64"; EXT="zip" ;;
-  *)                          ASSET_SUFFIX="$TARGET";      EXT="tar.gz" ;;
-esac
-
-STAGE_NAME="open-360-link-v${VERSION}-${ASSET_SUFFIX}"
-STAGE_DIR="dist/${STAGE_NAME}"
-rm -rf "$STAGE_DIR"
-mkdir -p "$STAGE_DIR"
-
-if [ "$EXT" = "zip" ]; then
-  cp "target/${TARGET}/release/open-360-link-gui.exe" "$STAGE_DIR/"
-  cp "target/${TARGET}/release/open-360-link-ctl.exe" "$STAGE_DIR/"
-  cp "target/${TARGET}/release/open-360-link-server.exe" "$STAGE_DIR/"
-  cp README.md "$STAGE_DIR/"
-  python3 -c '
-import pathlib, sys, zipfile
-stage_dir = pathlib.Path(sys.argv[1])
-out_zip = pathlib.Path(sys.argv[2])
-with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-    for f in stage_dir.rglob("*"):
-        if f.is_file():
-            zf.write(f, f.relative_to(stage_dir.parent))
-' "$STAGE_DIR" "dist/${STAGE_NAME}.zip"
-  echo "Packaged dist/${STAGE_NAME}.zip"
-else
-  cp "target/${TARGET}/release/open-360-link-gui" "$STAGE_DIR/"
-  cp "target/${TARGET}/release/open-360-link-ctl" "$STAGE_DIR/"
-  cp "target/${TARGET}/release/open-360-link-server" "$STAGE_DIR/"
-  cp README.md "$STAGE_DIR/"
-  cp -r assets "$STAGE_DIR/"
-  tar -C dist -czf "dist/${STAGE_NAME}.tar.gz" "$STAGE_NAME"
-  echo "Packaged dist/${STAGE_NAME}.tar.gz"
-fi
-rm -rf "$STAGE_DIR"
-'''
+run = "bash scripts/ci/package-release.sh"
 
 [tasks.trigger-release]
 description = "Trigger a release from the origin repository's master branch (usage: mise run trigger-release 0.x.y)"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-VER="${1:?Usage: mise run trigger-release 0.x.y}"
-ORIGIN=$(git remote get-url origin)
-case "$ORIGIN" in
-  https://github.com/*|ssh://git@github.com/*) REPO=${ORIGIN#*github.com/} ;;
-  git@github.com:*) REPO=${ORIGIN#git@github.com:} ;;
-  *) echo "Expected origin to point to a GitHub repository." >&2; exit 1 ;;
-esac
-REPO=${REPO%.git}
-gh workflow run release.yml --repo "$REPO" --ref master -f version="${VER#v}"
-echo "Triggered $REPO release workflow on master for v${VER#v}"
-'''
+run = "bash scripts/ci/trigger-release.sh"

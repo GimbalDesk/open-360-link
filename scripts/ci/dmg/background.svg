@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="280" viewBox="0 0 560 280">
+  <rect width="560" height="280" fill="#f3f8f8"/>
+  <!-- The edge of the lens motif stays below Finder's icon labels. -->
+  <circle cx="542" cy="585" r="357" fill="#eaf3f3"/>
+  <circle cx="542" cy="585" r="330" fill="#e2eded"/>
+  <text x="280" y="58" text-anchor="middle" fill="#24374a"
+        font-family="Helvetica Neue, Helvetica, sans-serif" font-size="21"
+        font-weight="600">Drag the app to Applications</text>
+  <path d="M248 136h64m-12-12 12 12-12 12" fill="none" stroke="#247f72"
+        stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

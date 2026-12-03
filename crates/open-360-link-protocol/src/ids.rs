@@ -104,6 +104,10 @@ impl CameraModel {
         }
     }
 
+    pub fn supports_hardware_filter(self) -> bool {
+        matches!(self, Self::Link2 | Self::Link2C | Self::Puc3Gimbal(_) | Self::Puc3Host)
+    }
+
     /// Returns the human-readable display name.
     pub fn display_name(&self) -> &'static str {
         match self {

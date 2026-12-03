@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-VER="${1:?Usage: mise run trigger-release 0.x.y}"
+VER="${1:?Usage: mise run trigger-release 1.0.0}"
 ORIGIN=$(git remote get-url origin)
 case "$ORIGIN" in
   https://github.com/*|ssh://git@github.com/*) REPO=${ORIGIN#*github.com/} ;;

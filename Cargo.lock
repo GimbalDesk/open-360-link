@@ -2571,7 +2571,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "open-360-link-cli"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "open-360-link-protocol",
@@ -2582,8 +2582,9 @@ dependencies = [
 
 [[package]]
 name = "open-360-link-gui"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
+ "cc",
  "eframe",
  "egui",
  "image",
@@ -2596,11 +2597,12 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "windows 0.58.0",
 ]
 
 [[package]]
 name = "open-360-link-protocol"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
@@ -2611,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "open-360-link-server"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "clap",

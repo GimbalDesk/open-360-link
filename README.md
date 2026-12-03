@@ -1,22 +1,70 @@
 # Open 360 Link
 
-A pure-Rust, cross-platform (**Linux**, **Windows**, **macOS**) hardware controller suite for the **Insta360 Link**, **Insta360 Link 2**, **Insta360 Link 2C**, and **Insta360 Link 2 Pro (PUC3)** 4K AI webcams.
+A cross-platform webcam controller suite built in Rust. It runs on **Linux**, **Windows**, and **macOS** and supports the **Insta360 Link**, **Insta360 Link 2**, **Insta360 Link 2C**, and **Insta360 Link 2 Pro (PUC3)** 4K AI webcams.
+
+| Desktop feature | How it works |
+| --- | --- |
+| Preview format | Click the format below the preview. Choosing a ratio, resolution, or frame rate applies it immediately. The picker stays open for further changes. Press Escape or click outside to close it. |
+| macOS preview startup | With 16:9 selected, the app requests a supported landscape resolution and frame rate before starting capture. Select 9:16 for portrait. |
+| Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
+| App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. |
+
+### macOS time to first live frame
+
+Median time from process launch to the first visible camera frame on macOS 15.7.1 with an original Insta360 Link. Each value comes from four launches, with 12 seconds idle between runs. A display observer timed the preview. GimbalDesk and upstream drew a test marker with their first camera frame. Upstream used FFmpeg 9.0.2.
+
+| App | 1080p at 30 fps | 1080p at 60 fps |
+| --- | ---: | ---: |
+| GimbalDesk | **1.30 s** | **1.19 s** |
+| [Upstream Open 360 Link (`bbdcde3`)](https://github.com/lucasoskorep/open-360-link/commit/bbdcde3f0f74cb9ab68c7f45fa99a8cb253f73a6) | 2.30 s | 1.88 s |
+| Insta360 Link Controller 2.2.5 build 25 | 5.06 s | 4.34 s |
+
+### macOS package size
+
+| Controller | Installed app bundle | Installer download |
+| --- | ---: | --- |
+| GimbalDesk ([desktop preview](https://github.com/GimbalDesk/open-360-link/pull/3), Apple Silicon) | **10.1 MiB** | **5.1 MiB** `.dmg` |
+| Insta360 Link Controller 2.2.5 build 25 (Apple Silicon and Intel) | **1,191.3 MiB** | [736.7 MiB `.pkg`](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg) |
+
+Installed size is the sum of regular files inside each `.app`. The measured GimbalDesk disk image contains only the desktop app. The Homebrew package also installs the CLI, server, and FFmpeg.
 
 ## Quickstart
 
-On macOS, follow the [Homebrew installation instructions](https://github.com/GimbalDesk/homebrew-tap#install-and-launch). To run the GUI from a source checkout, use [mise](https://mise.jdx.dev/).
+Download the file for your computer from [GitHub Releases](https://github.com/GimbalDesk/open-360-link/releases). Each filename starts with `open-360-link-v` and the release version.
+
+| Platform | Download ends in | How to launch |
+| --- | --- | --- |
+| macOS · Apple Silicon | `-macos-arm64.dmg` | Open the disk image, drag **Open 360 Link** into **Applications**, then open the app. |
+| macOS · Intel | `-macos-x86_64.dmg` | Follow the same drag-to-install steps. |
+| Windows · x64 | `-windows-x86_64.zip` | Choose **Extract All**, then run `open-360-link-gui.exe` from the extracted folder. |
+| Linux · x86-64 or ARM64 | `-linux-x86_64.tar.gz` or `-linux-arm64.tar.gz` | Extract with `tar -xzf <download>`, open the extracted directory, and run `./open-360-link-gui`. |
+
+The Windows and Linux archives include the CLI and server. For those tools on macOS, download the matching `.tar.gz` or use Homebrew. Install FFmpeg 5.1 or later for live preview on Windows and Linux. macOS preview uses AVFoundation. MP4 recording on all platforms needs FFmpeg with libx264. See [platform notes](#platform-notes).
+
+The Linux binaries are built on Ubuntu 24.04. If your distribution has an older glibc than the binary requires, [build from source](#building-from-source).
+
+The macOS app has an ad-hoc signature. macOS may ask you to approve it on first launch because Apple hasn't notarized it. [Apple's Gatekeeper guidance](https://support.apple.com/en-us/102445)
+
+Before the first release, or to try a newer Mac preview, sign in to GitHub and download the `open-360-link-macos-arm64` or `open-360-link-macos-x86_64` artifact from a successful [preview build](https://github.com/GimbalDesk/open-360-link/actions/workflows/test.yaml). Unzip the artifact to find the disk image.
+
+**Homebrew on macOS.** When the tap publishes a bottle for your Mac, these commands install the prebuilt app, CLI, server, and FFmpeg and launch the app. [Available bottles](https://github.com/GimbalDesk/homebrew-tap/releases)
 
 ```sh
-mise trust
-mise install
-mise run gui
+brew install gimbaldesk/tap/open-360-link
+open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
 ```
 
-Connect your camera and select **Normal** mode. Drag the live preview or use the arrows to pan and tilt. Use the scroll wheel or zoom buttons to adjust zoom.
+Connect your Link by USB and select **Manual**. Drag a point in the preview to reframe it, or use the arrows under **Framing**. Scroll over the image or use **+** and **−** to zoom. Pause the preview to release the video stream for another app.
 
 ### Save a position
 
-In **View → Gimbal Presets**, click **Save** in an empty slot. Click the saved shot to recall it, or open **⋯** to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
+In **Framing → Presets**, click **Add preset** to save the current shot. Click a saved card to recall it. Use its menu to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
+
+### Save image settings
+
+In **Image**, adjust exposure, white balance, focus, and color. Choose **Save profile** and enter a name. Click the saved profile to apply it again. Each camera keeps its profiles on this computer.
+
+Choose **All auto** to enable automatic exposure, white balance, and focus with 0 EV compensation. Your framing, HDR, and color grading stay as set.
 
 ## Workspace Crates
 
@@ -44,10 +92,38 @@ All cameras under Arashi Vision USB Vendor ID `0x2e1a`:
 
 ## Building from Source
 
-Requires a current stable Rust toolchain (no C/C++ `libusb` system dependency required—uses pure-Rust [`nusb`](https://docs.rs/nusb)):
+To run the GUI from a checkout on any supported platform, use [mise](https://mise.jdx.dev/).
+
+```sh
+mise trust
+mise install
+mise run gui
+```
+
+### Build the macOS app
+
+Install the Xcode Command Line Tools (`xcode-select --install`), Python 3 and a current stable Rust toolchain. Run these commands from the repository root.
+
+```sh
+python3 scripts/ci/build-macos-app.py
+open "dist/Open 360 Link.app"
+```
+
+The script builds for the native architecture of your Mac and signs the bundle locally. You can move it to Applications. Live preview uses AVFoundation. For MP4 recording, install FFmpeg with `brew install ffmpeg` or make an FFmpeg build with `libx264` available on your PATH.
+
+To package the app in a drag-to-install disk image, run these commands in a Python 3.11+ virtual environment.
+
+```sh
+python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
+python3 scripts/ci/build-macos-app.py --output "dist/Open 360 Link.dmg"
+```
+
+### Build the command-line tools and GUI
+
+Use a current stable Rust toolchain. On Ubuntu, install the [GUI build dependencies](scripts/ci/install-linux-gui-dependencies.sh). For the Windows MSVC target, install the Visual Studio C++ Build Tools and Windows SDK. USB control uses [`nusb`](https://docs.rs/nusb).
 
 ```bash
-cargo build --release
+cargo build --locked --release --workspace
 ```
 
 The compiled binaries will be placed in `target/release/`:
@@ -59,7 +135,9 @@ The compiled binaries will be placed in `target/release/`:
 
 ## Platform Notes
 
-Install FFmpeg for video preview on Linux and Windows.
+For video preview on Linux and Windows, install standard **FFmpeg 5.1 or later** and make sure `ffmpeg` is on your `PATH`. Use a build with V4L2 on Linux or DirectShow on Windows. The preview uses `-fps_mode`, introduced in [FFmpeg 5.1](https://github.com/FFmpeg/FFmpeg/blob/n5.1/fftools/ffmpeg_opt.c#L3859-L3863).
+
+MP4 recording requires FFmpeg with the `libx264` encoder on all platforms.
 
 ### Linux (`V4L2` & `uvcvideo`)
 
@@ -67,7 +145,7 @@ On Linux, `open-360-link-protocol` communicates directly with the primary V4L2 v
 
 ### macOS
 
-On macOS, allow Camera access when the app asks so it can show the live preview.
+On macOS, preview uses AVFoundation directly. Allow Camera access when the app asks so it can show the live preview.
 
 ---
 
@@ -146,7 +224,7 @@ cargo run -p open-360-link-gui
 
 ## Roadmap / TODO
 
-- [x] [PTZ gimbal presets in the View tab](#save-a-position)
+- [x] [PTZ presets in the Framing tab](#save-a-position)
 - [ ] **Privacy Mode / Sleep Mode**: Hardware privacy sleep toggle (`XU2 0x0f`) and Mute in Privacy Mode (`XU1 0x1b` `UltimatePrivacyMode` bit 11) with gimbal-down standby synchronization.
 - [ ] **Smart Composition**: AI Zoom (`XU1 0x1b` bit 0) and Head / Half Body / Whole Body / Custom composition framing (`XU1 0x13` & `0x18`) during AI Tracking.
 

@@ -1,0 +1,706 @@
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc,
+    },
+    time::{Duration, Instant},
+};
+
+use egui::Context;
+use open_360_link_protocol::{
+    list_connected_cameras, CameraModel, DeviceInfo, DiscoveredCamera, Insta360CameraController,
+    MockCameraTransport, NusbTransport, PresetFlag, TransportError, UvcControlTransport,
+    UvcRequest,
+};
+
+use crate::{
+    device_state,
+    state::CameraAppState,
+    transport::{DeviceSelection, GuiTransport},
+    video_engine::{CaptureDevice, VideoPreviewEngine},
+    Insta360App,
+};
+
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
+const TIMEOUT_MESSAGE: &str =
+    "Camera discovery timed out. Check the USB connection and refresh cameras.";
+
+struct Session {
+    controller: Insta360CameraController<GuiTransport>,
+    info: DeviceInfo,
+    apply: Box<dyn FnOnce(&mut CameraAppState) + Send>,
+    preset_flags: Option<Result<PresetFlag, TransportError>>,
+}
+
+enum Event {
+    SelectionLost(Vec<DiscoveredCamera>),
+    Devices(Vec<DiscoveredCamera>, DiscoveredCamera, Vec<CaptureDevice>),
+    Finished(Result<Option<Session>, String>),
+}
+
+struct Reporter {
+    deadline: Instant,
+    canceled: Arc<AtomicBool>,
+    events: mpsc::Sender<Event>,
+    ctx: Context,
+}
+
+impl Reporter {
+    fn check(&self) -> Result<(), String> {
+        if self.canceled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+            return Err(TIMEOUT_MESSAGE.to_owned());
+        }
+        Ok(())
+    }
+
+    fn send(&self, event: Event) {
+        if self.events.send(event).is_ok() {
+            self.ctx.request_repaint();
+        }
+    }
+}
+
+// Stop between USB reads on timeout, a new selection, or window close.
+struct InitialRead<'a> {
+    device: &'a GuiTransport,
+    job: &'a Reporter,
+    received: AtomicBool,
+}
+
+impl UvcControlTransport for InitialRead<'_> {
+    fn camera_info(&self) -> &DiscoveredCamera {
+        self.device.camera_info()
+    }
+    fn usb_serial_number(&self) -> Option<&str> {
+        self.device.usb_serial_number()
+    }
+    fn set_cur(&self, _: u8, _: u8, _: &[u8]) -> Result<(), TransportError> {
+        Err(TransportError::Usb(
+            "Initial discovery may only read controls".into(),
+        ))
+    }
+    fn get_req(
+        &self,
+        req: UvcRequest,
+        unit: u8,
+        selector: u8,
+        len: usize,
+    ) -> Result<Vec<u8>, TransportError> {
+        self.job.check().map_err(TransportError::Usb)?;
+        if req == UvcRequest::SetCur {
+            return Err(TransportError::Usb(
+                "Initial discovery may only read controls".into(),
+            ));
+        }
+        let data = self.device.get_req(req, unit, selector, len)?;
+        if !data.is_empty() {
+            self.received.store(true, Ordering::Relaxed);
+        }
+        Ok(data)
+    }
+}
+
+fn discover(
+    job: &Reporter,
+    cameras: Vec<DiscoveredCamera>,
+    preferred: Option<DiscoveredCamera>,
+    reusable: Option<GuiTransport>,
+) -> Result<Option<Session>, String> {
+    let Some(first) = cameras.first() else {
+        return Ok(None);
+    };
+    let selected = match preferred {
+        Some(camera) => match cameras.iter().find(|c| c.unique_id == camera.unique_id) {
+            Some(found) => found.clone(),
+            None => {
+                job.send(Event::SelectionLost(cameras));
+                return Err("The selected camera was disconnected.".into());
+            }
+        },
+        None => first.clone(),
+    };
+    job.check()?;
+    let video = VideoPreviewEngine::discover_capture_devices();
+    job.check()?;
+    job.send(Event::Devices(cameras, selected.clone(), video));
+    let transport = match reusable {
+        Some(transport) if transport.camera_info().unique_id == selected.unique_id => transport,
+        _ => GuiTransport::Usb(
+            NusbTransport::open_by_info(selected).map_err(|error| error.to_string())?,
+        ),
+    };
+    job.check()?;
+    read_session(transport, job).map(Some)
+}
+
+fn read_session(transport: GuiTransport, job: &Reporter) -> Result<Session, String> {
+    let probe = Insta360CameraController::new(InitialRead {
+        device: &transport,
+        job,
+        received: AtomicBool::new(false),
+    });
+    let (info, apply) = device_state::read(&probe);
+    let preset_flags = (probe.model() != CameraModel::Link
+        && probe.capabilities().has_physical_gimbal)
+        .then(|| probe.get_preset_flags());
+    if !probe.transport().received.load(Ordering::Relaxed) {
+        return Err("The camera did not respond to USB control requests.".into());
+    }
+    Ok(Session {
+        controller: Insta360CameraController::new(transport),
+        info,
+        apply: Box::new(apply),
+        preset_flags,
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Discovery {
+    pending: Option<Pending>,
+    workers: Arc<AtomicUsize>,
+}
+
+struct Pending {
+    events: mpsc::Receiver<Event>,
+    deadline: Instant,
+    canceled: Arc<AtomicBool>,
+    timed_out: bool,
+}
+
+struct Running(Arc<AtomicUsize>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl Discovery {
+    fn spawn(
+        &mut self,
+        ctx: &Context,
+        timeout: Duration,
+        find: impl FnOnce(&Reporter) -> Result<Option<Session>, String> + Send + 'static,
+    ) {
+        if (self.pending.is_some() && !self.timed_out()) || !self.can_start() {
+            return;
+        }
+        let (sender, events) = mpsc::channel();
+        let canceled = Arc::new(AtomicBool::new(false));
+        let deadline = Instant::now() + timeout;
+        let reporter = Reporter {
+            canceled: canceled.clone(),
+            deadline,
+            events: sender,
+            ctx: ctx.clone(),
+        };
+        self.workers.fetch_add(1, Ordering::AcqRel);
+        let running = Running(self.workers.clone());
+        std::thread::spawn(move || {
+            let _running = running;
+            let result = find(&reporter);
+            reporter.send(Event::Finished(result));
+        });
+        self.pending = Some(Pending {
+            events,
+            deadline,
+            canceled,
+            timed_out: false,
+        });
+    }
+
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn timed_out(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.timed_out)
+    }
+
+    pub(super) fn can_start(&self) -> bool {
+        self.workers.load(Ordering::Acquire) < 2
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.pending = None;
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.canceled.store(true, Ordering::Release);
+    }
+}
+
+impl Insta360App {
+    pub(super) fn discover_camera(&mut self, ctx: &Context, preferred: Option<DiscoveredCamera>) {
+        self.discover_with(ctx, preferred, |job, preferred, reusable| {
+            let cameras = list_connected_cameras().map_err(|error| error.to_string())?;
+            discover(job, cameras, preferred, reusable)
+        });
+    }
+
+    fn discover_with(
+        &mut self,
+        ctx: &Context,
+        preferred: Option<DiscoveredCamera>,
+        find: impl FnOnce(
+                &Reporter,
+                Option<DiscoveredCamera>,
+                Option<GuiTransport>,
+            ) -> Result<Option<Session>, String>
+            + Send
+            + 'static,
+    ) {
+        let switching = preferred.as_ref().is_some_and(|target|
+            !matches!(&self.selected_device, DeviceSelection::Usb(current) if current.unique_id == target.unique_id)
+        );
+        if switching && self.state.is_recording {
+            self.state
+                .show_toast("Stop recording to switch cameras.", false);
+            return;
+        }
+        if !self.startup.can_start()
+            || (!switching && self.startup.is_pending() && !self.startup.timed_out())
+        {
+            return;
+        }
+
+        // Hand the open interface to the worker before another probe can claim it. Pending
+        // controls stay keyed to their original camera, and the UI has no live USB handle.
+        let reuse = self.has_camera_controls()
+            && preferred
+                .as_ref()
+                .is_some_and(|target| target.unique_id == self.controller.camera_info().unique_id)
+            && !switching;
+        let active = self.clear_camera_interaction();
+        if reuse {
+            self.state.ptz_presets.suspend();
+        } else {
+            self.state.ptz_presets.disconnect();
+        }
+        let previous_serial = reuse.then(|| self.state.device_info.serial_number.clone());
+        let placeholder = GuiTransport::Mock(MockCameraTransport::new(CameraModel::Link2));
+        let outgoing = std::mem::replace(
+            &mut self.controller,
+            Insta360CameraController::new(placeholder),
+        );
+        if let Some(target) = preferred.as_ref().filter(|_| switching) {
+            self.video_engine.stop_physical_capture();
+            self.state.device_info = DeviceInfo::default();
+            self.selected_device = DeviceSelection::Usb(target.clone());
+        }
+        self.startup.cancel();
+        self.startup.spawn(ctx, DISCOVERY_TIMEOUT, move |job| {
+            active.finish(&outgoing);
+            let reusable = reuse.then(move || outgoing.into_transport());
+            let mut session = find(job, preferred, reusable)?;
+            if let (Some(session), Some(serial)) = (&mut session, previous_serial) {
+                if session.info.serial_number.is_empty() {
+                    session.info.serial_number = serial;
+                }
+            }
+            Ok(session)
+        });
+    }
+
+    pub(super) fn poll_discovery(&mut self, ctx: &Context) {
+        let Some(mut job) = self.startup.pending.take() else {
+            return;
+        };
+        loop {
+            match job.events.try_recv() {
+                Ok(Event::SelectionLost(cameras)) => {
+                    self.connected_cameras = cameras;
+                    self.switch_to_simulator(CameraModel::Link2);
+                }
+                Ok(Event::Devices(cameras, selected, devices)) => {
+                    self.selected_device = DeviceSelection::Usb(selected);
+                    self.connected_cameras = cameras;
+                    self.video_engine.set_capture_devices(devices);
+                    self.auto_select_insta360_video_feed();
+                }
+                Ok(Event::Finished(Ok(Some(session)))) => {
+                    self.controller = session.controller;
+                    self.state.device_info = session.info;
+                    (session.apply)(&mut self.state);
+                    self.state.ptz_presets.resume_with_flags(
+                        &self.controller,
+                        &self.state.device_info.serial_number,
+                        || {
+                            session
+                                .preset_flags
+                                .unwrap_or(Err(TransportError::DeviceNotFound))
+                        },
+                    );
+                    return;
+                }
+                Ok(Event::Finished(Ok(None))) => {
+                    self.connected_cameras.clear();
+                    self.switch_to_simulator(CameraModel::Link2);
+                    return;
+                }
+                Ok(Event::Finished(Err(error))) => {
+                    self.state.ptz_presets.disconnect();
+                    self.state
+                        .show_toast(format!("Could not connect camera: {error}"), true);
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.state
+                        .show_toast("Camera discovery stopped. Refresh cameras to retry.", true);
+                    return;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+        // A system call may outlive the deadline. Keep a working preview and allow one
+        // replacement attempt while the old driver call drains.
+        if !job.timed_out && Instant::now() >= job.deadline {
+            job.canceled.store(true, Ordering::Release);
+            job.timed_out = true;
+            self.state.show_toast(TIMEOUT_MESSAGE, true);
+        }
+        if !job.timed_out {
+            ctx.request_repaint_after(job.deadline.saturating_duration_since(Instant::now()));
+        } else if !self.startup.can_start() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        self.startup.pending = Some(job);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{settings::Appearance, theme::InsTheme};
+    use egui::{
+        output::OutputEvent, Event as InputEvent, FullOutput, Key, Modifiers, RawInput, Rect,
+    };
+    use open_360_link_protocol::MockCameraTransport;
+
+    const TEST_LIMIT: Duration = Duration::from_secs(5);
+
+    fn wait_until(mut condition: impl FnMut() -> bool) {
+        let until = Instant::now() + TEST_LIMIT;
+        while !condition() {
+            assert!(
+                Instant::now() < until,
+                "discovery worker did not report back"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn paint(app: &mut Insta360App, ctx: &Context, key: Option<Key>) -> FullOutput {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100., 700.),
+            )),
+            events: key
+                .into_iter()
+                .map(|key| InputEvent::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            app.poll_discovery(ctx);
+            let theme = InsTheme::new(false);
+            app.render_workspace(ctx, &theme);
+            app.render_modals(ctx, &theme);
+        })
+    }
+
+    fn has_text(output: &FullOutput, text: &str) -> bool {
+        output.shapes.iter().any(
+            |entry| matches!(&entry.shape, egui::Shape::Text(shape) if shape.galley.text() == text),
+        )
+    }
+
+    #[test]
+    fn slow_discovery_paints_settings_and_keeps_user_choices_when_the_camera_arrives() {
+        let ctx = Context::default();
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        let camera = MockCameraTransport::new(CameraModel::Link2C);
+        let monitored = camera.clone();
+        let (enumerate, after_enumeration) = mpsc::channel();
+        let (probe, after_open) = mpsc::channel();
+        app.startup.spawn(&ctx, TEST_LIMIT, move |job| {
+            after_enumeration.recv_timeout(TEST_LIMIT).unwrap();
+            job.send(Event::Devices(
+                vec![camera.camera_info().clone()],
+                camera.camera_info().clone(),
+                vec![],
+            ));
+            after_open.recv_timeout(TEST_LIMIT).unwrap();
+            read_session(GuiTransport::Mock(camera), job).map(Some)
+        });
+        assert!(has_text(
+            &paint(&mut app, &ctx, None),
+            "Finding your camera"
+        ));
+        for _ in 0..15 {
+            let frame = paint(&mut app, &ctx, Some(Key::Tab));
+            if frame.platform_output.events.iter().any(|event| {
+                matches!(event,
+                    OutputEvent::FocusGained(info) if info.label.as_deref() == Some("App settings")
+                )
+            }) {
+                paint(&mut app, &ctx, Some(Key::Enter));
+                break;
+            }
+        }
+        assert!(app.state.show_preferences);
+        assert!(has_text(&paint(&mut app, &ctx, None), "Appearance"));
+        paint(&mut app, &ctx, Some(Key::Escape));
+        assert!(!app.state.show_preferences);
+
+        enumerate.send(()).unwrap();
+        wait_until(|| {
+            app.poll_discovery(&ctx);
+            matches!(app.selected_device, DeviceSelection::Usb(_))
+        });
+        assert!(!app.has_camera_controls());
+        assert!(has_text(
+            &paint(&mut app, &ctx, None),
+            "Reading camera controls…"
+        ));
+        app.state.preview_open = false;
+        app.state.appearance = Appearance::Light;
+        app.state.show_preferences = true;
+        probe.send(()).unwrap();
+        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+        // UI may process a valid queued result after a slow render or a minimized window.
+        app.startup.pending.as_mut().unwrap().deadline = Instant::now();
+        app.poll_discovery(&ctx);
+        assert!(app.has_camera_controls());
+        assert_eq!(app.controller.model(), CameraModel::Link2C);
+        assert!(!app.state.device_info.serial_number.is_empty());
+        assert!(app.state.show_preferences);
+        assert_eq!(app.state.appearance, Appearance::Light);
+        assert!(!app.state.preview_open);
+        assert!(app.video_engine.active_capture_device().is_none());
+        let requests = monitored.command_log();
+        assert!(requests.iter().all(|(req, ..)| *req != UvcRequest::SetCur));
+    }
+
+    #[test]
+    fn timeout_can_retry_with_a_stuck_driver_and_a_late_result_cannot_replace_the_selection() {
+        let ctx = Context::default();
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        let (finish_first, first_gate) = mpsc::channel();
+        app.startup.spawn(&ctx, Duration::ZERO, move |job| {
+            first_gate.recv_timeout(TEST_LIMIT).unwrap();
+            assert!(job.check().is_err());
+            let transport = GuiTransport::Mock(MockCameraTransport::new(CameraModel::Link));
+            let probe = InitialRead {
+                device: &transport,
+                job,
+                received: AtomicBool::new(false),
+            };
+            assert!(probe.get_req(UvcRequest::GetCur, 0, 0, 1).is_err());
+            assert!(probe.set_cur(0, 0, &[0]).is_err());
+            assert!(transport.command_log().unwrap().is_empty());
+            assert!(read_session(transport, job).is_err());
+            Ok(None)
+        });
+        app.poll_discovery(&ctx);
+        assert!(app.startup.timed_out());
+        assert!(has_text(&paint(&mut app, &ctx, None), "Camera unavailable"));
+        let (finish_second, second_gate) = mpsc::channel();
+        app.startup.spawn(&ctx, Duration::ZERO, move |_| {
+            second_gate.recv_timeout(TEST_LIMIT).unwrap();
+            Ok(None)
+        });
+        app.poll_discovery(&ctx);
+        assert!(!app.startup.can_start());
+        app.startup
+            .spawn(&ctx, TEST_LIMIT, |_| panic!("unexpected third driver call"));
+        assert!(has_text(
+            &paint(&mut app, &ctx, None),
+            "Waiting for camera driver"
+        ));
+        app.switch_to_simulator(CameraModel::Link2C);
+        finish_first.send(()).unwrap();
+        finish_second.send(()).unwrap();
+        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+        app.poll_discovery(&ctx);
+        assert_eq!(
+            app.selected_device,
+            DeviceSelection::Simulate(CameraModel::Link2C)
+        );
+        assert_eq!(app.controller.model(), CameraModel::Link2C);
+    }
+
+    #[test]
+    fn refresh_lists_the_replacement_camera_without_binding_it_to_the_old_selection() {
+        let ctx = Context::default();
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        let old = MockCameraTransport::new(CameraModel::Link)
+            .camera_info()
+            .clone();
+        let new = MockCameraTransport::new(CameraModel::Link2C)
+            .camera_info()
+            .clone();
+        app.connected_cameras = vec![old.clone()];
+        app.selected_device = DeviceSelection::Usb(old.clone());
+        let inventory = vec![new.clone()];
+        app.startup.spawn(&ctx, TEST_LIMIT, move |job| {
+            discover(job, inventory, Some(old), None)
+        });
+        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+        app.poll_discovery(&ctx);
+        assert_eq!(app.connected_cameras, vec![new]);
+        assert!(matches!(app.selected_device, DeviceSelection::Simulate(_)));
+        assert!(app.video_engine.active_capture_device().is_none());
+    }
+
+    fn connected_fixture() -> (Insta360App, MockCameraTransport, Vec<CaptureDevice>) {
+        let camera = MockCameraTransport::new(CameraModel::Link2C);
+        let info = camera.camera_info().clone();
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        let (video, devices) = VideoPreviewEngine::live_fixture(&info);
+        app.video_engine = video;
+        app.selected_device = DeviceSelection::Usb(info.clone());
+        app.connected_cameras = vec![info];
+        app.controller = Insta360CameraController::new(GuiTransport::Mock(camera.clone()));
+        app.state.ptz_presets.connect(&app.controller, true, "");
+        app.state.stream_initialized = true;
+        (app, camera, devices)
+    }
+
+    #[test]
+    fn connected_refresh_keeps_the_live_source_and_resuming_a_released_camera_is_explicit() {
+        let ctx = Context::default();
+        for preview_open in [true, false] {
+            let (mut app, camera, devices) = connected_fixture();
+            let info = camera.camera_info().clone();
+            app.state.preview_open = preview_open;
+            if !preview_open {
+                app.video_engine.stop_physical_capture();
+            }
+            app.state.is_recording = preview_open;
+            let (finish, gate) = mpsc::channel();
+            app.discover_with(&ctx, Some(info.clone()), move |job, preferred, old| {
+                let info = preferred.unwrap();
+                job.send(Event::Devices(vec![info.clone()], info, devices));
+                gate.recv_timeout(TEST_LIMIT).unwrap();
+                read_session(old.expect("refresh must reuse the open interface"), job).map(Some)
+            });
+            assert!(!app.has_camera_controls());
+            let frame = paint(&mut app, &ctx, None);
+            assert!(has_text(&frame, "Reading camera controls…"));
+            if preview_open {
+                let other = MockCameraTransport::new(CameraModel::Link)
+                    .camera_info()
+                    .clone();
+                app.discover_with(&ctx, Some(other), |_, _, _| {
+                    panic!("cannot switch while recording")
+                });
+                assert_eq!(app.selected_device, DeviceSelection::Usb(info));
+            }
+            finish.send(()).unwrap();
+            wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+            app.poll_discovery(&ctx);
+            assert!(app.has_camera_controls());
+            assert_eq!(app.video_engine.has_live_physical_frame(), preview_open);
+            assert_eq!(
+                app.video_engine.active_capture_device().is_some(),
+                preview_open
+            );
+            assert_eq!(app.state.is_recording, preview_open);
+            assert_eq!(app.state.preview_open, preview_open);
+            assert!(camera.command_log().is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an FFmpeg installation with libx264"]
+    fn refreshing_during_recording_retains_the_same_encoder_and_output_file() {
+        let ctx = Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, camera, devices) = connected_fixture();
+        let info = camera.camera_info().clone();
+        let path = app.video_engine.start_recording(directory.path()).unwrap();
+        app.state.is_recording = true;
+        app.discover_with(&ctx, Some(info), |job, preferred, old| {
+            let selected = preferred.unwrap();
+            job.send(Event::Devices(vec![selected.clone()], selected, devices));
+            read_session(old.unwrap(), job).map(Some)
+        });
+        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+        app.poll_discovery(&ctx);
+        assert!(app.video_engine.is_recording());
+        assert_eq!(app.video_engine.stop_recording().unwrap(), path);
+        assert!(path.metadata().unwrap().len() > 0);
+    }
+
+    #[test]
+    fn selecting_another_camera_cancels_the_old_motion_before_probing_the_requested_device() {
+        let ctx = Context::default();
+        let (mut app, old, _) = connected_fixture();
+        let target = MockCameraTransport::new(CameraModel::Link2);
+        let selected = target.camera_info().clone();
+        app.state.pending_ptz_restore = Some((Instant::now(), 3300, 900));
+        app.state.nudge_stop_at = Some(Instant::now());
+        app.state.ready_auto_track = true;
+        app.state.show_factory_reset_pop = true;
+        let (finish, gate) = mpsc::channel();
+        app.discover_with(
+            &ctx,
+            Some(selected.clone()),
+            move |job, preferred, reusable| {
+                assert!(reusable.is_none());
+                assert_eq!(preferred.as_ref(), Some(target.camera_info()));
+                gate.recv_timeout(TEST_LIMIT).unwrap();
+                let info = preferred.unwrap();
+                job.send(Event::Devices(vec![info.clone()], info, vec![]));
+                Err("Interface busy".into())
+            },
+        );
+        assert!(!app.has_camera_controls());
+        assert_eq!(app.selected_device, DeviceSelection::Usb(selected));
+        assert!(app.video_engine.active_capture_device().is_none());
+        assert!(app.state.nudge_stop_at.is_none());
+        assert!(app.state.pending_ptz_restore.is_none());
+        assert!(!app.state.ready_auto_track);
+        assert!(!app.state.show_factory_reset_pop);
+        finish.send(()).unwrap();
+        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+        app.poll_discovery(&ctx);
+        assert!(!app.has_camera_controls());
+        assert!(has_text(&paint(&mut app, &ctx, None), "Retry controls"));
+        let commands = old.command_log();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(
+            commands[0].3,
+            open_360_link_protocol::encode_pantilt_relative_ext(0, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn control_open_failure_keeps_the_identified_camera_and_disables_its_controls() {
+        let ctx = Context::default();
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        let info = MockCameraTransport::new(CameraModel::Link)
+            .camera_info()
+            .clone();
+        let expected = info.clone();
+        app.startup.spawn(&ctx, TEST_LIMIT, move |job| {
+            job.send(Event::Devices(vec![info.clone()], info, vec![]));
+            Err("USB interface busy".to_owned())
+        });
+        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+        app.poll_discovery(&ctx);
+        assert_eq!(app.selected_device, DeviceSelection::Usb(expected));
+        assert!(!app.has_camera_controls());
+        assert!(has_text(&paint(&mut app, &ctx, None), "Retry controls"));
+    }
+}

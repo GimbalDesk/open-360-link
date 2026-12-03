@@ -234,6 +234,23 @@ fn hardware_errors_and_unconfirmed_changes_preserve_metadata_and_allow_retry() {
 }
 
 #[test]
+fn refreshing_an_open_usb_interface_keeps_the_pending_save_until_its_serial_is_available() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(TestCamera::new(MockCameraTransport::new(CameraModel::Link2), "usb-without-serial"));
+    let mut presets = PtzPresets::new(dir.store());
+    presets.connect(&ctrl, true, "");
+    *ctrl.transport().fail_status_in.lock().unwrap() = 2;
+    let thumbnail = ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE);
+    assert!(presets.apply(&ctrl, 2, PresetAction::Save(Some(thumbnail))).is_err());
+    presets.suspend();
+    assert!(matches!(presets.availability, PresetAvailability::Disconnected));
+    let flags = ctrl.get_preset_flags();
+    presets.resume_with_flags(&ctrl, "newly-read-serial", || flags);
+    assert!(presets.occupied(2));
+    assert!(presets.metadata(2).unwrap().thumbnail_rgb.is_some());
+}
+
+#[test]
 fn storage_read_and_write_failures_recover_without_overwriting_camera_slots() {
     let dir = TestDir::new();
     let ctrl = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link2));
@@ -379,11 +396,14 @@ fn camera_switch_and_stale_status_reads_preserve_pending_changes_for_their_camer
     assert!(restarted.metadata(2).unwrap().thumbnail_rgb.is_none());
 }
 
-struct ViewTest {
+struct ViewTest<T: UvcControlTransport = MockCameraTransport> {
     ctx: Context,
     state: CameraAppState,
-    controller: Insta360CameraController<MockCameraTransport>,
+    controller: Insta360CameraController<T>,
     video: VideoPreviewEngine,
+    width: f32,
+    height: f32,
+    focused: Option<String>,
 }
 
 #[test]
@@ -470,28 +490,38 @@ fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
 
 impl ViewTest {
     fn new(path: PathBuf, model: CameraModel, connected: bool) -> Self {
-        let controller = Insta360CameraController::new(MockCameraTransport::new(model));
+        Self::with_camera(path, MockCameraTransport::new(model), connected)
+    }
+}
+
+impl<T: UvcControlTransport> ViewTest<T> {
+    fn with_camera(path: PathBuf, transport: T, connected: bool) -> Self {
+        let controller = Insta360CameraController::new(transport);
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        ctx.set_theme(egui::Theme::Dark);
         let mut state = CameraAppState {
+            image_profiles: crate::image_profiles::ImageProfiles::new(
+                path.with_file_name("image-profiles.json"),
+            ),
             ptz_presets: PtzPresets::new(path),
             ..CameraAppState::default()
         };
         state.ptz_presets.connect(&controller, connected, "");
-        let mut video = VideoPreviewEngine::idle();
-        video.set_capture_format(160, 90, 30);
-        let _ = ctx.run(RawInput::default(), |ctx| {
-            let _ = video.render_frame(ctx, &mut state);
-        });
+        let video = VideoPreviewEngine::idle();
         Self {
             ctx,
             state,
             controller,
             video,
+            width: 300.0,
+            height: 760.0,
+            focused: None,
         }
     }
 
-    fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 760.0));
+    fn draw(&mut self, events: Vec<Event>) -> egui::FullOutput {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, self.height));
         let output = self.ctx.run(
             RawInput {
                 screen_rect: Some(screen),
@@ -503,7 +533,6 @@ impl ViewTest {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     render_right_settings_panel(
                         ui,
-                        ctx,
                         &mut self.state,
                         &mut self.controller,
                         &self.video,
@@ -513,6 +542,16 @@ impl ViewTest {
                 });
             },
         );
+        for event in &output.platform_output.events {
+            if let egui::output::OutputEvent::FocusGained(info) = event {
+                self.focused = info.label.clone();
+            }
+        }
+        output
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
+        let output = self.draw(events);
         fn labels(shape: egui::Shape, output: &mut Vec<(String, Pos2)>) {
             match shape {
                 egui::Shape::Text(text) => output.push((
@@ -532,15 +571,48 @@ impl ViewTest {
         output_labels
     }
 
-    fn click(&mut self, label: &str, occurrence: usize) {
+    fn key(&mut self, key: Key) {
+        self.frame(
+            [true, false]
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .into(),
+        );
+    }
+
+    fn tab_to(&mut self, label: &str) {
+        self.frame(Vec::new());
+        for _ in 0..40 {
+            self.key(Key::Tab);
+            if self.focused.as_deref() == Some(label) {
+                return;
+            }
+        }
+        panic!("Keyboard focus did not reach {label:?}");
+    }
+
+    fn label_center(&mut self, label: &str, occurrence: usize) -> Pos2 {
         self.frame(Vec::new());
         let positions = self.frame(Vec::new());
-        let point = positions
+        positions
             .iter()
             .filter(|(text, _)| text == label)
             .nth(occurrence)
             .unwrap_or_else(|| panic!("missing {label:?} #{occurrence} among {positions:?}"))
-            .1;
+            .1
+    }
+
+    fn click(&mut self, label: &str, occurrence: usize) {
+        let point = self.label_center(label, occurrence);
+        self.click_at(point);
+    }
+
+    fn click_at(&mut self, point: Pos2) {
         self.frame(vec![
             Event::PointerMoved(point),
             Event::PointerButton {
@@ -566,16 +638,20 @@ fn original_link_view_offers_six_local_slots_and_saves_from_the_panel() {
     let labels = view.frame(Vec::new());
     assert!(labels
         .iter()
-        .any(|(label, _)| label == "Positions are saved on this computer for this camera."));
+        .any(|(label, _)| label == "Saved locally for this camera."));
+    view.click("...", 0);
+    let menu = view.frame(Vec::new());
     assert_eq!(
-        labels.iter().filter(|(label, _)| label == "Save").count(),
+        menu.iter()
+            .filter(|(label, _)| label.starts_with("Save to slot "))
+            .count(),
         6
     );
     view.controller
         .set_pantilt_absolute(-36_000, 18_000)
         .unwrap();
     view.controller.set_zoom(180).unwrap();
-    view.click("Save", 0);
+    view.click("Save to slot 1", 0);
     assert_eq!(
         view.state.ptz_presets.saved_axes(0),
         Some((-36_000, 18_000))
@@ -608,35 +684,34 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     let dir = TestDir::new();
     let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
     let labels = view.frame(Vec::new());
-    assert!(labels.iter().any(|(text, _)| text == "Gimbal Presets"));
-    assert_eq!(labels.iter().filter(|(text, _)| text == "Save").count(), 4);
+    assert!(labels.iter().any(|(text, _)| text == "Presets"));
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|(text, _)| text == "Add preset")
+            .count(),
+        1
+    );
     view.controller
         .set_pantilt_absolute(108_000, -36_000)
         .unwrap();
     view.controller.set_zoom(235).unwrap();
-    view.click("Save", 0);
+    view.click("Add preset", 0);
     assert!(view.state.ptz_presets.occupied(2));
-    assert!(view.state.ptz_presets.thumbnail(2, &view.ctx).is_some());
-    view.click("⋯", 2);
+    assert!(view.state.ptz_presets.thumbnail(2, &view.ctx).is_none());
+    view.click("...", 3);
     view.click("Rename", 0);
-    view.click("Preset 3", 1);
-    view.frame(vec![
-        Event::Key {
-            key: Key::A,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::COMMAND,
-        },
-        Event::Text("Desk".into()),
-    ]);
-    view.click("Rename", 0);
+    view.frame(Vec::new());
+    view.frame(vec![Event::Text("Desk".into())]);
+    view.key(Key::Enter);
     assert_eq!(view.state.ptz_presets.name(2), "Desk");
 
     view.controller.set_pantilt_absolute(0, 0).unwrap();
     view.controller.set_zoom(100).unwrap();
     let before = view.controller.transport().command_log().len();
-    view.click("Desk", 0);
+    let caption = view.label_center("Desk", 0);
+    // The preview area above the caption is part of the recall target.
+    view.click_at(caption - Vec2::new(0.0, 29.0));
     let log = view.controller.transport().command_log();
     let writes: Vec<_> = log[before..]
         .iter()
@@ -651,11 +726,334 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     );
     assert_eq!(view.controller.get_zoom().unwrap(), 235);
 
-    view.click("⋯", 2);
+    view.click("...", 3);
     view.click("Delete", 0);
     view.click("Delete preset", 0);
     assert!(!view.state.ptz_presets.occupied(2));
     assert_eq!(view.controller.get_preset_flags().unwrap().slot_mask, 0b11);
+}
+
+#[test]
+fn renaming_a_position_keeps_inspector_actions_inside_the_rail() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    // Matches the usable rail of the minimum-width window, including scroll space.
+    view.width = 252.0;
+    view.height = 630.0;
+    view.click("Add preset", 0);
+    view.click("Add preset", 0);
+    view.click("...", 2);
+    view.click("Rename", 0);
+    assert_eq!(view.state.ptz_presets.rename.as_ref().unwrap().0, 1);
+
+    for label in ["Cancel", "Reset view"] {
+        let center = view.label_center(label, 0);
+        let output = view.draw(Vec::new());
+        let (button, clip) = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(shape)
+                    if shape.rect.contains(center) && shape.rect.height() <= 38.0 =>
+                {
+                    Some((shape.rect, s.clip_rect))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing button surface for {label}"));
+        assert!(
+            clip.contains_rect(button),
+            "{label}: {button:?} clipped by {clip:?}"
+        );
+        if label == "Reset view" {
+            view.state.zoom_x = 2.0;
+            view.click_at(button.right_center() - Vec2::new(3.0, 0.0));
+            assert_eq!(view.state.zoom_x, 1.0);
+        }
+    }
+    view.click("Quick", 0);
+    assert_eq!(
+        view.state.track_speed,
+        open_360_link_protocol::TrackSpeed::Fast
+    );
+    let initial = view.state.enable_single_tap_tracking;
+    let row = view.label_center("Tap camera to track", 0);
+    view.click_at(Pos2::new(view.width - 26.0, row.y));
+    assert_ne!(view.state.enable_single_tap_tracking, initial);
+    view.click("Cancel", 0);
+    assert!(view.state.ptz_presets.rename.is_none());
+    assert_eq!(view.state.ptz_presets.name(1), "Preset 2");
+
+    view.click("...", 2);
+    view.click("Rename", 0);
+    view.frame(Vec::new());
+    view.frame(vec![Event::Text("  ".into())]);
+    view.click("Save", 0);
+    assert!(view.state.ptz_presets.rename.is_some());
+    view.key(Key::Escape);
+    assert!(view.state.ptz_presets.rename.is_none());
+
+    view.click("...", 2);
+    view.click("Rename", 0);
+    view.frame(Vec::new());
+    let long_name = "Wide position ".repeat(4);
+    view.frame(vec![Event::Text(long_name.clone())]);
+    view.click("Save", 0);
+    assert_eq!(view.state.ptz_presets.name(1), long_name.trim());
+}
+
+#[test]
+fn failed_tracking_changes_keep_the_previous_selection_and_allow_retry() {
+    let dir = TestDir::new();
+    let camera = TestCamera::new(MockCameraTransport::new(CameraModel::Link), "mock-link");
+    let mut view = ViewTest::with_camera(dir.store(), camera, true);
+    let initial_speed = view.state.track_speed;
+    view.controller
+        .transport()
+        .fail_set
+        .store(true, Ordering::Relaxed);
+    view.click("Quick", 0);
+    assert_eq!(view.state.track_speed, initial_speed);
+    view.click("Quick", 0);
+    assert_eq!(
+        view.state.track_speed,
+        open_360_link_protocol::TrackSpeed::Fast
+    );
+
+    let initial_tap = view.state.enable_single_tap_tracking;
+    view.controller
+        .transport()
+        .fail_set
+        .store(true, Ordering::Relaxed);
+    view.click("Tap camera to track", 0);
+    assert_eq!(view.state.enable_single_tap_tracking, initial_tap);
+    view.click("Tap camera to track", 0);
+    assert_ne!(view.state.enable_single_tap_tracking, initial_tap);
+}
+
+#[test]
+fn narrow_sidebar_supports_keyboard_recall_pan_and_tab_switching() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
+    // The main window reserves 16 points on each side inside its minimum-width rail.
+    view.width = 248.0;
+    view.controller
+        .set_pantilt_absolute(-36_000, 18_000)
+        .unwrap();
+    view.state
+        .ptz_presets
+        .apply(
+            &view.controller,
+            2,
+            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
+        )
+        .unwrap();
+    view.controller.set_pantilt_absolute(0, 0).unwrap();
+    view.tab_to("Preset 3");
+    view.key(Key::Enter);
+    assert_eq!(
+        view.controller.get_pantilt_absolute().unwrap(),
+        (-36_000, 18_000)
+    );
+
+    view.tab_to("Pan and tilt with arrow keys");
+    view.frame(Vec::new());
+    view.key(Key::ArrowRight);
+    assert_eq!(view.state.last_ptz_cmd, (4, 1, 0, 0));
+    assert!(view.state.nudge_stop_at.is_some());
+
+    view.tab_to("Image");
+    view.key(Key::Enter);
+    let labels = view.frame(Vec::new());
+    assert!(labels.iter().any(|(label, _)| label == "Image adjustments"));
+    view.tab_to("Auto exposure");
+    view.key(Key::Space);
+    view.tab_to("Exposure curve editor");
+    view.frame(Vec::new());
+    let initial_points = view.state.spline_points.len();
+    view.key(Key::Enter);
+    assert_eq!(view.state.spline_points.len(), initial_points + 1);
+    let initial_y = view.state.spline_points[1].1;
+    view.key(Key::ArrowUp);
+    assert!(view.state.spline_points[1].1 > initial_y);
+    view.tab_to("Device");
+    view.key(Key::Enter);
+    let labels = view.frame(Vec::new());
+    assert!(labels.iter().any(|(label, _)| label == "Gesture controls"));
+}
+
+#[test]
+fn compact_framing_keeps_complete_thumbnails_and_zoom_controls_in_view() {
+    fn image_size(view: &mut ViewTest, output: &egui::FullOutput, slot: usize) -> Vec2 {
+        let id = view
+            .state
+            .ptz_presets
+            .thumbnail(slot, &view.ctx)
+            .unwrap()
+            .id();
+        let meshes = view
+            .ctx
+            .tessellate(output.shapes.clone(), output.pixels_per_point);
+        let (clip, mesh) = meshes
+            .iter()
+            .find_map(|primitive| match &primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == id => {
+                    Some((primitive.clip_rect, mesh))
+                }
+                _ => None,
+            })
+            .expect("preset thumbnail should be painted");
+        let bounds = mesh.calc_bounds();
+        assert!(
+            clip.contains_rect(bounds),
+            "thumbnail clipped: {bounds:?} in {clip:?}"
+        );
+        let mut uv = Rect::NOTHING;
+        for vertex in &mesh.vertices {
+            uv.extend_with(vertex.uv);
+        }
+        assert!(
+            uv.min.x <= 0.01 && uv.min.y <= 0.01 && uv.max.x >= 0.99 && uv.max.y >= 0.99,
+            "thumbnail must show the entire saved frame, sampled {uv:?}"
+        );
+        bounds.size()
+    }
+
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    // Space left by the camera header and margins in the 760 x 500 workspace.
+    view.width = 252.0;
+    view.height = 360.0;
+    for slot in 0..6 {
+        let image = ColorImage::new(THUMBNAIL_SIZE, Color32::GREEN);
+        view.state
+            .ptz_presets
+            .apply(&view.controller, slot, PresetAction::Save(Some(image)))
+            .unwrap();
+        if slot == 1 {
+            for _ in 0..3 {
+                view.frame(Vec::new());
+            }
+            let output = view.draw(Vec::new());
+            let text = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|item| match &item.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing header text {label}"))
+            };
+            view.click("Preset 1", 0);
+            assert!(!view.state.ptz_presets.active(1));
+            view.click("...", 2);
+            view.click("Rename", 0);
+            view.frame(Vec::new());
+            view.frame(vec![Event::Text("Temporary name".into())]);
+            assert_eq!(
+                view.state.ptz_presets.rename.as_ref().unwrap().1,
+                "Temporary name"
+            );
+            view.key(Key::Escape);
+            assert!(view.state.ptz_presets.rename.is_none());
+            assert_eq!(view.state.ptz_presets.name(1), "Preset 2");
+            assert!(!view.state.ptz_presets.active(1));
+            let title = text("Presets");
+            let add_label = text("Add preset");
+            let add_button = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(button)
+                        if button.rect.contains(add_label.center())
+                            && button.rect.height() >= 30.0
+                            && button.rect.height() <= 32.0 =>
+                    {
+                        Some(button.rect)
+                    }
+                    _ => None,
+                })
+                .expect("painted Add preset button");
+            assert!(
+                add_button.left() - title.right() >= 12.0,
+                "title touches Add preset: {title:?} and {add_button:?}"
+            );
+            let size = image_size(&mut view, &output, 0);
+            assert!(
+                size.x >= 104.0 && size.y >= 58.0,
+                "two-slot preview: {size:?}"
+            );
+        }
+    }
+
+    for (width, columns) in [(252.0, 3), (318.0, 4)] {
+        view.width = width;
+        for _ in 0..4 {
+            view.frame(Vec::new());
+        }
+        let output = view.draw(Vec::new());
+        let positions: Vec<_> = (0..6)
+            .map(|slot| {
+                let size = image_size(&mut view, &output, slot);
+                assert!(
+                    size.x >= 64.0 && size.y >= 36.0,
+                    "six-slot preview: {size:?}"
+                );
+                view.label_center(&view.state.ptz_presets.name(slot), 0)
+            })
+            .collect();
+        assert!(
+            positions[columns - 1].y == positions[0].y && positions[columns].y > positions[0].y
+        );
+        let reset = view.label_center("Reset view", 0);
+        let plus = view.label_center("+", 0);
+        let minus = view.label_center("-", 0);
+        assert!(reset.y < plus.y && plus.y < minus.y);
+        assert!(
+            minus.y + 20.0 <= view.height - 8.0,
+            "zoom target clipped at {width}x{}: {minus:?}",
+            view.height
+        );
+    }
+}
+
+#[test]
+fn gesture_actions_require_the_master_switch() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
+    view.click("Device", 0);
+    view.state.enable_all_gestures = true;
+    view.click("Gesture controls", 0);
+    assert!(!view.state.enable_all_gestures);
+    let initial = view.state.use_gesture_v;
+    let count = view.controller.transport().command_log().len();
+    view.click("Open whiteboard with V", 0);
+    assert_eq!(view.state.use_gesture_v, initial);
+    assert_eq!(view.controller.transport().command_log().len(), count);
+    view.click("Gesture controls", 0);
+    view.click("Open whiteboard with V", 0);
+    assert_ne!(view.state.use_gesture_v, initial);
+}
+
+#[test]
+fn image_profile_saves_without_using_camera_template_slots() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
+    let initial_mask = view.controller.get_image_template_info().unwrap().bitmask;
+    view.click("Image", 0);
+    view.click("Save profile", 0);
+    view.click("Profile name", 0);
+    view.frame(vec![Event::Text("Window light".into())]);
+    view.click("Save", 0);
+    let labels = view.frame(Vec::new());
+    assert!(labels.iter().any(|(label, _)| label == "Window light"));
+    assert_eq!(
+        view.controller.get_image_template_info().unwrap().bitmask,
+        initial_mask
+    );
 }
 
 #[test]
@@ -665,7 +1063,7 @@ fn view_panel_shows_disconnected_and_fixed_lens_states_without_preset_commands()
         (
             CameraModel::Link2,
             false,
-            "Connect a gimbal camera to use presets.",
+            "Connect a camera to adjust framing, image and device settings.",
         ),
         (
             CameraModel::Link2C,
@@ -676,7 +1074,7 @@ fn view_panel_shows_disconnected_and_fixed_lens_states_without_preset_commands()
         let mut view = ViewTest::new(dir.store(), model, connected);
         let labels = view.frame(Vec::new());
         assert!(labels.iter().any(|(text, _)| text == message));
-        assert!(!labels.iter().any(|(text, _)| text == "Save"));
+        assert!(!labels.iter().any(|(text, _)| text == "Add preset"));
         assert!(view.controller.transport().command_log().is_empty());
     }
 }
@@ -740,8 +1138,67 @@ fn recall_confirms_the_slot_before_restoring_zoom_and_respects_manual_zoom() {
         .apply(&ctrl, 2, PresetAction::Recall)
         .unwrap();
     let due = state.ptz_presets.readback_at().unwrap();
-    state.zoom_x = 3.0;
-    state.apply_manual_zoom(&ctrl);
+    state.set_manual_zoom(&ctrl, 3.0);
     assert!(state.ptz_presets.poll_recall(&ctrl, due).unwrap().is_none());
     assert_eq!(ctrl.get_zoom().unwrap(), 300);
+}
+
+#[test]
+fn original_link_image_tab_saves_and_recalls_a_named_profile_after_restart() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    view.controller.set_auto_white_balance(false).unwrap();
+    view.controller.set_white_balance_temperature(4600).unwrap();
+    view.click("Image", 0);
+    view.click("Save profile", 0);
+    view.click("Profile name", 0);
+    view.frame(vec![Event::Text("Window light".into())]);
+    view.click("Save", 0);
+    drop(view);
+
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    view.controller.set_auto_white_balance(true).unwrap();
+    view.click("Image", 0);
+    view.click("Window light", 0);
+    assert!(!view.controller.get_auto_white_balance().unwrap());
+    assert_eq!(
+        view.controller.get_white_balance_temperature().unwrap(),
+        4600
+    );
+}
+
+#[test]
+fn image_tab_distinguishes_local_effects_from_camera_filters() {
+    use open_360_link_protocol::FilterMode;
+
+    for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
+        let dir = TestDir::new();
+        let mut view = ViewTest::new(dir.store(), model, true);
+        view.height = 2400.;
+        let (_, apply) = crate::device_state::read(&view.controller);
+        apply(&mut view.state);
+        view.click("Image", 0);
+        let labels = view.frame(Vec::new());
+        assert!(labels.iter().any(|(label, _)| label == "Preview effects"));
+        assert!(labels.iter().any(|(label, _)| label == "Skin retouching"));
+        assert_eq!(
+            labels.iter().any(|(label, _)| label == "Camera filter"),
+            model != CameraModel::Link
+        );
+        view.click("None", 0);
+        view.click("Neon", 0);
+        if model == CameraModel::Link {
+            assert_eq!(view.state.filter_mode, FilterMode::Style1);
+            assert!(view.controller.get_filter().is_err());
+            assert!(view.controller.set_filter(FilterMode::Style1).is_err());
+            let unit = view.controller.camera_info().unit_ids.extension_unit2_id;
+            assert!(view.controller.transport().command_log().iter().all(|(_, id, selector, _)| {
+                *id != unit || *selector != open_360_link_protocol::xu2_selectors::FILTER_MODE
+            }));
+        } else {
+            assert_eq!(view.state.filter_mode, FilterMode::None);
+            assert_eq!(view.controller.get_filter().unwrap(), FilterMode::Style1);
+            assert_eq!(view.state.camera_filter, Some(FilterMode::Style1));
+        }
+    }
 }

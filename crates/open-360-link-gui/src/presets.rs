@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{ColorImage, TextureHandle};
 use open_360_link_protocol::{
-    CameraModel, Insta360CameraController, PresetFlag, UvcControlTransport,
+    CameraModel, Insta360CameraController, PresetFlag, TransportError, UvcControlTransport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +118,30 @@ pub struct PtzPresets {
     awaiting_confirmation: BTreeMap<String, PendingChange>,
 }
 
+pub(crate) fn camera_storage_key<T: UvcControlTransport>(
+    ctrl: &Insta360CameraController<T>,
+    serial: &str,
+) -> Option<String> {
+    let camera = ctrl.camera_info();
+    let serial = ctrl
+        .transport()
+        .usb_serial_number()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(serial.trim());
+    if camera.unique_id.starts_with("mock-") {
+        Some(camera.unique_id.clone())
+    } else if !serial.is_empty() {
+        Some(format!(
+            "{:04x}:{:04x}:{serial}",
+            camera.vendor_id,
+            camera.product_id
+        ))
+    } else {
+        None
+    }
+}
+
 impl Default for PtzPresets {
     fn default() -> Self {
         Self::new(PersistedAppSettings::config_path().with_file_name("ptz-presets.json"))
@@ -151,30 +175,47 @@ impl PtzPresets {
         connected: bool,
         serial: &str,
     ) {
-        self.flags = None;
-        // A USB address alone cannot identify the same camera after a disconnect.
-        if self.device_key.is_none() {
-            self.awaiting_confirmation.remove(&self.connection_key);
+        self.disconnect();
+        if connected {
+            self.resume_with_flags(ctrl, serial, || ctrl.get_preset_flags());
         }
+    }
+
+    pub(super) fn suspend(&mut self) {
+        self.availability = PresetAvailability::Disconnected;
+        self.flags = None;
         self.camera_error = None;
         self.rename = None;
         self.confirm_delete = None;
         self.cancel_recall();
         self.textures = Default::default();
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        // A USB address alone cannot identify the same camera after a disconnect.
+        if self.device_key.is_none() {
+            self.awaiting_confirmation.remove(&self.connection_key);
+        }
+        self.suspend();
         self.device_key = None;
         self.connection_key.clear();
-        self.local_positions = connected && ctrl.model() == CameraModel::Link;
-        self.availability = if !connected {
-            PresetAvailability::Disconnected
-        } else if !ctrl.capabilities().has_physical_gimbal {
-            PresetAvailability::Unsupported
-        } else {
-            PresetAvailability::Ready
-        };
-        if matches!(self.availability, PresetAvailability::Ready) {
-            self.set_device_key(ctrl, serial);
-            self.refresh(ctrl);
+        self.local_positions = false;
+    }
+
+    pub(super) fn resume_with_flags<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        serial: &str,
+        read_flags: impl FnOnce() -> Result<PresetFlag, TransportError>,
+    ) {
+        self.local_positions = ctrl.model() == CameraModel::Link;
+        if !ctrl.capabilities().has_physical_gimbal {
+            self.availability = PresetAvailability::Unsupported;
+            return;
         }
+        self.availability = PresetAvailability::Ready;
+        self.set_device_key(ctrl, serial);
+        self.refresh_with_flags(read_flags);
     }
 
     fn set_device_key<T: UvcControlTransport>(
@@ -183,24 +224,7 @@ impl PtzPresets {
         serial: &str,
     ) {
         let camera = ctrl.camera_info();
-        let serial = ctrl
-            .transport()
-            .usb_serial_number()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(serial.trim());
-        let key = if camera.unique_id.starts_with("mock-") {
-            Some(camera.unique_id.clone())
-        } else if !serial.trim().is_empty() {
-            Some(format!(
-                "{:04x}:{:04x}:{}",
-                camera.vendor_id,
-                camera.product_id,
-                serial.trim()
-            ))
-        } else {
-            None
-        };
+        let key = camera_storage_key(ctrl, serial);
         // Keep computer-local positions separate from camera-slot labels.
         self.device_key = key.map(|key| {
             if self.local_positions {
@@ -236,6 +260,10 @@ impl PtzPresets {
     }
 
     fn refresh<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+        self.refresh_with_flags(|| ctrl.get_preset_flags());
+    }
+
+    fn refresh_with_flags(&mut self, read_flags: impl FnOnce() -> Result<PresetFlag, TransportError>) {
         self.sync_storage();
         if self.local_positions {
             self.camera_error = if self.device_key.is_none() {
@@ -245,7 +273,7 @@ impl PtzPresets {
             };
             return;
         }
-        self.read_flags(ctrl);
+        self.read_flags(read_flags());
         self.confirm_change();
         // An empty slot may have been deleted through the CLI or another controller.
         if self.storage_error.is_none() {
@@ -278,8 +306,8 @@ impl PtzPresets {
         }
     }
 
-    fn read_flags<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
-        match ctrl.get_preset_flags() {
+    fn read_flags(&mut self, result: Result<PresetFlag, TransportError>) {
+        match result {
             Ok(flags) => {
                 self.flags = Some(flags);
                 self.camera_error = None;
@@ -684,14 +712,7 @@ impl PtzPresets {
         if let Some(directory) = self.path.parent() {
             fs::create_dir_all(directory)?;
         }
-        // Lock a separate, permanent file: replacing the JSON changes its inode.
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("lock"))?;
-        lock.try_lock()?;
+        let _lock = crate::store_lock::StoreLock::acquire(&self.path)?;
         let mut devices = self.read_storage()?;
         edit(&mut devices)?;
         let json = serde_json::to_vec(&devices)?;

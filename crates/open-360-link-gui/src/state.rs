@@ -1,6 +1,5 @@
-#![allow(dead_code)]
-
-use egui::{ColorImage, Pos2, TextureHandle};
+use crate::formats::CaptureFormat;
+use egui::Pos2;
 pub use open_360_link_protocol::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -25,12 +24,9 @@ pub enum RightSidebarTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarPopup {
     None,
-    PtzPanel,
     TrackMode,
-    VirtualBackground,
     PictureSetting,
     GestureCtrl,
-    RemoteCtrl,
     MoreSetting,
 }
 
@@ -41,98 +37,6 @@ pub enum PreferenceTab {
     Hotkeys,
     About,
     GetLog,
-}
-
-/// Virtual background mode (`ImageBackground.qml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackgroundEffectMode {
-    None,
-    StandardBlur,
-    NaturalBokeh,
-    CustomImage(usize),
-}
-
-/// Resolution & frame rate preset (`DefFormatCombo.qml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VideoFormatPreset {
-    Uhd4k30,
-    Fhd1080p60,
-    Fhd1080p30,
-    Hd720p60,
-    Hd720p30,
-    Sd360p30,
-    Vertical1080x1920p30,
-}
-
-impl VideoFormatPreset {
-    pub const ALL: [VideoFormatPreset; 7] = [
-        Self::Uhd4k30,
-        Self::Fhd1080p60,
-        Self::Fhd1080p30,
-        Self::Hd720p60,
-        Self::Hd720p30,
-        Self::Sd360p30,
-        Self::Vertical1080x1920p30,
-    ];
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Uhd4k30 => "4K 30fps",
-            Self::Fhd1080p60 => "1080p 60fps",
-            Self::Fhd1080p30 => "1080p 30fps",
-            Self::Hd720p60 => "720p 60fps",
-            Self::Hd720p30 => "720p 30fps",
-            Self::Sd360p30 => "360p 30fps",
-            Self::Vertical1080x1920p30 => "1080x1920 30fps",
-        }
-    }
-
-    pub fn dimensions(&self) -> (u32, u32) {
-        match self {
-            Self::Uhd4k30 => (3840, 2160),
-            Self::Fhd1080p60 | Self::Fhd1080p30 => (1920, 1080),
-            Self::Hd720p60 | Self::Hd720p30 => (1280, 720),
-            Self::Sd360p30 => (640, 360),
-            Self::Vertical1080x1920p30 => (1088, 1920),
-        }
-    }
-
-    pub fn fps(&self) -> u32 {
-        match self {
-            Self::Fhd1080p60 | Self::Hd720p60 => 60,
-            _ => 30,
-        }
-    }
-
-    pub fn is_4k(&self) -> bool {
-        matches!(self, Self::Uhd4k30)
-    }
-
-    pub fn is_vertical(&self) -> bool {
-        matches!(self, Self::Vertical1080x1920p30)
-    }
-}
-
-/// Saved Color Preset item (`ImageScreen.qml` template repeater item).
-#[derive(Clone)]
-pub struct ColorPresetSlot {
-    pub id: i8,
-    pub name: String,
-    pub saved: bool,
-    pub brightness: i16,
-    pub contrast: u16,
-    pub saturation: u16,
-    pub sharpness: u16,
-    pub wb_auto: bool,
-    pub wb_kelvin: u16,
-    pub auto_exposure: bool,
-    pub ev_comp: f32,
-    pub iso: u16,
-    pub shutter: u32,
-    pub hdr: bool,
-    pub thumbnail: Option<TextureHandle>,
-    pub raw_thumb: Option<ColorImage>,
-    pub renaming: bool,
 }
 
 /// ISO discrete step values matching `Webcam.Controller.camera.isoList` (`ImageScreen.qml`).
@@ -149,24 +53,20 @@ pub const SHUTTER_DENOM_LIST: [u32; 20] = [
 /// Shared UI & camera state used across `main.rs`, `right_panel.rs`, and `video_engine.rs`.
 pub struct CameraAppState {
     // Theme & window mode
-    pub is_light_mode: bool,
+    pub appearance: crate::settings::Appearance,
     pub app_icon: crate::app_icon::AppIcon,
     pub ui_mode: UiMode,
     pub right_tab: RightSidebarTab,
     pub toolbar_popup: ToolbarPopup,
     pub show_preferences: bool,
     pub preference_tab: PreferenceTab,
-    pub show_qr_dialog: bool,
-    pub show_virtual_cam_pop: bool,
-    pub show_camera_log_pop: bool,
     pub show_factory_reset_pop: bool,
     pub show_pause_track_overlay: bool,
     pub show_deskview_pitch_pop: bool,
 
     // Preview & recording state
     pub preview_open: bool,
-    pub virtual_camera_enabled: bool,
-    pub format_preset: VideoFormatPreset,
+    pub format_preset: CaptureFormat,
     pub is_recording: bool,
     pub recording_started: Option<Instant>,
     pub screenshot_dir: PathBuf,
@@ -176,7 +76,6 @@ pub struct CameraAppState {
     // Device Info & Status
     pub device_info: DeviceInfo,
     pub ptz_info: PtzVersionInfo,
-    pub device_status: DeviceStatus,
 
     // Gimbal / View / PTZ state
     pub pan_deg: f32,
@@ -186,20 +85,13 @@ pub struct CameraAppState {
     pub deskview_pitch: i16, // -900 .. 0
     pub host_ptz_x: f32,    // 0.0 .. 1.0 normalized center X (Link 2C)
     pub host_ptz_y: f32,    // 0.0 .. 1.0 normalized center Y (Link 2C)
-    pub bias_x: i16,
-    pub bias_y: i16,
     pub ptz_presets: crate::presets::PtzPresets,
-    pub open_more_positions: bool,
 
     // Video Mode & Tracking state
     pub video_mode: VideoMode,
     pub default_track_mode: u8, // 0 = Single Tracking, 1 = Group Tracking (Link 2)
-    pub ai_zoom_enabled: bool,  // Smart Composition switch
-    pub composition_style: CompositionStyle,
     pub track_speed: TrackSpeed,
-    pub enable_auto_tracking: bool,
     pub enable_single_tap_tracking: bool,
-    pub pause_track_enabled: bool,
     pub forbidden_areas: [ForbiddenAreaInfo; 4],
     pub tracked_targets: Vec<UvcRect>,
     pub selected_target_id: i16,
@@ -223,40 +115,34 @@ pub struct CameraAppState {
     pub hdr_enabled: bool,
     pub anti_flicker: PowerLineFrequency,
     pub startup_params_enabled: bool,
-    pub color_presets: Vec<ColorPresetSlot>,
-    pub active_color_preset_id: Option<i8>,
-    pub open_more_color_presets: bool,
+    pub(crate) image_profiles: crate::image_profiles::ImageProfiles,
 
     // Background, Makeup & Filter state (`ImageBackground.qml`, `ImageBeauty.qml`, `ImageFilter.qml`)
-    pub background_mode: BackgroundEffectMode,
-    pub blur_intensity: u8, // 0..100
-    pub custom_backgrounds: Vec<String>,
     pub makeup_enabled: bool,
     pub makeup_intensity: u8, // 0..100
-    pub filter_dropdown_open: bool,
+    /// Host-side filter for the original Link preview and screenshots.
     pub filter_mode: FilterMode,
+    pub camera_filter: Option<FilterMode>,
 
     // More Tab state (`MoreSettings.qml`)
     pub enable_all_gestures: bool,
     pub use_gesture_palm: bool,
     pub use_gesture_v: bool,
     pub use_gesture_l: bool,
-    pub use_gesture_rock: bool,
-    pub use_gesture_ok: bool,
     pub audio_capture_mode: AudioCaptureMode,
     pub audio_denoise: bool,
     pub horizontal_mirror: bool,
     pub vertical_mirror: bool,
     pub smart_adjustment: bool,
     pub horizontal_correction: bool,
-    pub ultimate_privacy: bool,
-    pub privacy_sleep: bool,
     pub vertical_resolution_mode: bool,
     pub forced_vertical_lock: bool,
     pub low_resolution_mode: bool,
 
     // Real-time hardware sync, continuous PTZ velocity, and AI target polling
     pub stream_initialized: bool,
+    pub zoom_wheel: crate::wheel_zoom::ZoomWheel,
+    pub preview_drag: Option<crate::framing::PreviewDrag>,
     pub joystick_dragging: bool,
     pub last_ptz_cmd: (u8, i8, u8, i8),
     pub last_ptz_send_time: Option<Instant>,
@@ -271,7 +157,8 @@ pub struct CameraAppState {
 /// User settings persisted across sessions in `~/.config/open-360-link/settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedAppSettings {
-    pub format_preset: VideoFormatPreset,
+    #[serde(default, deserialize_with = "crate::formats::load_preference")]
+    pub format_preset: CaptureFormat,
     pub auto_exposure: bool,
     pub ev_compensation: f32,
     pub iso_index: usize,
@@ -345,68 +232,39 @@ impl PersistedAppSettings {
 
 impl Default for CameraAppState {
     fn default() -> Self {
-        let color_presets = vec![ColorPresetSlot {
-            id: 1,
-            name: "Studio Warm".to_string(),
-            saved: true,
-            brightness: 54,
-            contrast: 52,
-            saturation: 56,
-            sharpness: 50,
-            wb_auto: false,
-            wb_kelvin: 5600,
-            auto_exposure: true,
-            ev_comp: 0.3,
-            iso: 100,
-            shutter: 120,
-            hdr: false,
-            thumbnail: None,
-            raw_thumb: None,
-            renaming: false,
-        }];
-
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."));
 
         Self {
-            is_light_mode: false,
+            appearance: Default::default(),
             ui_mode: UiMode::MainWindow,
             app_icon: Default::default(),
             right_tab: RightSidebarTab::View,
             toolbar_popup: ToolbarPopup::None,
             show_preferences: false,
             preference_tab: PreferenceTab::General,
-            show_qr_dialog: false,
-            show_virtual_cam_pop: false,
-            show_camera_log_pop: false,
             show_factory_reset_pop: false,
             show_pause_track_overlay: false,
             show_deskview_pitch_pop: false,
 
             preview_open: true,
-            virtual_camera_enabled: false,
-            format_preset: VideoFormatPreset::Fhd1080p30,
+            format_preset: CaptureFormat::default(),
             is_recording: false,
             recording_started: None,
             screenshot_dir: home.join("Pictures"),
             recording_dir: home.join("Movies"),
             toast_message: None,
 
-            device_info: DeviceInfo {
-                device_name: "Insta360 Link 2".to_string(),
-                firmware_version: "v2.5.8.8_build1".to_string(),
-                serial_number: "INSTA360SIM0001".to_string(),
-            },
+            device_info: DeviceInfo::default(),
             ptz_info: PtzVersionInfo {
-                version: "v1.3.1.0_build0".to_string(),
+                version: String::new(),
                 pan: 0,
                 tilt: 0,
                 zoom: 100,
                 status: 0,
             },
-            device_status: DeviceStatus::empty(),
 
             pan_deg: 0.0,
             tilt_deg: 0.0,
@@ -415,19 +273,12 @@ impl Default for CameraAppState {
             deskview_pitch: 0,
             host_ptz_x: 0.5,
             host_ptz_y: 0.5,
-            bias_x: 0,
-            bias_y: 0,
             ptz_presets: Default::default(),
-            open_more_positions: false,
 
             video_mode: VideoMode::Normal,
             default_track_mode: 0,
-            ai_zoom_enabled: true,
-            composition_style: CompositionStyle::HalfBody,
             track_speed: TrackSpeed::Normal,
-            enable_auto_tracking: true,
             enable_single_tap_tracking: true,
-            pause_track_enabled: false,
             forbidden_areas: [
                 ForbiddenAreaInfo {
                     enabled: false,
@@ -488,41 +339,30 @@ impl Default for CameraAppState {
             hdr_enabled: false,
             anti_flicker: PowerLineFrequency::Auto,
             startup_params_enabled: false,
-            color_presets,
-            active_color_preset_id: None,
-            open_more_color_presets: false,
+            image_profiles: Default::default(),
 
-            background_mode: BackgroundEffectMode::None,
-            blur_intensity: 60,
-            custom_backgrounds: vec![
-                "Modern Office".to_string(),
-                "Minimalist Studio".to_string(),
-                "Warm Bookshelf".to_string(),
-            ],
             makeup_enabled: false,
             makeup_intensity: 45,
-            filter_dropdown_open: true,
             filter_mode: FilterMode::None,
+            camera_filter: None,
 
             enable_all_gestures: true,
             use_gesture_palm: true,
             use_gesture_v: true,
             use_gesture_l: true,
-            use_gesture_rock: false,
-            use_gesture_ok: false,
             audio_capture_mode: AudioCaptureMode::VoiceFocus,
             audio_denoise: true,
             horizontal_mirror: false,
             vertical_mirror: false,
             smart_adjustment: false,
             horizontal_correction: false,
-            ultimate_privacy: false,
-            privacy_sleep: false,
             vertical_resolution_mode: false,
             forced_vertical_lock: false,
             low_resolution_mode: false,
 
             stream_initialized: false,
+            zoom_wheel: Default::default(),
+            preview_drag: None,
             joystick_dragging: false,
             last_ptz_cmd: (0, 0, 0, 0),
             last_ptz_send_time: None,
@@ -537,9 +377,15 @@ impl Default for CameraAppState {
 }
 
 impl CameraAppState {
-    pub fn apply_manual_zoom<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+    pub fn set_manual_zoom<T: UvcControlTransport>(
+        &mut self, ctrl: &Insta360CameraController<T>, zoom: f32,
+    ) {
         self.ptz_presets.cancel_recall();
-        let _ = ctrl.set_zoom((self.zoom_x * 100.0) as u16);
+        let percent = (zoom.clamp(1.0, 4.0) * 100.0).round() as u16;
+        match ctrl.set_zoom(percent) {
+            Ok(()) => self.zoom_x = percent as f32 / 100.0,
+            Err(error) => self.show_toast(format!("Couldn't change zoom: {error}"), true),
+        }
     }
 
     pub fn load() -> Self {
@@ -626,8 +472,7 @@ impl CameraAppState {
         self.smart_adjustment = p.smart_adjustment;
         self.horizontal_correction = p.horizontal_correction;
         self.roll_deg = p.roll_deg.clamp(-1.0, 1.0);
-        self.vertical_resolution_mode =
-            p.vertical_resolution_mode || p.format_preset.fps() > 30 || p.format_preset.is_vertical();
+        self.vertical_resolution_mode = p.vertical_resolution_mode;
         self.forced_vertical_lock = p.forced_vertical_lock;
         self.low_resolution_mode = p.low_resolution_mode;
     }

@@ -1,23 +1,151 @@
 use egui::{
-    Align, Align2, Color32, Context, FontId, Grid, Layout, Pos2, Rect, RichText, Rounding,
-    ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Rounding, ScrollArea,
+    Sense, Stroke, TextEdit, Ui, Vec2,
 };
 use open_360_link_protocol::{
-    AudioCaptureMode, CameraModel, ExposureCurve, FilterMode, HostPtzInfo,
-    ImageOperation, Insta360CameraController, PowerLineFrequency, TrackSpeed, UvcControlTransport,
-    Gesture,
+    AudioCaptureMode, CameraModel, ExposureCurve, FilterMode, Gesture, HostPtzInfo,
+    Insta360CameraController, PowerLineFrequency, TrackSpeed, UvcControlTransport,
 };
 
+use crate::formats::CaptureFormat;
 use crate::presets::{PresetAction, PresetAvailability, PtzPresets};
 use crate::state::{
-    BackgroundEffectMode, CameraAppState, ColorPresetSlot, RightSidebarTab,
-    ISO_LIST, SHUTTER_DENOM_LIST,
+    CameraAppState, RightSidebarTab, ISO_LIST, SHUTTER_DENOM_LIST,
 };
-use crate::theme::{
-    ins_card, ins_checkbox_row, ins_section_header, ins_slider_f32, ins_slider_i32,
-    ins_switch_row, ins_tab_button, InsTheme,
-};
+use crate::theme::{ins_section_header, InsTheme};
 use crate::video_engine::VideoPreviewEngine;
+
+fn section(ui: &mut Ui, theme: &InsTheme, body: impl FnOnce(&mut Ui)) {
+    egui::Frame::none()
+        .inner_margin(egui::Margin::symmetric(
+            2.0,
+            ui.spacing().item_spacing.y.min(4.0),
+        ))
+        .show(ui, body);
+    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        line.x_range(),
+        line.center().y,
+        Stroke::new(1.0_f32, theme.border01),
+    );
+}
+
+fn reset_heading(ui: &mut Ui, title: &str, action: &str, hint: &str, theme: &InsTheme) -> bool {
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        ui.label(RichText::new(title).size(15.0).strong().color(theme.text01));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(egui::Button::new(action).min_size(Vec2::new(54.0, 30.0)))
+                .on_hover_text(hint)
+                .clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
+fn setting_toggle(
+    ui: &mut Ui,
+    label: &str,
+    hint: Option<&str>,
+    value: &mut bool,
+    enabled: bool,
+    theme: &InsTheme,
+) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, mut resp) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+        if resp.clicked() {
+            *value = !*value;
+            resp.mark_changed();
+        }
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, resp.enabled(), *value, label)
+        });
+        let color = if enabled { theme.text01 } else { theme.text03 };
+        ui.painter().text(
+            rect.left_center(),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(13.0),
+            color,
+        );
+        let track = Rect::from_center_size(
+            rect.right_center() - Vec2::new(17.0, 0.0),
+            Vec2::new(34.0, 18.0),
+        );
+        ui.painter().rect_filled(
+            track,
+            9.0,
+            if *value { theme.brand_text } else { theme.bg05 },
+        );
+        let edge = if resp.has_focus() || resp.hovered() {
+            theme.text02
+        } else {
+            theme.text03
+        };
+        ui.painter()
+            .rect_stroke(track, 9.0, Stroke::new(1.0_f32, edge));
+        let knob = Pos2::new(
+            if *value {
+                track.right() - 9.0
+            } else {
+                track.left() + 9.0
+            },
+            track.center().y,
+        );
+        ui.painter().circle_filled(knob, 6.5, Color32::WHITE);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                4.0,
+                Stroke::new(1.0_f32, theme.brand_text),
+            );
+        }
+        let changed = resp.changed();
+        if let Some(hint) = hint {
+            resp.on_hover_text(hint);
+        }
+        changed
+    })
+    .inner
+}
+
+fn setting_slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    step: f64,
+    display: impl Fn(N) -> String,
+    enabled: bool,
+    theme: &InsTheme,
+) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        let title = ui
+            .horizontal(|ui| {
+                let title = ui.label(RichText::new(label).size(13.0).color(theme.text01));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(display(*value))
+                            .size(12.0)
+                            .color(theme.text02),
+                    );
+                });
+                title
+            })
+            .inner;
+        ui.spacing_mut().slider_width = ui.available_width();
+        ui.add(
+            egui::Slider::new(value, range)
+                .step_by(step)
+                .show_value(false),
+        )
+        .labelled_by(title.id)
+        .changed()
+    })
+    .inner
+}
 
 /// Evaluates a smooth Hermite spline through monotonic control points normalized to [0..1].
 fn evaluate_spline(points: &[(f32, f32)], t: f32) -> f32 {
@@ -64,53 +192,106 @@ fn build_exposure_curve(points: &[(f32, f32)], mode: u8, iso: u16) -> ExposureCu
     }
 }
 
-/// Renders the exact 284px right-hand sidebar (`Settings.qml`) and its 3 tabs
-/// (`View`, `Effects`, `More`) of the official Insta360 Link Controller v2.0.2 desktop app.
+/// Framing, image and device controls for the selected camera.
 pub fn render_right_settings_panel<T: UvcControlTransport>(
     ui: &mut Ui,
-    ctx: &Context,
     state: &mut CameraAppState,
     ctrl: &mut Insta360CameraController<T>,
     video: &VideoPreviewEngine,
     preset_preview_available: bool,
     theme: &InsTheme,
 ) {
-    ui.set_width(284.0_f32);
+    if matches!(
+        state.ptz_presets.availability,
+        PresetAvailability::Disconnected
+    ) {
+        section(ui, theme, |ui| {
+            ins_section_header(ui, "Camera controls", theme);
+            ui.label("Connect a camera to adjust framing, image and device settings.");
+        });
+        return;
+    }
 
-    // ========================================================================
-    // 1. Top Tab Bar (`Settings.qml`)
-    // ========================================================================
-    let tab_bar_rect = ui.allocate_space(Vec2::new(ui.available_width(), 40.0_f32)).1;
-    ui.painter().rect_filled(tab_bar_rect, Rounding::same(8.0_f32), theme.bg02);
+    egui::Frame::none()
+        .fill(theme.bg03)
+        .rounding(8.0)
+        .inner_margin(3.0)
+        .show(ui, |ui| {
+            let tabs = [
+                (RightSidebarTab::View, "Framing"),
+                (RightSidebarTab::Effects, "Image"),
+                (RightSidebarTab::More, "Device"),
+            ];
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.columns(tabs.len(), |columns| {
+                for (column, (tab, label)) in columns.iter_mut().zip(tabs) {
+                    let current = state.right_tab == tab;
+                    let label = RichText::new(label).size(13.0).color(if current {
+                        theme.text01
+                    } else {
+                        theme.text02
+                    });
+                    let button = egui::Button::new(if current { label.strong() } else { label })
+                        .fill(if current {
+                            theme.bg04
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(if current {
+                            Stroke::new(1.0_f32, theme.border02)
+                        } else {
+                            Stroke::NONE
+                        })
+                        .rounding(6.0);
+                    let response = column
+                        .add_sized([column.available_width(), 32.0], button.selected(current));
+                    if response.has_focus() {
+                        column.painter().rect_stroke(
+                            response.rect,
+                            6.0,
+                            Stroke::new(1.5_f32, theme.brand_text),
+                        );
+                    }
+                    if response.clicked() {
+                        state.right_tab = tab;
+                    }
+                }
+            });
+        });
 
-    let tab_w = ((tab_bar_rect.width() - 16.0_f32) / 3.0_f32).max(10.0_f32);
-    let mut tab_ui = ui.new_child(egui::UiBuilder::new().max_rect(tab_bar_rect));
-    tab_ui.horizontal(|ui| {
-        ui.add_space(4.0_f32);
-        if ins_tab_button(ui, "View", state.right_tab == RightSidebarTab::View, tab_w, theme) {
-            state.right_tab = RightSidebarTab::View;
-        }
-        if ins_tab_button(ui, "Effects", state.right_tab == RightSidebarTab::Effects, tab_w, theme) {
-            state.right_tab = RightSidebarTab::Effects;
-        }
-        if ins_tab_button(ui, "More", state.right_tab == RightSidebarTab::More, tab_w, theme) {
-            state.right_tab = RightSidebarTab::More;
-        }
-    });
-
-    ui.add_space(8.0_f32);
-
-    // ========================================================================
-    // 2. Scrollable Tab Content (`ScrollArea::vertical()`)
-    // ========================================================================
+    ui.add_space(6.0);
+    let compact = ui.available_height() < 470.0;
+    ui.spacing_mut().scroll = egui::style::ScrollStyle {
+        foreground_color: true,
+        bar_width: 4.0,
+        ..egui::style::ScrollStyle::solid()
+    };
     ScrollArea::vertical()
+        .id_salt(("camera_controls", state.right_tab as u8))
         .auto_shrink([false, false])
-        .show(ui, |ui| match state.right_tab {
-            RightSidebarTab::View => {
-                render_view_tab(ui, state, ctrl, video, preset_preview_available, theme)
+        .show(ui, |ui| {
+            if compact {
+                ui.spacing_mut().item_spacing.y = if state.right_tab == RightSidebarTab::View {
+                    2.0
+                } else {
+                    3.0
+                };
             }
-            RightSidebarTab::Effects => render_effects_tab(ui, ctx, state, ctrl, video, theme),
-            RightSidebarTab::More => render_more_tab(ui, state, ctrl, theme),
+            match state.right_tab {
+                RightSidebarTab::View => render_view_tab(
+                    ui,
+                    state,
+                    ctrl,
+                    video,
+                    preset_preview_available,
+                    compact,
+                    theme,
+                ),
+                RightSidebarTab::Effects => {
+                    render_effects_tab(ui, state, ctrl, theme)
+                }
+                RightSidebarTab::More => render_more_tab(ui, state, ctrl, theme),
+            }
         });
 }
 
@@ -123,47 +304,16 @@ fn render_view_tab<T: UvcControlTransport>(
     ctrl: &mut Insta360CameraController<T>,
     video: &VideoPreviewEngine,
     preset_preview_available: bool,
+    compact: bool,
     theme: &InsTheme,
 ) {
-    // ------------------------------------------------------------------------
-    // Card 1: `View Adjustment`
-    // ------------------------------------------------------------------------
-    ins_card(ui, theme, |ui| {
-        if ins_section_header(ui, "View Adjustment", theme, Some("Center gimbal & reset zoom")) {
-            state.pan_deg = 0.0_f32;
-            state.tilt_deg = 0.0_f32;
-            state.zoom_x = 1.0_f32;
-            state.host_ptz_x = 0.5_f32;
-            state.host_ptz_y = 0.5_f32;
-            let _ = ctrl.reset_gimbal();
-            state.apply_manual_zoom(ctrl);
-        }
-
-        ui.add_space(6.0_f32);
-
-        ui.horizontal(|ui| {
-            // Left Side: Joystick D-Pad (Link / Link 2) or Digital Viewport Crop Box (Link 2C)
-            if ctrl.capabilities().support_ptz_drag {
-                render_joystick_pad(ui, state, ctrl, theme);
-            } else {
-                render_viewport_crop_box(ui, state, ctrl, theme);
-            }
-
-            ui.add_space(10.0_f32);
-
-            // Right Side: Vertical Zoom Rocker (`DefAdjustment.qml`)
-            render_zoom_rocker(ui, state, ctrl, theme);
-        });
-    });
-
-    ui.add_space(10.0_f32);
-
     let can_move = state.video_mode == open_360_link_protocol::VideoMode::Normal
         && !state.ready_auto_track
         && state.last_ptz_cmd == (0, 0, 0, 0)
         && state.pending_ptz_restore.is_none();
-    ins_card(ui, theme, |ui| {
-        if let Some((slot, action)) = render_ptz_presets(ui, &mut state.ptz_presets, ctrl, can_move)
+    section(ui, theme, |ui| {
+        if let Some((slot, action)) =
+            render_ptz_presets(ui, &mut state.ptz_presets, ctrl, can_move, compact, theme)
         {
             let action = match action {
                 PresetAction::Save(_) if preset_preview_available => {
@@ -188,28 +338,103 @@ fn render_view_tab<T: UvcControlTransport>(
             ui.ctx().request_repaint();
         }
     });
-    ui.add_space(10.0_f32);
+    if !compact {
+        ui.add_space(6.0);
+    }
+
+    // ------------------------------------------------------------------------
+    // Card 1: `View Adjustment`
+    // ------------------------------------------------------------------------
+    section(ui, theme, |ui| {
+        let gimbal = ctrl.capabilities().support_ptz_drag;
+        let title = if gimbal {
+            "Pan, tilt & zoom"
+        } else {
+            "Crop & zoom"
+        };
+        if reset_heading(
+            ui,
+            title,
+            "Reset view",
+            "Center framing and return to 1x zoom",
+            theme,
+        ) {
+            state.pan_deg = 0.0_f32;
+            state.tilt_deg = 0.0_f32;
+            state.host_ptz_x = 0.5_f32;
+            state.host_ptz_y = 0.5_f32;
+            if gimbal {
+                let _ = ctrl.reset_gimbal();
+            }
+            state.set_manual_zoom(ctrl, 1.0);
+        }
+
+        if !compact {
+            ui.add_space(6.0);
+        }
+
+        ui.horizontal(|ui| {
+            let pad_size = if compact { 96.0 } else { 128.0 };
+            let width = if gimbal { pad_size } else { 142.0 };
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(((ui.available_width() - width - 18.0 - 50.0) / 2.0).max(0.0));
+            if gimbal {
+                render_joystick_pad(ui, state, ctrl, pad_size, theme);
+            } else {
+                render_viewport_crop_box(ui, state, ctrl, theme);
+            }
+
+            ui.add_space(18.0);
+
+            // Right Side: Vertical Zoom Rocker (`DefAdjustment.qml`)
+            render_zoom_rocker(ui, state, ctrl, compact, theme);
+        });
+    });
+
+    if !compact {
+        ui.add_space(6.0);
+    }
 
     // ------------------------------------------------------------------------
     // Card 2: `Tracking Settings` / `Framing Settings`
     // ------------------------------------------------------------------------
-    ins_card(ui, theme, |ui| {
-        let title = if ctrl.capabilities().support_ptz_drag {
-            "Tracking Settings"
+    if !ctrl.capabilities().support_track_speed
+        && !ctrl.capabilities().support_area_track
+        && ctrl.model() != CameraModel::Link
+    {
+        return;
+    }
+    section(ui, theme, |ui| {
+        let speed_heading =
+            ctrl.capabilities().support_track_speed && !ctrl.capabilities().support_area_track;
+        if speed_heading {
+            ui.label(
+                RichText::new("Tracking speed")
+                    .size(15.0)
+                    .strong()
+                    .color(theme.text01),
+            );
         } else {
-            "Framing Settings"
-        };
-        ins_section_header(ui, title, theme, None);
-
-        ui.add_space(6.0_f32);
+            let title = if ctrl.capabilities().support_ptz_drag {
+                "Tracking"
+            } else {
+                "Auto framing"
+            };
+            ins_section_header(ui, title, theme);
+            ui.add_space(6.0);
+        }
 
         // Pause-Track Area row
         if ctrl.capabilities().support_area_track {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Pause-Track Area").size(13.0_f32).color(theme.text01));
+                ui.label(
+                    RichText::new("Tracking exclusion area")
+                        .size(13.0_f32)
+                        .color(theme.text01),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let btn_text = if state.show_pause_track_overlay {
-                        "Editing..."
+                        "Done"
                     } else {
                         "Set"
                     };
@@ -218,7 +443,10 @@ fn render_view_tab<T: UvcControlTransport>(
                     } else {
                         theme.text01
                     };
-                    if ui.button(RichText::new(btn_text).size(12.0_f32).color(btn_color)).clicked() {
+                    if ui
+                        .button(RichText::new(btn_text).size(12.0_f32).color(btn_color))
+                        .clicked()
+                    {
                         state.show_pause_track_overlay = !state.show_pause_track_overlay;
                         if state.show_pause_track_overlay {
                             let _ = ctrl.enter_track_forbidden_area_setting();
@@ -231,45 +459,77 @@ fn render_view_tab<T: UvcControlTransport>(
             ui.add_space(6.0_f32);
         }
 
-        // Tracking Speed row
         if ctrl.capabilities().support_track_speed {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Tracking Speed").size(13.0_f32).color(theme.text01));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let cur_label = match state.track_speed {
-                        TrackSpeed::Fast => "Quick",
-                        TrackSpeed::Normal => "Ordinary",
-                        TrackSpeed::Slow => "Slow",
-                    };
-                    egui::ComboBox::from_id_salt("tracking_speed_combo")
-                        .selected_text(cur_label)
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_value(&mut state.track_speed, TrackSpeed::Fast, "Quick").clicked() {
-                                let _ = ctrl.set_track_speed(TrackSpeed::Fast);
-                            }
-                            if ui.selectable_value(&mut state.track_speed, TrackSpeed::Normal, "Ordinary").clicked() {
-                                let _ = ctrl.set_track_speed(TrackSpeed::Normal);
-                            }
-                            if ui.selectable_value(&mut state.track_speed, TrackSpeed::Slow, "Slow").clicked() {
-                                let _ = ctrl.set_track_speed(TrackSpeed::Slow);
-                            }
-                        });
-                });
+            if !speed_heading {
+                ui.label(
+                    RichText::new("Tracking speed")
+                        .size(13.0)
+                        .color(theme.text02),
+                );
+            }
+            let choices = [
+                (TrackSpeed::Slow, "Slow"),
+                (TrackSpeed::Normal, "Normal"),
+                (TrackSpeed::Fast, "Quick"),
+            ];
+            ui.columns(choices.len(), |columns| {
+                for (column, (speed, label)) in columns.iter_mut().zip(choices) {
+                    let current = state.track_speed == speed;
+                    let button =
+                        egui::Button::new(RichText::new(label).size(13.0).color(if current {
+                            theme.brand_text
+                        } else {
+                            theme.text02
+                        }))
+                        .rounding(6.0)
+                        .selected(current)
+                        .fill(if current {
+                            theme.brand_light
+                        } else {
+                            theme.bg02
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if current {
+                                theme.brand_text
+                            } else {
+                                theme.border02
+                            },
+                        ));
+                    if column
+                        .add_sized([column.available_width(), 30.0], button)
+                        .clicked()
+                        && !current
+                    {
+                        match ctrl.set_track_speed(speed) {
+                            Ok(()) => state.track_speed = speed,
+                            Err(error) => state.show_toast(
+                                format!("Couldn't change tracking speed: {error}"),
+                                true,
+                            ),
+                        }
+                    }
+                }
             });
-            ui.add_space(6.0_f32);
+            ui.add_space(4.0);
         }
 
         // Touch Key AI Tracking switch row (Link 1 only)
         if ctrl.model() == CameraModel::Link {
-            if ins_switch_row(
+            if setting_toggle(
                 ui,
-                "Touch Key AI Tracking",
-                Some("Tap the Touch once to enter/exit AI Tracking"),
+                "Tap camera to track",
+                Some("Tap the camera touch key to toggle tracking."),
                 &mut state.enable_single_tap_tracking,
                 true,
                 theme,
             ) {
-                let _ = ctrl.set_single_tap_tracking_enabled(state.enable_single_tap_tracking);
+                if let Err(error) =
+                    ctrl.set_single_tap_tracking_enabled(state.enable_single_tap_tracking)
+                {
+                    state.enable_single_tap_tracking = !state.enable_single_tap_tracking;
+                    state.show_toast(format!("Couldn't change tap tracking: {error}"), true);
+                }
             }
         }
     });
@@ -280,55 +540,33 @@ fn render_view_tab<T: UvcControlTransport>(
 // ============================================================================
 fn render_effects_tab<T: UvcControlTransport>(
     ui: &mut Ui,
-    ctx: &Context,
     state: &mut CameraAppState,
     ctrl: &mut Insta360CameraController<T>,
-    video: &VideoPreviewEngine,
     theme: &InsTheme,
 ) {
+    section(ui, theme, |ui| crate::image_profiles::render(ui, state, ctrl));
+    ui.add_space(6.);
     // ------------------------------------------------------------------------
     // Card 1: `Color` (`ImageScreen.qml`)
     // ------------------------------------------------------------------------
-    ins_card(ui, theme, |ui| {
-        if ins_section_header(ui, "Color", theme, Some("Reset color settings")) {
-            state.auto_exposure = true;
-            state.ev_compensation = 0.0_f32;
-            state.auto_focus = true;
-            state.auto_white_balance = true;
-            state.wb_kelvin = 5000;
-            state.brightness = 50;
-            state.contrast = 50;
-            state.saturation = 50;
-            state.sharpness = 50;
-            state.hdr_enabled = false;
-            state.spline_points = vec![
-                (0.0_f32, 0.0_f32),
-                (0.33_f32, 0.33_f32),
-                (0.67_f32, 0.67_f32),
-                (1.0_f32, 1.0_f32),
-            ];
-
-            let _ = ctrl.set_auto_exposure(true);
-            let _ = ctrl.set_exposure_compensation(0.0_f32);
-            let _ = ctrl.set_auto_focus(true);
-            let _ = ctrl.set_auto_white_balance(true);
-            let _ = ctrl.set_white_balance_temperature(5000);
-            let _ = ctrl.set_brightness(50);
-            let _ = ctrl.set_contrast(50);
-            let _ = ctrl.set_saturation(50);
-            let _ = ctrl.set_sharpness(50);
-            let _ = ctrl.set_hdr(false);
-            let curve = build_exposure_curve(&state.spline_points, 1, 100);
-            let _ = ctrl.set_exposure_curve(&curve);
+    section(ui, theme, |ui| {
+        if reset_heading(
+            ui,
+            "Image adjustments",
+            "All auto",
+            "Use automatic exposure, white balance and focus with neutral exposure compensation",
+            theme,
+        ) {
+            crate::all_auto::apply(ctrl, state);
         }
 
         ui.add_space(6.0_f32);
 
         // Exposure switch row
-        if ins_switch_row(
+        if setting_toggle(
             ui,
-            "Exposure",
-            Some("Auto Exposure (disabled when HDR is on)"),
+            "Auto exposure",
+            Some("Disable HDR to change exposure."),
             &mut state.auto_exposure,
             !state.hdr_enabled,
             theme,
@@ -337,42 +575,42 @@ fn render_effects_tab<T: UvcControlTransport>(
         }
 
         if state.auto_exposure {
-            if ins_slider_f32(
+            if setting_slider(
                 ui,
-                Some("Exposure Compensation"),
+                "Exposure compensation",
                 &mut state.ev_compensation,
-                -3.0_f32,
-                3.0_f32,
-                0.3_f32,
-                1,
-                "EV",
+                -3.0..=3.0,
+                0.3,
+                |ev| format!("{ev:+.1} EV"),
                 !state.hdr_enabled,
                 theme,
             ) {
                 let _ = ctrl.set_exposure_compensation(state.ev_compensation);
             }
         } else {
-            // ISO Slider
-            let mut iso_idx = state.iso_index as i32;
-            let iso_suffix = format!(" ({})", ISO_LIST.get(state.iso_index).copied().unwrap_or(100));
-            if ins_slider_i32(ui, Some("ISO"), &mut iso_idx, 0, 15, &iso_suffix, true, theme) {
-                state.iso_index = iso_idx as usize;
-                if let Some(&iso_val) = ISO_LIST.get(state.iso_index) {
-                    let _ = ctrl.set_iso(iso_val);
-                }
+            if setting_slider(
+                ui,
+                "ISO",
+                &mut state.iso_index,
+                0..=ISO_LIST.len() - 1,
+                1.0,
+                |i| ISO_LIST[i].to_string(),
+                !state.hdr_enabled,
+                theme,
+            ) {
+                let _ = ctrl.set_iso(ISO_LIST[state.iso_index]);
             }
-
-            // Shutter Slider
-            let mut shutter_idx = state.shutter_index as i32;
-            let shutter_suffix = format!(
-                " (1/{}s)",
-                SHUTTER_DENOM_LIST.get(state.shutter_index).copied().unwrap_or(100)
-            );
-            if ins_slider_i32(ui, Some("Shutter"), &mut shutter_idx, 0, 19, &shutter_suffix, true, theme) {
-                state.shutter_index = shutter_idx as usize;
-                if let Some(&shutter_denom) = SHUTTER_DENOM_LIST.get(state.shutter_index) {
-                    let _ = ctrl.set_shutter_speed(shutter_denom);
-                }
+            if setting_slider(
+                ui,
+                "Shutter",
+                &mut state.shutter_index,
+                0..=SHUTTER_DENOM_LIST.len() - 1,
+                1.0,
+                |i| format!("1/{} s", SHUTTER_DENOM_LIST[i]),
+                !state.hdr_enabled,
+                theme,
+            ) {
+                let _ = ctrl.set_shutter_speed(SHUTTER_DENOM_LIST[state.shutter_index]);
             }
 
             ui.add_space(6.0_f32);
@@ -384,13 +622,20 @@ fn render_effects_tab<T: UvcControlTransport>(
         ui.add_space(6.0_f32);
 
         // Auto Focus switch row
-        if ins_switch_row(ui, "Auto Focus", None, &mut state.auto_focus, true, theme) {
+        if setting_toggle(ui, "Autofocus", None, &mut state.auto_focus, true, theme) {
             let _ = ctrl.set_auto_focus(state.auto_focus);
         }
         if !state.auto_focus {
-            let mut focus_val = state.manual_focus as i32;
-            if ins_slider_i32(ui, Some("Focus"), &mut focus_val, 0, 100, "%", true, theme) {
-                state.manual_focus = focus_val as u16;
+            if setting_slider(
+                ui,
+                "Focus",
+                &mut state.manual_focus,
+                0..=100,
+                1.0,
+                |v| format!("{v}%"),
+                true,
+                theme,
+            ) {
                 let _ = ctrl.set_focus(state.manual_focus);
             }
         }
@@ -398,13 +643,27 @@ fn render_effects_tab<T: UvcControlTransport>(
         ui.add_space(6.0_f32);
 
         // White Balance switch row
-        if ins_switch_row(ui, "White Balance", None, &mut state.auto_white_balance, true, theme) {
+        if setting_toggle(
+            ui,
+            "Auto white balance",
+            None,
+            &mut state.auto_white_balance,
+            true,
+            theme,
+        ) {
             let _ = ctrl.set_auto_white_balance(state.auto_white_balance);
         }
         if !state.auto_white_balance {
-            let mut wb_val = state.wb_kelvin as i32;
-            if ins_slider_i32(ui, Some("Temperature"), &mut wb_val, 2000, 10000, "K", true, theme) {
-                state.wb_kelvin = wb_val as u16;
+            if setting_slider(
+                ui,
+                "Temperature",
+                &mut state.wb_kelvin,
+                2000..=10000,
+                1.0,
+                |v| format!("{v}K"),
+                true,
+                theme,
+            ) {
                 let _ = ctrl.set_white_balance_temperature(state.wb_kelvin);
             }
         }
@@ -414,39 +673,74 @@ fn render_effects_tab<T: UvcControlTransport>(
         // More Color Section (Link 1 always shows; Link 2/2C collapsible)
         let show_more = ctrl.model() == CameraModel::Link || state.open_more_color;
         if show_more {
-            let mut br_val = state.brightness as i32;
-            if ins_slider_i32(ui, Some("Brightness"), &mut br_val, 0, 100, "%", true, theme) {
-                state.brightness = br_val as i16;
-                let _ = ctrl.set_brightness(state.brightness);
-            }
-
-            let mut ct_val = state.contrast as i32;
-            if ins_slider_i32(ui, Some("Contrast"), &mut ct_val, 0, 100, "%", true, theme) {
-                state.contrast = ct_val as u16;
-                let _ = ctrl.set_contrast(state.contrast);
-            }
-
-            let mut sat_val = state.saturation as i32;
-            if ins_slider_i32(ui, Some("Saturation"), &mut sat_val, 0, 100, "%", true, theme) {
-                state.saturation = sat_val as u16;
-                let _ = ctrl.set_saturation(state.saturation);
-            }
-
-            let mut sh_val = state.sharpness as i32;
-            if ins_slider_i32(ui, Some("Sharpness"), &mut sh_val, 0, 100, "%", true, theme) {
-                state.sharpness = sh_val as u16;
-                let _ = ctrl.set_sharpness(state.sharpness);
-            }
-
-            if ins_switch_row(
+            if setting_slider(
                 ui,
-                "HDR",
-                Some("Currently not supported at 4K 50/60fps"),
-                &mut state.hdr_enabled,
+                "Brightness",
+                &mut state.brightness,
+                0..=100,
+                1.0,
+                |v| format!("{v}%"),
                 true,
                 theme,
             ) {
-                let _ = ctrl.set_hdr(state.hdr_enabled);
+                let _ = ctrl.set_brightness(state.brightness);
+            }
+
+            if setting_slider(
+                ui,
+                "Contrast",
+                &mut state.contrast,
+                0..=100,
+                1.0,
+                |v| format!("{v}%"),
+                true,
+                theme,
+            ) {
+                let _ = ctrl.set_contrast(state.contrast);
+            }
+
+            if setting_slider(
+                ui,
+                "Saturation",
+                &mut state.saturation,
+                0..=100,
+                1.0,
+                |v| format!("{v}%"),
+                true,
+                theme,
+            ) {
+                let _ = ctrl.set_saturation(state.saturation);
+            }
+
+            if setting_slider(
+                ui,
+                "Sharpness",
+                &mut state.sharpness,
+                0..=100,
+                1.0,
+                |v| format!("{v}%"),
+                true,
+                theme,
+            ) {
+                let _ = ctrl.set_sharpness(state.sharpness);
+            }
+
+            let original_link = ctrl.model() == CameraModel::Link;
+            let hdr_available = state.hdr_enabled
+                || !original_link
+                || state.format_preset.supports_original_link_hdr();
+            if setting_toggle(
+                ui,
+                "HDR",
+                original_link.then_some("Choose 1080p or 720p at 30 fps or lower for HDR."),
+                &mut state.hdr_enabled,
+                hdr_available,
+                theme,
+            ) {
+                if let Err(error) = ctrl.set_hdr(state.hdr_enabled) {
+                    state.hdr_enabled = !state.hdr_enabled;
+                    state.show_toast(format!("Couldn't change HDR: {error}"), true);
+                }
                 if let Ok(ae) = ctrl.get_auto_exposure() {
                     state.auto_exposure = ae;
                 }
@@ -470,7 +764,11 @@ fn render_effects_tab<T: UvcControlTransport>(
 
             // Anti-Flicker combo
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Anti-Flicker").size(13.0_f32).color(theme.text01));
+                ui.label(
+                    RichText::new("Anti-flicker")
+                        .size(13.0_f32)
+                        .color(theme.text01),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let cur_label = match state.anti_flicker {
                         PowerLineFrequency::Auto => "Auto",
@@ -481,13 +779,34 @@ fn render_effects_tab<T: UvcControlTransport>(
                     egui::ComboBox::from_id_salt("anti_flicker_combo")
                         .selected_text(cur_label)
                         .show_ui(ui, |ui| {
-                            if ui.selectable_value(&mut state.anti_flicker, PowerLineFrequency::Auto, "Auto").clicked() {
+                            if ui
+                                .selectable_value(
+                                    &mut state.anti_flicker,
+                                    PowerLineFrequency::Auto,
+                                    "Auto",
+                                )
+                                .clicked()
+                            {
                                 let _ = ctrl.set_power_line_frequency(PowerLineFrequency::Auto);
                             }
-                            if ui.selectable_value(&mut state.anti_flicker, PowerLineFrequency::Hz50, "50Hz").clicked() {
+                            if ui
+                                .selectable_value(
+                                    &mut state.anti_flicker,
+                                    PowerLineFrequency::Hz50,
+                                    "50Hz",
+                                )
+                                .clicked()
+                            {
                                 let _ = ctrl.set_power_line_frequency(PowerLineFrequency::Hz50);
                             }
-                            if ui.selectable_value(&mut state.anti_flicker, PowerLineFrequency::Hz60, "60Hz").clicked() {
+                            if ui
+                                .selectable_value(
+                                    &mut state.anti_flicker,
+                                    PowerLineFrequency::Hz60,
+                                    "60Hz",
+                                )
+                                .clicked()
+                            {
                                 let _ = ctrl.set_power_line_frequency(PowerLineFrequency::Hz60);
                             }
                         });
@@ -495,9 +814,9 @@ fn render_effects_tab<T: UvcControlTransport>(
             });
 
             if ctrl.model() == CameraModel::Link {
-                if ins_switch_row(
+                if setting_toggle(
                     ui,
-                    "Save Startup Parameters",
+                    "Remember startup settings",
                     None,
                     &mut state.startup_params_enabled,
                     true,
@@ -512,215 +831,109 @@ fn render_effects_tab<T: UvcControlTransport>(
             ui.add_space(4.0_f32);
             ui.vertical_centered(|ui| {
                 let label = if state.open_more_color {
-                    "Collapse ▴"
+                    "Fewer adjustments"
                 } else {
-                    "Show ▾"
+                    "More adjustments"
                 };
-                if ui.button(RichText::new(label).size(12.0_f32).color(theme.text02)).clicked() {
+                if ui
+                    .button(RichText::new(label).size(12.0_f32).color(theme.text02))
+                    .clicked()
+                {
                     state.open_more_color = !state.open_more_color;
                 }
             });
         }
-
-        // Color Presets Grid (`right_img_color_preset`)
-        if ctrl.capabilities().support_image_template {
-            ui.add_space(8.0_f32);
-            ui.separator();
-            ui.add_space(6.0_f32);
-            render_color_presets(ui, ctx, state, ctrl, video, theme);
-        }
     });
 
-    // ------------------------------------------------------------------------
-    // Card 2: `Background` (`ImageBackground.qml`) (Link 2 / Link 2C only)
-    // ------------------------------------------------------------------------
-    if ctrl.model() != CameraModel::Link {
-        ui.add_space(10.0_f32);
-        ins_card(ui, theme, |ui| {
-            ins_section_header(ui, "Background", theme, None);
-            ui.add_space(6.0_f32);
-
-            let modes = [
-                (BackgroundEffectMode::None, "⊘", "None"),
-                (BackgroundEffectMode::StandardBlur, "💧", "Blur"),
-                (BackgroundEffectMode::NaturalBokeh, "✨", "Bokeh"),
-                (BackgroundEffectMode::CustomImage(0), "🖼", "Office"),
-            ];
-
-            ui.horizontal(|ui| {
-                for (mode, icon, label) in modes {
-                    let is_active = state.background_mode == mode;
-                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(52.0_f32), Sense::click());
-                    let stroke = if is_active {
-                        Stroke::new(2.0_f32, theme.brand_green)
-                    } else if response.hovered() {
-                        Stroke::new(1.0_f32, theme.text02)
-                    } else {
-                        Stroke::new(1.0_f32, theme.border02)
-                    };
-                    ui.painter().rect_filled(rect, Rounding::same(8.0_f32), theme.bg03);
-                    ui.painter().rect_stroke(rect, Rounding::same(8.0_f32), stroke);
-
-                    ui.painter().text(
-                        Pos2::new(rect.center().x, rect.center().y - 8.0_f32),
-                        Align2::CENTER_CENTER,
-                        icon,
-                        FontId::proportional(18.0_f32),
-                        if is_active { theme.brand_green } else { theme.text01 },
-                    );
-                    ui.painter().text(
-                        Pos2::new(rect.center().x, rect.center().y + 14.0_f32),
-                        Align2::CENTER_CENTER,
-                        label,
-                        FontId::proportional(10.5_f32),
-                        if is_active { theme.brand_green } else { theme.text02 },
-                    );
-
-                    if response.clicked() {
-                        state.background_mode = mode;
-                    }
-                }
-            });
-
-            if matches!(
-                state.background_mode,
-                BackgroundEffectMode::StandardBlur | BackgroundEffectMode::NaturalBokeh
-            ) {
-                ui.add_space(8.0_f32);
-                let mut blur_val = state.blur_intensity as i32;
-                if ins_slider_i32(ui, Some("Intensity"), &mut blur_val, 0, 100, "%", true, theme) {
-                    state.blur_intensity = blur_val as u8;
-                }
-            }
+    if ctrl.model().supports_hardware_filter() {
+        ui.add_space(10.);
+        section(ui, theme, |ui| {
+            ins_section_header(ui, "Camera filter", theme);
+            render_filter_picker(ui, state, ctrl);
         });
     }
 
-    // ------------------------------------------------------------------------
-    // Card 3: `Makeup` (`ImageBeauty.qml`)
-    // ------------------------------------------------------------------------
-    ui.add_space(10.0_f32);
-    ins_card(ui, theme, |ui| {
-        if ins_switch_row(ui, "Makeup & Retouch", None, &mut state.makeup_enabled, true, theme) {
-            // Toggled
-        }
+    ui.add_space(10.);
+    section(ui, theme, |ui| {
+        ins_section_header(ui, "Preview effects", theme);
+        ui.weak("Applies to this preview and its screenshots.");
+        setting_toggle(
+            ui,
+            "Skin retouching",
+            None,
+            &mut state.makeup_enabled,
+            true,
+            theme,
+        );
         if state.makeup_enabled {
             ui.add_space(6.0_f32);
-            let mut makeup_val = state.makeup_intensity as i32;
-            if ins_slider_i32(ui, Some("Intensity"), &mut makeup_val, 0, 100, "%", true, theme) {
-                state.makeup_intensity = makeup_val as u8;
-            }
+            setting_slider(
+                ui,
+                "Intensity",
+                &mut state.makeup_intensity,
+                0..=100,
+                1.0,
+                |v| format!("{v}%"),
+                true,
+                theme,
+            );
+        }
+        if ctrl.model() == CameraModel::Link {
+            ui.add_space(6.);
+            ui.label("Color filter");
+            render_filter_picker(ui, state, ctrl);
         }
     });
+}
 
-    // ------------------------------------------------------------------------
-    // Card 4: `Filter` (`ImageFilter.qml`)
-    // ------------------------------------------------------------------------
-    ui.add_space(10.0_f32);
-    ins_card(ui, theme, |ui| {
-        ins_section_header(ui, "Filter", theme, None);
-        ui.add_space(6.0_f32);
+fn render_filter_picker<T: UvcControlTransport>(
+    ui: &mut Ui,
+    state: &mut CameraAppState,
+    ctrl: &Insta360CameraController<T>,
+) {
+    const FILTERS: [(FilterMode, &str); 9] = [
+        (FilterMode::None, "None"),
+        (FilterMode::Style1, "Neon"),
+        (FilterMode::Style2, "Vintage 1"),
+        (FilterMode::Amber, "Vintage 2"),
+        (FilterMode::Film1, "Daylight"),
+        (FilterMode::Fresh, "Clear"),
+        (FilterMode::Film2, "Portrait"),
+        (FilterMode::Cool, "Cool"),
+        (FilterMode::Warm, "Warm"),
+    ];
 
-        const FILTERS: [(FilterMode, &str); 9] = [
-            (FilterMode::None, "None"),
-            (FilterMode::Style1, "Neon"),
-            (FilterMode::Style2, "Vintage1"),
-            (FilterMode::Amber, "Vintage2"),
-            (FilterMode::Film1, "Daylight"),
-            (FilterMode::Fresh, "Clear"),
-            (FilterMode::Film2, "Portrait"),
-            (FilterMode::Cool, "Cool"),
-            (FilterMode::Warm, "Warm"),
-        ];
-
-        Grid::new("filter_tiles_grid")
-            .spacing([8.0_f32, 8.0_f32])
-            .show(ui, |ui| {
-                let mut col = 0;
-                for (mode, label) in FILTERS {
-                    let is_active = state.filter_mode == mode;
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::new(52.0_f32, 68.0_f32), Sense::click());
-                    let thumb_rect = Rect::from_min_size(rect.min, Vec2::new(52.0_f32, 50.0_f32));
-
-                    let stroke = if is_active {
-                        Stroke::new(2.0_f32, theme.brand_green)
-                    } else if response.hovered() {
-                        Stroke::new(1.0_f32, theme.text02)
+    let hardware = ctrl.model().supports_hardware_filter();
+    let current = if hardware {
+        state.camera_filter
+    } else {
+        Some(state.filter_mode)
+    };
+    let label = FILTERS
+        .iter()
+        .find(|(mode, _)| Some(*mode) == current)
+        .map_or("Choose filter", |(_, label)| *label);
+    egui::ComboBox::from_id_salt("image_filter")
+        .width(ui.available_width())
+        .height(320.)
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for (mode, label) in FILTERS {
+                let active = current == Some(mode);
+                if ui.selectable_label(active, label).clicked() && !active {
+                    if hardware {
+                        match ctrl.set_filter(mode) {
+                            Ok(()) => state.camera_filter = Some(mode),
+                            Err(err) => state.show_toast(
+                                format!("Couldn’t apply camera filter: {err}"), true,
+                            ),
+                        }
                     } else {
-                        Stroke::new(1.0_f32, theme.border02)
-                    };
-
-                    let (c1, c2) = match mode {
-                        FilterMode::None => (
-                            Color32::from_rgb(80, 80, 80),
-                            Color32::from_rgb(60, 60, 60),
-                        ),
-                        FilterMode::Style1 => (
-                            Color32::from_rgb(255, 60, 180),
-                            Color32::from_rgb(0, 220, 255),
-                        ),
-                        FilterMode::Style2 => (
-                            Color32::from_rgb(210, 160, 100),
-                            Color32::from_rgb(140, 90, 50),
-                        ),
-                        FilterMode::Amber => (
-                            Color32::from_rgb(255, 170, 40),
-                            Color32::from_rgb(180, 90, 20),
-                        ),
-                        FilterMode::Film1 => (
-                            Color32::from_rgb(255, 230, 150),
-                            Color32::from_rgb(100, 180, 240),
-                        ),
-                        FilterMode::Fresh => (
-                            Color32::from_rgb(130, 230, 200),
-                            Color32::from_rgb(70, 160, 200),
-                        ),
-                        FilterMode::Film2 => (
-                            Color32::from_rgb(255, 190, 180),
-                            Color32::from_rgb(200, 130, 150),
-                        ),
-                        FilterMode::Cool => (
-                            Color32::from_rgb(80, 160, 255),
-                            Color32::from_rgb(40, 80, 180),
-                        ),
-                        FilterMode::Warm => (
-                            Color32::from_rgb(255, 140, 60),
-                            Color32::from_rgb(200, 70, 30),
-                        ),
-                    };
-
-                    ui.painter().rect_filled(thumb_rect, Rounding::same(6.0_f32), c1);
-                    let sub_rect = Rect::from_min_max(
-                        Pos2::new(thumb_rect.left(), thumb_rect.center().y),
-                        thumb_rect.max,
-                    );
-                    ui.painter().rect_filled(sub_rect, Rounding::same(6.0_f32), c2);
-                    ui.painter().rect_stroke(thumb_rect, Rounding::same(6.0_f32), stroke);
-
-                    ui.painter().text(
-                        Pos2::new(rect.center().x, rect.max.y - 8.0_f32),
-                        Align2::CENTER_CENTER,
-                        label,
-                        FontId::proportional(10.5_f32),
-                        if is_active {
-                            theme.brand_green
-                        } else {
-                            theme.text02
-                        },
-                    );
-
-                    if response.clicked() {
                         state.filter_mode = mode;
-                        let _ = ctrl.set_filter(mode);
-                    }
-
-                    col += 1;
-                    if col % 4 == 0 {
-                        ui.end_row();
                     }
                 }
-            });
-    });
+            }
+        });
 }
 
 // ============================================================================
@@ -735,53 +948,59 @@ fn render_more_tab<T: UvcControlTransport>(
     // ------------------------------------------------------------------------
     // Card 1: `Gesture`
     // ------------------------------------------------------------------------
-    ins_card(ui, theme, |ui| {
-        if ins_switch_row(ui, "Gesture", None, &mut state.enable_all_gestures, true, theme) {
+    section(ui, theme, |ui| {
+        if setting_toggle(
+            ui,
+            "Gesture controls",
+            None,
+            &mut state.enable_all_gestures,
+            true,
+            theme,
+        ) {
             let _ = ctrl.set_all_gestures_enabled(state.enable_all_gestures);
         }
 
         ui.add_space(4.0_f32);
 
-        let tracking_label = if ctrl.capabilities().support_ptz_drag {
-            "AI Tracking"
-        } else {
-            "Auto Framing"
-        };
-        if ins_checkbox_row(
-            ui,
-            tracking_label,
-            Some("✋"),
-            None,
-            &mut state.use_gesture_palm,
-            state.enable_all_gestures,
-            theme,
-        ) {
-            let _ = ctrl.set_gesture_enabled(Gesture::Palm, state.use_gesture_palm);
-        }
+        ui.indent("gesture_actions", |ui| {
+            let tracking_label = if ctrl.capabilities().support_ptz_drag {
+                "Toggle tracking with palm"
+            } else {
+                "Toggle framing with palm"
+            };
+            if setting_toggle(
+                ui,
+                tracking_label,
+                Some("Show an open palm to toggle tracking."),
+                &mut state.use_gesture_palm,
+                state.enable_all_gestures,
+                theme,
+            ) {
+                let _ = ctrl.set_gesture_enabled(Gesture::Palm, state.use_gesture_palm);
+            }
 
-        if ins_checkbox_row(
-            ui,
-            "Whiteboard",
-            Some("✌"),
-            None,
-            &mut state.use_gesture_v,
-            state.enable_all_gestures,
-            theme,
-        ) {
-            let _ = ctrl.set_gesture_enabled(Gesture::VShape, state.use_gesture_v);
-        }
+            if setting_toggle(
+                ui,
+                "Open whiteboard with V",
+                Some("Show a V sign to toggle Whiteboard mode."),
+                &mut state.use_gesture_v,
+                state.enable_all_gestures,
+                theme,
+            ) {
+                let _ = ctrl.set_gesture_enabled(Gesture::VShape, state.use_gesture_v);
+            }
 
-        if ins_checkbox_row(
-            ui,
-            "Zoom",
-            Some("👆"),
-            None,
-            &mut state.use_gesture_l,
-            state.enable_all_gestures,
-            theme,
-        ) {
-            let _ = ctrl.set_gesture_enabled(Gesture::LShape, state.use_gesture_l);
-        }
+            if setting_toggle(
+                ui,
+                "Zoom with L shape",
+                Some("Make an L shape to control zoom."),
+                &mut state.use_gesture_l,
+                state.enable_all_gestures,
+                theme,
+            ) {
+                let _ = ctrl.set_gesture_enabled(Gesture::LShape, state.use_gesture_l);
+            }
+        });
     });
 
     ui.add_space(10.0_f32);
@@ -789,48 +1008,33 @@ fn render_more_tab<T: UvcControlTransport>(
     // ------------------------------------------------------------------------
     // Card 2: `Audio Mode`
     // ------------------------------------------------------------------------
-    ins_card(ui, theme, |ui| {
-        ins_section_header(ui, "Audio Mode", theme, None);
+    section(ui, theme, |ui| {
+        ins_section_header(ui, "Audio", theme);
         ui.add_space(6.0_f32);
 
         if ctrl.capabilities().support_audio_capture_mode {
             let mut modes = vec![
-                (AudioCaptureMode::VoiceFocus, "Voice Focus"),
-                (AudioCaptureMode::VoiceSuppression, "Voice Suppression"),
-                (AudioCaptureMode::MusicBalance, "Music Balance"),
+                (AudioCaptureMode::VoiceFocus, "Voice focus"),
+                (AudioCaptureMode::VoiceSuppression, "Voice suppression"),
+                (AudioCaptureMode::MusicBalance, "Music balance"),
             ];
             if ctrl.capabilities().support_sound_wall {
-                modes.push((AudioCaptureMode::SoundWall, "Sound Wall"));
+                modes.push((AudioCaptureMode::SoundWall, "Sound wall"));
             }
 
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.25_f32, theme.text03);
+            ui.spacing_mut().interact_size.y = 30.0;
             for (mode, label) in modes {
-                let is_selected = state.audio_capture_mode == mode;
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0_f32), Sense::click());
-
-                ui.painter().text(
-                    Pos2::new(rect.left(), rect.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(13.0_f32),
-                    if is_selected { theme.text01 } else { theme.text02 },
-                );
-
-                let radio_center = Pos2::new(rect.right() - 10.0_f32, rect.center().y);
-                if is_selected {
-                    ui.painter().circle_stroke(radio_center, 7.0_f32, Stroke::new(1.5_f32, theme.brand_green));
-                    ui.painter().circle_filled(radio_center, 4.0_f32, theme.brand_green);
-                } else {
-                    ui.painter().circle_stroke(radio_center, 7.0_f32, Stroke::new(1.0_f32, theme.border02));
-                }
-
-                if response.clicked() {
-                    state.audio_capture_mode = mode;
+                if ui
+                    .radio_value(&mut state.audio_capture_mode, mode, label)
+                    .changed()
+                {
                     let _ = ctrl.set_audio_capture_mode(mode);
                 }
             }
-        } else if ins_switch_row(
+        } else if setting_toggle(
             ui,
-            "AI Audio Noise Reduction",
+            "Noise reduction",
             None,
             &mut state.audio_denoise,
             true,
@@ -845,25 +1049,36 @@ fn render_more_tab<T: UvcControlTransport>(
     // ------------------------------------------------------------------------
     // Card 3: `Other Settings`
     // ------------------------------------------------------------------------
-    ins_card(ui, theme, |ui| {
-        ins_section_header(ui, "Other Settings", theme, None);
+    section(ui, theme, |ui| {
+        ins_section_header(ui, "Orientation", theme);
         ui.add_space(6.0_f32);
 
-        if ins_checkbox_row(ui, "Horizontal Flip", None, None, &mut state.horizontal_mirror, true, theme) {
+        if setting_toggle(
+            ui,
+            "Mirror horizontally",
+            None,
+            &mut state.horizontal_mirror,
+            true,
+            theme,
+        ) {
             let _ = ctrl.set_horizontal_mirror(state.horizontal_mirror);
         }
 
         if ctrl.capabilities().support_mirror_vertically {
-            if ins_checkbox_row(ui, "Vertical Flip", None, None, &mut state.vertical_mirror, true, theme) {
+            if setting_toggle(
+                ui,
+                "Mirror vertically",
+                None,
+                &mut state.vertical_mirror,
+                true,
+                theme,
+            ) {
                 let _ = ctrl.set_vertical_mirror(state.vertical_mirror);
             }
         }
 
         if ctrl.capabilities().support_smart_adjustment {
-            if ins_checkbox_row(
-                ui,
-                "Smart Adjustment",
-                None,
+            if setting_toggle(ui, "Smart adjustment",
                 Some("Automatically search for your head within a small range and adjust to the optimal angle."),
                 &mut state.smart_adjustment,
                 true,
@@ -875,10 +1090,9 @@ fn render_more_tab<T: UvcControlTransport>(
 
         if ctrl.capabilities().support_horizontal_correction {
             let enabled = !state.format_preset.is_4k();
-            if ins_checkbox_row(
+            if setting_toggle(
                 ui,
-                "Horizontal Correction",
-                None,
+                "Level horizon",
                 Some("Keep the horizon level automatically."),
                 &mut state.horizontal_correction,
                 enabled,
@@ -889,15 +1103,13 @@ fn render_more_tab<T: UvcControlTransport>(
         }
 
         if ctrl.capabilities().support_roll_adjustment {
-            if ins_slider_f32(
+            if setting_slider(
                 ui,
-                Some("Horizontal fine-tuning"),
+                "Horizon angle",
                 &mut state.roll_deg,
-                -1.0_f32,
-                1.0_f32,
-                0.1_f32,
-                1,
-                "°",
+                -1.0..=1.0,
+                0.1,
+                |v| format!("{v:.1}°"),
                 true,
                 theme,
             ) {
@@ -911,32 +1123,32 @@ fn render_more_tab<T: UvcControlTransport>(
     // ------------------------------------------------------------------------
     // Card 4: `Compatibility Settings`
     // ------------------------------------------------------------------------
-    ins_card(ui, theme, |ui| {
-        ins_section_header(ui, "Compatibility Settings", theme, None);
+    section(ui, theme, |ui| {
+        ins_section_header(ui, "Video formats", theme);
         ui.add_space(6.0_f32);
 
-        if ins_checkbox_row(
+        if setting_toggle(
             ui,
-            "Portrait Resolution and High Frame Rate",
-            None,
+            "Portrait & 60 fps",
             Some("Unlock 60fps high frame rate and 9:16 portrait resolution in UVC."),
             &mut state.vertical_resolution_mode,
             !state.is_recording,
             theme,
         ) {
-            let _ = ctrl.set_vertical_screen(state.vertical_resolution_mode);
-            if !state.vertical_resolution_mode
+            if let Err(error) = ctrl.set_vertical_screen(state.vertical_resolution_mode) {
+                state.vertical_resolution_mode = !state.vertical_resolution_mode;
+                state.show_toast(format!("Couldn't change portrait and 60 fps support: {error}"), true);
+            } else if !state.vertical_resolution_mode
                 && (state.format_preset.is_vertical() || state.format_preset.fps() > 30)
             {
-                state.format_preset = crate::state::VideoFormatPreset::Fhd1080p30;
+                state.format_preset = CaptureFormat::default();
             }
         }
 
         if state.vertical_resolution_mode && ctrl.model() == CameraModel::Link {
-            if ins_checkbox_row(
+            if setting_toggle(
                 ui,
                 "Lock vertical shot",
-                None,
                 Some("Lock gimbal at 90° in vertical shooting mode."),
                 &mut state.forced_vertical_lock,
                 true,
@@ -947,20 +1159,23 @@ fn render_more_tab<T: UvcControlTransport>(
         }
 
         if ctrl.model() != CameraModel::Link {
-            if ins_checkbox_row(
+            if setting_toggle(
                 ui,
-                "Enable Low Resolution",
-                None,
+                "Allow 360p",
                 Some("Allow 360p resolution selection."),
                 &mut state.low_resolution_mode,
                 !state.is_recording,
                 theme,
             ) {
-                let _ = ctrl.set_low_resolution(state.low_resolution_mode);
-                if state.low_resolution_mode {
-                    state.format_preset = crate::state::VideoFormatPreset::Sd360p30;
+                if let Err(error) = ctrl.set_low_resolution(state.low_resolution_mode) {
+                    state.low_resolution_mode = !state.low_resolution_mode;
+                    state.show_toast(format!("Couldn't change 360p support: {error}"), true);
                 } else {
-                    state.format_preset = crate::state::VideoFormatPreset::Fhd1080p30;
+                    state.format_preset = if state.low_resolution_mode {
+                        CaptureFormat::new(640, 360, 30)
+                    } else {
+                        CaptureFormat::default()
+                    };
                 }
             }
         }
@@ -971,27 +1186,50 @@ fn render_more_tab<T: UvcControlTransport>(
     // ------------------------------------------------------------------------
     // Card 5: `Device Info & Factory Reset`
     // ------------------------------------------------------------------------
-    ins_card(ui, theme, |ui| {
-        ins_section_header(ui, "Device Info", theme, None);
+    section(ui, theme, |ui| {
+        ins_section_header(ui, "Device information", theme);
         ui.add_space(6.0_f32);
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Firmware version").size(12.0_f32).color(theme.text02));
+            ui.label(
+                RichText::new("Firmware version")
+                    .size(12.0_f32)
+                    .color(theme.text02),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(&state.device_info.firmware_version).size(12.0_f32).color(theme.text01));
+                ui.label(
+                    RichText::new(&state.device_info.firmware_version)
+                        .size(12.0_f32)
+                        .color(theme.text01),
+                );
             });
         });
         ui.add_space(3.0_f32);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Serial number").size(12.0_f32).color(theme.text02));
+            ui.label(
+                RichText::new("Serial number")
+                    .size(12.0_f32)
+                    .color(theme.text02),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(&state.device_info.serial_number).size(12.0_f32).color(theme.text01));
+                ui.label(
+                    RichText::new(&state.device_info.serial_number)
+                        .size(12.0_f32)
+                        .color(theme.text01),
+                );
             });
         });
 
         ui.add_space(10.0_f32);
         ui.vertical_centered_justified(|ui| {
-            if ui.button(RichText::new("Factory reset").size(13.0_f32).color(theme.text02)).clicked() {
+            if ui
+                .button(
+                    RichText::new("Factory reset")
+                        .size(13.0_f32)
+                        .color(theme.text02),
+                )
+                .clicked()
+            {
                 state.show_factory_reset_pop = true;
             }
         });
@@ -1002,121 +1240,156 @@ fn render_more_tab<T: UvcControlTransport>(
 // Specialized Widgets
 // ============================================================================
 
-/// 128×128 Circular Gimbal Joystick / D-Pad (`DefControlPanel.qml`).
+fn arrow_step(ui: &Ui, response: &egui::Response) -> Vec2 {
+    if !response.has_focus() {
+        return Vec2::ZERO;
+    }
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            response.id,
+            egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        )
+    });
+    ui.input_mut(|input| {
+        let mut step = Vec2::ZERO;
+        for (key, direction) in [
+            (egui::Key::ArrowLeft, Vec2::new(-1.0, 0.0)),
+            (egui::Key::ArrowRight, Vec2::new(1.0, 0.0)),
+            (egui::Key::ArrowUp, Vec2::new(0.0, -1.0)),
+            (egui::Key::ArrowDown, Vec2::new(0.0, 1.0)),
+        ] {
+            if input.consume_key(egui::Modifiers::NONE, key) {
+                step += direction;
+            }
+        }
+        step
+    })
+}
+
 fn render_joystick_pad<T: UvcControlTransport>(
     ui: &mut Ui,
     state: &mut CameraAppState,
     ctrl: &mut Insta360CameraController<T>,
+    size: f32,
     theme: &InsTheme,
 ) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(128.0_f32), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+    let response =
+        response.on_hover_text("Drag to pan and tilt, or focus the pad and use the arrow keys.");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            "Pan and tilt with arrow keys",
+        )
+    });
+    let scale = size / 128.0;
     let center = rect.center();
     let painter = ui.painter();
+    painter.circle_filled(center, 62.0 * scale, theme.bg03);
+    let edge = if response.has_focus() {
+        theme.brand_text
+    } else {
+        theme.border02
+    };
+    painter.circle_stroke(center, 62.0 * scale, Stroke::new(1.0_f32, edge));
+    for outward in [Vec2::UP, Vec2::DOWN, Vec2::LEFT, Vec2::RIGHT] {
+        let tip = center + outward * 49.0 * scale;
+        let base = tip - outward * 4.0;
+        let side = Vec2::new(outward.y, -outward.x) * 4.0;
+        let stroke = Stroke::new(1.7_f32, theme.text02);
+        painter.line_segment([base + side, tip], stroke);
+        painter.line_segment([tip, base - side], stroke);
+    }
 
-    // Outer circle
-    painter.circle_filled(center, 63.0_f32, theme.bg03);
-    painter.circle_stroke(center, 63.0_f32, Stroke::new(1.0_f32, theme.border02));
-
-    // Inner ring
-    painter.circle_stroke(center, 38.0_f32, Stroke::new(1.0_f32, theme.border02));
-
-    // Directional chevrons
-    let chev_font = FontId::proportional(12.0_f32);
-    painter.text(Pos2::new(center.x, center.y - 48.0_f32), Align2::CENTER_CENTER, "▲", chev_font.clone(), theme.text03);
-    painter.text(Pos2::new(center.x, center.y + 48.0_f32), Align2::CENTER_CENTER, "▼", chev_font.clone(), theme.text03);
-    painter.text(Pos2::new(center.x - 48.0_f32, center.y), Align2::CENTER_CENTER, "◀", chev_font.clone(), theme.text03);
-    painter.text(Pos2::new(center.x + 48.0_f32, center.y), Align2::CENTER_CENTER, "▶", chev_font, theme.text03);
-
-    // Draggable Center Knob with continuous velocity (`DefControlPanel.qml` + `CameraInsta::movePanTilt`)
-    let mut knob_pos = center;
-    let is_holding = response.dragged() || response.is_pointer_button_down_on();
-
-    if is_holding {
-        state.joystick_dragging = true;
-        if let Some(ptr) = response.interact_pointer_pos() {
-            let diff = ptr - center;
-            let offset = if diff.length() > 38.0_f32 {
-                diff.normalized() * 38.0_f32
-            } else {
-                diff
+    let mut knob = center;
+    let key_step = arrow_step(ui, &response);
+    let drag = response.dragged() || response.is_pointer_button_down_on();
+    if drag {
+        if let Some(pos) = response.interact_pointer_pos() {
+            response.request_focus();
+            let offset = pos - center;
+            knob += offset.normalized() * offset.length().min(35.0 * scale);
+            let velocity = |axis: f32| -> (u8, i8) {
+                if axis.abs() < 8.0 {
+                    return (0, 0);
+                }
+                let speed = (1.0 + 6.0 * ((axis.abs() - 8.0) / 30.0).min(1.0)).round() as u8;
+                (speed, axis.signum() as i8)
             };
-            knob_pos = center + offset;
-
-            let deadzone = 8.0_f32;
-            let (pan_speed, pan_dir) = if diff.x.abs() > deadzone {
-                let norm = ((diff.x.abs() - deadzone) / 30.0_f32).clamp(0.0_f32, 1.0_f32);
-                let spd = ((norm * 6.0_f32 + 1.0_f32).round() as u8).clamp(1, 7);
-                let dir = if diff.x > 0.0_f32 { 1i8 } else { -1i8 };
-                (spd, dir)
-            } else {
-                (0u8, 0i8)
-            };
-
-            let (tilt_speed, tilt_dir) = if diff.y.abs() > deadzone {
-                let norm = ((diff.y.abs() - deadzone) / 30.0_f32).clamp(0.0_f32, 1.0_f32);
-                let spd = ((norm * 6.0_f32 + 1.0_f32).round() as u8).clamp(1, 7);
-                // Screen Y < 0 (up) -> tilt_dir = -1 (0xff); Screen Y > 0 (down) -> tilt_dir = 1 (0x01)
-                let dir = if diff.y > 0.0_f32 { 1i8 } else { -1i8 };
-                (spd, dir)
-            } else {
-                (0u8, 0i8)
-            };
-
-            // Update visual preview angles smoothly for simulator
-            state.pan_deg = (state.pan_deg + (pan_dir as f32) * (pan_speed as f32) * 0.12_f32).clamp(-130.0_f32, 130.0_f32);
-            state.tilt_deg = (state.tilt_deg - (tilt_dir as f32) * (tilt_speed as f32) * 0.12_f32).clamp(-90.0_f32, 90.0_f32);
-
-            let cmd = (pan_speed, pan_dir, tilt_speed, tilt_dir);
+            let (ps, pd) = velocity(offset.x);
+            let (ts, td) = velocity(offset.y);
+            let cmd = (ps, pd, ts, td);
+            state.joystick_dragging = true;
             let can_send = state
                 .last_ptz_send_time
-                .map(|t| t.elapsed().as_millis() >= 70)
-                .unwrap_or(true);
+                .is_none_or(|t| t.elapsed().as_millis() >= 70);
             if cmd != state.last_ptz_cmd && (can_send || cmd == (0, 0, 0, 0)) {
+                state.ptz_presets.cancel_recall();
                 state.nudge_stop_at = None;
-                let _ = ctrl.set_pantilt_relative_ext(pan_speed, pan_dir, tilt_speed, tilt_dir);
+                let _ = ctrl.set_pantilt_relative_ext(ps, pd, ts, td);
                 state.last_ptz_cmd = cmd;
                 state.last_ptz_send_time = Some(std::time::Instant::now());
             }
         }
-    } else if response.clicked() {
-        // Short click on one of the 4 directional sectors (`DefControlPanel.qml` `addPanTilt`)
-        if let Some(ptr) = response.interact_pointer_pos() {
-            let diff = ptr - center;
-            if diff.length() > 10.0_f32 {
-                let (pan_speed, pan_dir, tilt_speed, tilt_dir) = if diff.x.abs() >= diff.y.abs() {
-                    let dir = if diff.x > 0.0_f32 { 1i8 } else { -1i8 };
-                    state.pan_deg = (state.pan_deg + (dir as f32) * 1.5_f32).clamp(-130.0_f32, 130.0_f32);
-                    (4u8, dir, 0u8, 0i8)
-                } else {
-                    let dir = if diff.y > 0.0_f32 { 1i8 } else { -1i8 };
-                    state.tilt_deg = (state.tilt_deg - (dir as f32) * 1.5_f32).clamp(-90.0_f32, 90.0_f32);
-                    (0u8, 0i8, 4u8, dir)
-                };
-                let _ = ctrl.set_pantilt_relative_ext(pan_speed, pan_dir, tilt_speed, tilt_dir);
-                state.last_ptz_cmd = (pan_speed, pan_dir, tilt_speed, tilt_dir);
-                state.nudge_stop_at =
-                    Some(std::time::Instant::now() + std::time::Duration::from_millis(120));
+    } else if state.joystick_dragging {
+        state.joystick_dragging = false;
+        if state.last_ptz_cmd != (0, 0, 0, 0) {
+            let _ = ctrl.stop_pantilt_relative();
+            state.last_ptz_cmd = (0, 0, 0, 0);
+            if let Ok((pan, tilt)) = ctrl.get_pantilt_absolute() {
+                state.pan_deg = pan as f32 / 3600.0;
+                state.tilt_deg = tilt as f32 / 3600.0;
             }
         }
-    } else if state.joystick_dragging {
-        // Released drag: immediately stop gimbal movement (`[0, 1, 0, 1]`)
-        state.joystick_dragging = false;
-        let _ = ctrl.stop_pantilt_relative();
-        state.last_ptz_cmd = (0, 0, 0, 0);
-        if let Ok((pan_arc, tilt_arc)) = ctrl.get_pantilt_absolute() {
-            state.pan_deg = (pan_arc as f32 / 3600.0_f32).clamp(-130.0_f32, 130.0_f32);
-            state.tilt_deg = (tilt_arc as f32 / 3600.0_f32).clamp(-90.0_f32, 90.0_f32);
+    } else {
+        // A quick click may arrive with press and release in the same frame.
+        let step = if response.clicked() {
+            response.interact_pointer_pos().map_or(key_step, |p| {
+                let v = p - center;
+                if v.length() < 10.0 {
+                    Vec2::ZERO
+                } else if v.x.abs() > v.y.abs() {
+                    Vec2::new(v.x.signum(), 0.0)
+                } else {
+                    Vec2::new(0.0, v.y.signum())
+                }
+            })
+        } else {
+            key_step
+        };
+        if step != Vec2::ZERO {
+            let cmd = (
+                if step.x == 0.0 { 0 } else { 4 },
+                step.x as i8,
+                if step.y == 0.0 { 0 } else { 4 },
+                step.y as i8,
+            );
+            state.ptz_presets.cancel_recall();
+            let _ = ctrl.set_pantilt_relative_ext(cmd.0, cmd.1, cmd.2, cmd.3);
+            state.last_ptz_cmd = cmd;
+            let duration = std::time::Duration::from_millis(120);
+            state.nudge_stop_at = Some(std::time::Instant::now() + duration);
+            ui.ctx().request_repaint_after(duration);
         }
     }
-
-    let knob_stroke = if response.dragged() || response.hovered() {
-        Stroke::new(1.5_f32, theme.brand_green)
+    let grip = if drag || response.has_focus() {
+        theme.brand_text
     } else {
-        Stroke::new(1.0_f32, theme.border02)
+        theme.text02
     };
-    painter.circle_filled(knob_pos, 20.0_f32, theme.bg04);
-    painter.circle_stroke(knob_pos, 20.0_f32, knob_stroke);
-    painter.circle_filled(knob_pos, 3.0_f32, if response.dragged() { theme.brand_green } else { theme.text03 });
+    painter.circle_filled(knob + Vec2::new(0.0, 2.0), 22.0 * scale, theme.border01);
+    painter.circle_filled(knob, 22.0 * scale, theme.bg04);
+    painter.circle_stroke(knob, 22.0 * scale, Stroke::new(1.0_f32, theme.border02));
+    for x in [-1.0, 0.0, 1.0] {
+        for y in [-1.0, 0.0, 1.0] {
+            painter.circle_filled(knob + Vec2::new(x, y) * 4.0, 1.15, grip);
+        }
+    }
 }
 
 /// 168×128 Viewport Crop Box (`bottomPic` / `selectPic`) for Link 2C fixed lens.
@@ -1126,27 +1399,33 @@ fn render_viewport_crop_box<T: UvcControlTransport>(
     ctrl: &mut Insta360CameraController<T>,
     theme: &InsTheme,
 ) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(168.0_f32, 128.0_f32), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(142.0, 104.0), Sense::click_and_drag());
+    let response =
+        response.on_hover_text("Zoom in, then drag or use the arrow keys to move the crop.");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Move crop with arrow keys")
+    });
+    let key_step = arrow_step(ui, &response);
+    if response.is_pointer_button_down_on() {
+        response.request_focus();
+    }
     let painter = ui.painter();
 
-    // Outer frame
-    painter.rect_filled(rect, Rounding::same(6.0_f32), theme.bg03);
-    painter.rect_stroke(rect, Rounding::same(6.0_f32), Stroke::new(1.0_f32, theme.border02));
+    painter.rect_filled(rect, 8.0, theme.bg03);
+    let edge = if response.has_focus() {
+        theme.brand_text
+    } else {
+        theme.border02
+    };
+    painter.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, edge));
 
-    if state.zoom_x <= 1.01_f32 {
+    if state.zoom_x <= 1.01 {
         painter.text(
-            Pos2::new(rect.center().x, rect.center().y - 10.0_f32),
+            rect.center(),
             Align2::CENTER_CENTER,
-            "⛶",
-            FontId::proportional(22.0_f32),
-            theme.text03,
-        );
-        painter.text(
-            Pos2::new(rect.center().x, rect.center().y + 12.0_f32),
-            Align2::CENTER_CENTER,
-            "Displayed maximum range",
-            FontId::proportional(11.0_f32),
-            theme.text03,
+            "Full frame",
+            FontId::proportional(13.0),
+            theme.text02,
         );
     } else {
         let crop_w = rect.width() / state.zoom_x;
@@ -1156,8 +1435,8 @@ fn render_viewport_crop_box<T: UvcControlTransport>(
         let min_cy = rect.top() + crop_h * 0.5_f32;
         let max_cy = rect.bottom() - crop_h * 0.5_f32;
 
-        if response.dragged() {
-            let delta = response.drag_delta();
+        if response.dragged() || key_step != Vec2::ZERO {
+            let delta = response.drag_delta() + key_step * 5.0;
             let span_x = (max_cx - min_cx).max(1.0_f32);
             let span_y = (max_cy - min_cy).max(1.0_f32);
             state.host_ptz_x = (state.host_ptz_x + delta.x / span_x).clamp(0.0_f32, 1.0_f32);
@@ -1193,84 +1472,358 @@ fn render_zoom_rocker<T: UvcControlTransport>(
     ui: &mut Ui,
     state: &mut CameraAppState,
     ctrl: &mut Insta360CameraController<T>,
+    compact: bool,
     theme: &InsTheme,
 ) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(52.0_f32, 124.0_f32), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, Rounding::same(8.0_f32), theme.bg03);
-    painter.rect_stroke(rect, Rounding::same(8.0_f32), Stroke::new(1.0_f32, theme.border02));
-
-    let mut rocker_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    rocker_ui.vertical_centered(|ui| {
-        ui.add_space(2.0_f32);
-        // [ + ]
-        if ui
-            .add_sized(
-                Vec2::new(48.0_f32, 34.0_f32),
-                egui::Button::new(RichText::new("+").size(18.0_f32).strong().color(theme.text01)).frame(false),
-            )
-            .clicked()
-        {
-            state.zoom_x = (state.zoom_x + 0.1_f32).min(4.0_f32);
-            state.apply_manual_zoom(ctrl);
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(50.0, if compact { 96.0 } else { 128.0 }),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 25.0, theme.bg03);
+    ui.painter()
+        .rect_stroke(rect, 25.0, Stroke::new(1.0_f32, theme.border02));
+    let mut controls = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(4.0))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    controls.spacing_mut().item_spacing.y = 0.0;
+    let button_height = if compact { 32.0 } else { 40.0 };
+    let value_height = controls.available_height() - 2.0 * button_height;
+    for (delta, symbol, hint) in [(0.1, "+", "Zoom in"), (-0.1, "-", "Zoom out")] {
+        if delta < 0.0 {
+            let (value, _) =
+                controls.allocate_exact_size(Vec2::new(42.0, value_height), Sense::hover());
+            for y in [value.top(), value.bottom()] {
+                controls.painter().hline(
+                    value.shrink(6.0).x_range(),
+                    y,
+                    Stroke::new(1.0_f32, theme.border02),
+                );
+            }
+            controls.painter().text(
+                value.center(),
+                Align2::CENTER_CENTER,
+                format!("{:.1}x", state.zoom_x),
+                FontId::proportional(14.0),
+                theme.text01,
+            );
         }
-
-        ui.add_space(8.0_f32);
-
-        // Center zoom label
-        let zoom_color = if state.zoom_x > 1.01_f32 {
-            theme.brand_green
-        } else {
-            theme.text01
-        };
-        ui.label(RichText::new(format!("{:.1}x", state.zoom_x)).size(13.0_f32).strong().color(zoom_color));
-
-        ui.add_space(8.0_f32);
-
-        // [ - ]
-        if ui
-            .add_sized(
-                Vec2::new(48.0_f32, 34.0_f32),
-                egui::Button::new(RichText::new("−").size(18.0_f32).strong().color(theme.text01)).frame(false),
-            )
-            .clicked()
-        {
-            state.zoom_x = (state.zoom_x - 0.1_f32).max(1.0_f32);
-            state.apply_manual_zoom(ctrl);
+        let next = (state.zoom_x + delta).clamp(1.0, 4.0);
+        let enabled = next != state.zoom_x;
+        let button = egui::Button::new(RichText::new(symbol).size(20.0))
+            .sense(if enabled { Sense::click() } else { Sense::hover() })
+            .frame(false)
+            .min_size(Vec2::new(42.0, button_height));
+        let response = controls
+            .add_enabled(enabled, button)
+            .on_hover_text(hint);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), hint)
+        });
+        if response.clicked() {
+            state.set_manual_zoom(ctrl, next);
         }
-    });
+    }
 }
 
-/// Renders the camera's preset slots and returns the selected action.
+/// A single focusable target covers the preview and caption. The separate menu
+/// in the caption stays available when recall is temporarily disabled.
+fn preset_card(
+    ui: &mut Ui,
+    width: f32,
+    name: &str,
+    texture: Option<egui::TextureId>,
+    selected: bool,
+    compact: bool,
+    theme: &InsTheme,
+) -> egui::Response {
+    let image_height = (width * 9.0 / 16.0).round();
+    // Dense grids leave the entire thumbnail visible; the menu hit area also
+    // covers the bottom corner of the image above its caption.
+    let caption_height = if compact && width < 100.0 { 18.0 } else { 28.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, image_height + caption_height),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, name)
+    });
+    let image_rect = Rect::from_min_size(rect.min, Vec2::new(width, image_height));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 7.0, theme.bg03);
+    if let Some(texture) = texture {
+        let rounding = Rounding {
+            nw: 7.0,
+            ne: 7.0,
+            sw: 0.0,
+            se: 0.0,
+        };
+        egui::Image::new((texture, image_rect.size()))
+            .rounding(rounding)
+            .paint_at(ui, image_rect);
+    } else {
+        let mut center = image_rect.center();
+        if !compact {
+            let mark = Rect::from_center_size(center - Vec2::new(0.0, 9.0), Vec2::new(26.0, 17.0));
+            let stroke = Stroke::new(1.3_f32, theme.text03);
+            painter.rect_stroke(mark, 3.0, stroke);
+            let tip = mark.center() + Vec2::new(-1.0, 2.5);
+            painter.line_segment([tip - Vec2::new(3.0, 3.0), tip], stroke);
+            painter.line_segment([tip, tip + Vec2::new(6.0, -6.0)], stroke);
+            center.y += 12.0;
+        }
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            "Saved",
+            FontId::proportional(12.0),
+            theme.text02,
+        );
+    }
+    let color = if selected {
+        theme.brand_text
+    } else {
+        theme.text01
+    };
+    let galley = egui::WidgetText::from(RichText::new(name).size(12.0).color(color)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (width - if compact { 30.0 } else { 37.0 }).max(12.0),
+        egui::TextStyle::Button,
+    );
+    painter.galley(
+        Pos2::new(
+            rect.left() + if compact { 5.0 } else { 7.0 },
+            image_rect.bottom() + (caption_height - galley.size().y) / 2.0,
+        ),
+        galley,
+        color,
+    );
+    let edge = if response.has_focus() || selected {
+        Stroke::new(2.0_f32, theme.brand_text)
+    } else if response.hovered() {
+        Stroke::new(1.5_f32, theme.text02)
+    } else {
+        Stroke::new(1.0_f32, theme.border02)
+    };
+    painter.rect_stroke(rect, 7.0, edge);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn preset_card_menu(
+    ui: &mut Ui,
+    card: Rect,
+    name: &str,
+    compact: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
+    let side = if compact { 24.0 } else { 28.0 };
+    let rect = Rect::from_min_max(card.right_bottom() - Vec2::splat(side), card.max);
+    let mut menu = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    menu.spacing_mut().button_padding = Vec2::ZERO;
+    let button = egui::Button::new("...").frame(false).min_size(rect.size());
+    let response = egui::menu::menu_custom_button(&mut menu, button, contents).response;
+    let hint = format!("Options for {name}");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &hint));
+    response.on_hover_text(hint);
+}
+
+fn preset_name_id(slot: usize) -> egui::Id {
+    egui::Id::new(("preset.name", slot))
+}
+
+fn rename_position(
+    ui: &mut Ui,
+    presets: &mut PtzPresets,
+    slot: usize,
+    theme: &InsTheme,
+) -> Option<(usize, PresetAction)> {
+    ui.horizontal(|ui| {
+        if let Some(texture) = presets.thumbnail(slot, ui.ctx()) {
+            ui.add(egui::Image::new((texture.id(), Vec2::new(48.0, 27.0))).rounding(4.0));
+        }
+        ui.heading(
+            RichText::new(format!("Rename preset {}", slot + 1))
+                .size(15.0)
+                .color(theme.text01),
+        );
+    });
+    let (_, name) = presets.rename.as_mut()?;
+    let field = ui.add(
+        TextEdit::singleline(name)
+            .id(preset_name_id(slot))
+            .desired_width(f32::INFINITY)
+            .margin(egui::Margin::symmetric(8.0, 6.0))
+            .hint_text("Preset name")
+            .char_limit(64),
+    );
+    let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let escape = ui.is_enabled()
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let can_save = !name.trim().is_empty();
+    ui.add_space(4.0);
+    let (save, cancel) = ui
+        .allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 30.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                let save = ui
+                    .add_enabled(
+                        can_save,
+                        egui::Button::new(RichText::new("Save").color(theme.brand_text))
+                            .fill(theme.brand_light)
+                            .stroke(Stroke::new(1.0_f32, theme.brand_text))
+                            .min_size(Vec2::new(64.0, 30.0)),
+                    )
+                    .clicked();
+                let cancel = ui
+                    .add(egui::Button::new("Cancel").min_size(Vec2::new(64.0, 30.0)))
+                    .clicked();
+                (save, cancel)
+            },
+        )
+        .inner;
+    if escape || cancel {
+        presets.rename = None;
+    } else if can_save && (save || enter) {
+        return Some((slot, PresetAction::Rename(name.trim().to_owned())));
+    }
+    None
+}
+
+/// The primary action uses the first free slot. The Slots menu also exposes
+/// every free hardware slot, including gaps left by another controller.
+fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str) {
+    if ui
+        .add_enabled(presets.can_rename(), egui::Button::new("Rename"))
+        .clicked()
+    {
+        presets.rename = Some((slot, name.to_owned()));
+        presets.confirm_delete = None;
+        ui.close_menu();
+        let id = preset_name_id(slot);
+        ui.memory_mut(|memory| memory.request_focus(id));
+        let mut edit = egui::text_edit::TextEditState::default();
+        edit.cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(name.chars().count()),
+            )));
+        edit.store(ui.ctx(), id);
+    }
+    if ui
+        .add_enabled(presets.can_edit_slots(), egui::Button::new("Delete"))
+        .clicked()
+    {
+        presets.confirm_delete = Some(slot);
+        presets.rename = None;
+        ui.close_menu();
+    }
+}
+
 fn render_ptz_presets<T: UvcControlTransport>(
     ui: &mut Ui,
     presets: &mut PtzPresets,
     ctrl: &Insta360CameraController<T>,
     can_move: bool,
+    compact: bool,
+    theme: &InsTheme,
 ) -> Option<(usize, PresetAction)> {
-    let ready = matches!(presets.availability, PresetAvailability::Ready);
+    if !matches!(presets.availability, PresetAvailability::Ready) {
+        ins_section_header(ui, "Presets", theme);
+        ui.label("This camera has no hardware gimbal.");
+        return None;
+    }
+    if let Some((slot, _)) = presets.rename {
+        if presets.occupied(slot) && presets.can_rename() && presets.camera_error.is_none() {
+            return rename_position(ui, presets, slot, theme);
+        }
+        presets.rename = None;
+    }
+    let first_free = (0..presets.slot_count()).find(|&slot| !presets.occupied(slot));
+    let can_save = can_move && presets.can_edit_slots() && presets.camera_error.is_none();
+    let mut action = None;
     ui.horizontal(|ui| {
-        ui.strong("Gimbal Presets");
-        if ready && ui.button("Refresh").clicked() {
-            presets.retry(ctrl);
-        }
+        ui.set_min_height(32.0);
+        ui.label(
+            RichText::new("Presets")
+                .strong()
+                .size(15.0)
+                .color(theme.text01),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding.x = 5.0;
+            let manage = egui::menu::menu_custom_button(
+                ui,
+                egui::Button::new("...")
+                    .frame(false)
+                    .min_size(Vec2::new(26.0, 30.0)),
+                |ui| {
+                    if ui.button("Refresh slots").clicked() {
+                        presets.retry(ctrl);
+                        ui.close_menu();
+                    }
+                    if first_free.is_some() {
+                        ui.separator();
+                    }
+                    for slot in 0..presets.slot_count() {
+                        if presets.occupied(slot) {
+                            let name = presets.name(slot);
+                            ui.menu_button(format!("{}. {name}", slot + 1), |ui| {
+                                position_menu(ui, presets, slot, &name)
+                            });
+                            continue;
+                        }
+                        if ui
+                            .add_enabled(
+                                can_save,
+                                egui::Button::new(format!("Save to slot {}", slot + 1)),
+                            )
+                            .clicked()
+                        {
+                            action = Some((slot, PresetAction::Save(None)));
+                            ui.close_menu();
+                        }
+                    }
+                },
+            );
+            manage.response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Manage presets")
+            });
+            manage.response.on_hover_text("Manage presets");
+            if let Some(slot) = first_free {
+                if ui
+                    .add_enabled(
+                        can_save,
+                        egui::Button::new("Add preset").min_size(Vec2::new(75.0, 30.0)),
+                    )
+                    .on_hover_text(format!("Save the current position in slot {}", slot + 1))
+                    .on_disabled_hover_text("Finish tracking or moving the gimbal before saving.")
+                    .clicked()
+                {
+                    action = Some((slot, PresetAction::Save(None)));
+                }
+            } else if presets.slot_count() > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{} of {} saved",
+                        presets.slot_count(),
+                        presets.slot_count()
+                    ))
+                    .size(12.0)
+                    .color(theme.text02),
+                );
+            }
+        });
     });
-    match presets.availability {
-        PresetAvailability::Disconnected => {
-            ui.label("Connect a gimbal camera to use presets.");
-            return None;
-        }
-        PresetAvailability::Unsupported => {
-            ui.label("This camera has no hardware gimbal.");
-            return None;
-        }
-        PresetAvailability::Ready => {}
-    }
-    if presets.uses_local_positions() {
-        ui.label("Positions are saved on this computer for this camera.");
-    }
     if let Some(err) = &presets.camera_error {
-        ui.label(err);
+        ui.colored_label(theme.error, err);
         return None;
     }
     if presets.slot_count() == 0 {
@@ -1278,139 +1831,77 @@ fn render_ptz_presets<T: UvcControlTransport>(
         return None;
     }
     if let Some(err) = &presets.storage_error {
-        ui.label(err);
+        ui.colored_label(theme.error, err);
     } else if !presets.can_rename() {
         ui.label("Camera serial unavailable. Names and thumbnails cannot be saved.");
     }
 
-    let mut action = None;
-    Grid::new("ptz_presets_grid")
-        .num_columns(3)
-        .spacing([6.0, 8.0])
-        .show(ui, |ui| {
-            for slot in 0..presets.slot_count() {
+    let occupied: Vec<_> = (0..presets.slot_count())
+        .filter(|&slot| presets.occupied(slot))
+        .collect();
+    let columns = if compact && occupied.len() > 2 {
+        if ui.available_width() >= 272.0 {
+            4
+        } else {
+            3
+        }
+    } else {
+        2
+    };
+    let gap = if compact { 5.0 } else { 8.0 };
+    let width = ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).floor();
+    if occupied.is_empty() && !presets.uses_local_positions() {
+        ui.label(RichText::new("No saved positions yet.").color(theme.text02));
+    }
+    if columns <= 2 {
+        ui.add_space(3.0);
+    }
+    for row in occupied.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &slot in row {
                 ui.push_id(slot, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(76.0);
-                        let name = presets.name(slot);
-                        let occupied = presets.occupied(slot);
-                        let ctx = ui.ctx().clone();
-                        if let Some(texture) =
-                            occupied.then(|| presets.thumbnail(slot, &ctx)).flatten()
-                        {
-                            ui.image((texture.id(), Vec2::new(76.0, 43.0)));
-                        } else {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::new(76.0, 43.0), Sense::hover());
-                            ui.painter()
-                                .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
-                            ui.painter().text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                if occupied {
-                                    "No preview".into()
-                                } else {
-                                    format!("Preset {}", slot + 1)
-                                },
-                                FontId::proportional(11.0),
-                                ui.visuals().weak_text_color(),
-                            );
-                        }
-                        if occupied {
-                            ui.horizontal(|ui| {
-                                let recall = egui::Button::new(&name)
-                                    .truncate()
-                                    .selected(presets.active(slot));
-                                if ui
-                                    .add_enabled_ui(can_move, |ui| {
-                                        ui.add_sized([52.0, 18.0], recall)
-                                    })
-                                    .inner
-                                    .on_hover_text(format!("Recall {name}"))
-                                    .on_disabled_hover_text(
-                                        "Switch to Normal mode and stop moving the gimbal.",
-                                    )
-                                    .clicked()
-                                {
-                                    action = Some((slot, PresetAction::Recall));
-                                }
-                                ui.menu_button("⋯", |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            presets.can_rename(),
-                                            egui::Button::new("Rename"),
-                                        )
-                                        .clicked()
-                                    {
-                                        presets.rename = Some((slot, name));
-                                        presets.confirm_delete = None;
-                                        ui.close_menu();
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            presets.can_edit_slots(),
-                                            egui::Button::new("Delete"),
-                                        )
-                                        .clicked()
-                                    {
-                                        presets.confirm_delete = Some(slot);
-                                        presets.rename = None;
-                                        ui.close_menu();
-                                    }
-                                })
-                                .response
-                                .on_hover_text("Preset options");
-                            });
-                        } else if ui
-                            .add_enabled(
-                                can_move && presets.can_edit_slots(),
-                                egui::Button::new("Save"),
+                    let name = presets.name(slot);
+                    let texture = presets.thumbnail(slot, ui.ctx()).map(|tex| tex.id());
+                    let card = ui
+                        .add_enabled_ui(can_move, |ui| {
+                            preset_card(
+                                ui,
+                                width,
+                                &name,
+                                texture,
+                                presets.active(slot),
+                                compact,
+                                theme,
                             )
-                            .on_hover_text(format!("Save the current view to {name}"))
-                            .clicked()
-                        {
-                            action = Some((slot, PresetAction::Save(None)));
-                        }
+                        })
+                        .inner
+                        .on_hover_text(format!("Recall {name}"))
+                        .on_disabled_hover_text(
+                            "Switch to Normal mode and stop moving the gimbal.",
+                        );
+                    if card.clicked() {
+                        action = Some((slot, PresetAction::Recall));
+                    }
+                    preset_card_menu(ui, card.rect, &name, compact, |ui| {
+                        position_menu(ui, presets, slot, &name)
                     });
                 });
-                if (slot + 1) % 3 == 0 {
-                    ui.end_row();
-                }
             }
         });
-    if presets
-        .rename
-        .as_ref()
-        .is_some_and(|(slot, _)| !presets.occupied(*slot))
-    {
-        presets.rename = None;
+    }
+    if presets.uses_local_positions() && (!compact || occupied.is_empty()) {
+        ui.label(
+            RichText::new("Saved locally for this camera.")
+                .size(12.0)
+                .color(theme.text02),
+        );
     }
     if presets
         .confirm_delete
         .is_some_and(|slot| !presets.occupied(slot))
     {
         presets.confirm_delete = None;
-    }
-    if let Some((slot, name)) = &mut presets.rename {
-        ui.add_space(6.0);
-        let cancel = ui
-            .horizontal(|ui| {
-                let input = ui.add(
-                    TextEdit::singleline(name)
-                        .desired_width(120.0)
-                        .char_limit(64),
-                );
-                let enter =
-                    input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if (ui.button("Rename").clicked() || enter) && !name.trim().is_empty() {
-                    action = Some((*slot, PresetAction::Rename(name.clone())));
-                }
-                ui.button("Cancel").clicked()
-            })
-            .inner;
-        if cancel {
-            presets.rename = None;
-        }
     }
     if let Some(slot) = presets.confirm_delete {
         ui.add_space(6.0);
@@ -1427,7 +1918,24 @@ fn render_ptz_presets<T: UvcControlTransport>(
     action
 }
 
-/// 236×150 Interactive Exposure Curve Canvas (`DefSplineCanvas.qml`).
+fn move_curve_point(points: &mut [(f32, f32)], index: usize, x: f32, y: f32) {
+    let x = if index == 0 {
+        0.0
+    } else if index == points.len() - 1 {
+        1.0
+    } else {
+        let left = points[index - 1].0 + 0.02;
+        let right = points[index + 1].0 - 0.02;
+        if left <= right {
+            x.clamp(left, right)
+        } else {
+            points[index].0
+        }
+    };
+    points[index] = (x, y.clamp(0.0, 1.0));
+}
+
+/// Manual exposure curve with draggable points and keyboard editing.
 fn render_exposure_curve_canvas<T: UvcControlTransport>(
     ui: &mut Ui,
     state: &mut CameraAppState,
@@ -1435,23 +1943,35 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
     theme: &InsTheme,
 ) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Exposure curve").size(13.0_f32).color(theme.text01));
+        ui.label(
+            RichText::new("Exposure curve")
+                .size(13.0_f32)
+                .color(theme.text01),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(RichText::new("—").size(14.0_f32).color(theme.text02)).clicked() {
+            if ui
+                .button(RichText::new("Remove").size(14.0_f32).color(theme.text02))
+                .clicked()
+            {
                 if state.spline_points.len() > 2 {
                     state.spline_points.remove(state.spline_points.len() - 2);
-                    let curve = build_exposure_curve(&state.spline_points, 0, ISO_LIST[state.iso_index]);
+                    let curve =
+                        build_exposure_curve(&state.spline_points, 0, ISO_LIST[state.iso_index]);
                     let _ = ctrl.set_exposure_curve(&curve);
                 }
             }
-            if ui.button(RichText::new("↺").size(14.0_f32).color(theme.text02)).clicked() {
+            if ui
+                .button(RichText::new("Reset").size(14.0_f32).color(theme.text02))
+                .clicked()
+            {
                 state.spline_points = vec![
                     (0.0_f32, 0.0_f32),
                     (0.33_f32, 0.33_f32),
                     (0.67_f32, 0.67_f32),
                     (1.0_f32, 1.0_f32),
                 ];
-                let curve = build_exposure_curve(&state.spline_points, 0, ISO_LIST[state.iso_index]);
+                let curve =
+                    build_exposure_curve(&state.spline_points, 0, ISO_LIST[state.iso_index]);
                 let _ = ctrl.set_exposure_curve(&curve);
             }
         });
@@ -1459,24 +1979,45 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
 
     ui.add_space(4.0_f32);
 
-    let (canvas_rect, response) =
-        ui.allocate_exact_size(Vec2::new(236.0_f32, 150.0_f32), Sense::click_and_drag());
+    let (canvas_rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 140.0),
+        Sense::click_and_drag(),
+    );
+    let response = response.on_hover_text("Left/right selects a point. Up/down adjusts exposure. Shift+left/right moves the point. Enter adds a midpoint.");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Exposure curve editor")
+    });
+    let point_id = response.id.with("selected");
+    let mut selected = ui
+        .data(|d| d.get_temp::<usize>(point_id))
+        .unwrap_or(0)
+        .min(state.spline_points.len() - 1);
     let painter = ui.painter();
 
     painter.rect_filled(canvas_rect, Rounding::same(8.0_f32), theme.bg03);
-    painter.rect_stroke(canvas_rect, Rounding::same(8.0_f32), Stroke::new(1.0_f32, theme.border02));
+    painter.rect_stroke(
+        canvas_rect,
+        Rounding::same(8.0_f32),
+        Stroke::new(1.0_f32, theme.border02),
+    );
 
     // 4×4 Grid lines
     for i in 1..4 {
         let frac = i as f32 / 4.0_f32;
         let gx = canvas_rect.left() + frac * canvas_rect.width();
         painter.line_segment(
-            [Pos2::new(gx, canvas_rect.top()), Pos2::new(gx, canvas_rect.bottom())],
+            [
+                Pos2::new(gx, canvas_rect.top()),
+                Pos2::new(gx, canvas_rect.bottom()),
+            ],
             Stroke::new(1.0_f32, theme.border02),
         );
         let gy = canvas_rect.top() + frac * canvas_rect.height();
         painter.line_segment(
-            [Pos2::new(canvas_rect.left(), gy), Pos2::new(canvas_rect.right(), gy)],
+            [
+                Pos2::new(canvas_rect.left(), gy),
+                Pos2::new(canvas_rect.right(), gy),
+            ],
             Stroke::new(1.0_f32, theme.border02),
         );
     }
@@ -1491,12 +2032,47 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
     );
 
     let mut curve_changed = false;
+    let step = arrow_step(ui, &response);
+    if step != Vec2::ZERO {
+        let horizontal_move = ui.input(|i| i.modifiers.shift);
+        if step.x != 0.0 && !horizontal_move {
+            selected = selected
+                .saturating_add_signed(step.x as isize)
+                .min(state.spline_points.len() - 1);
+        } else {
+            let (x, y) = state.spline_points[selected];
+            move_curve_point(
+                &mut state.spline_points,
+                selected,
+                x + step.x * 0.02,
+                y - step.y * 0.02,
+            );
+            curve_changed = state.spline_points[selected] != (x, y);
+        }
+    }
+    if response.has_focus()
+        && state.spline_points.len() < 8
+        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    {
+        let left = selected.min(state.spline_points.len() - 2);
+        let (x1, y1) = state.spline_points[left];
+        let (x2, y2) = state.spline_points[left + 1];
+        if x2 - x1 >= 0.04 {
+            selected = left + 1;
+            state
+                .spline_points
+                .insert(selected, ((x1 + x2) / 2.0, (y1 + y2) / 2.0));
+            curve_changed = true;
+        }
+    }
 
     // Drag point or click to add point
     if response.dragged() {
         if let Some(ptr) = response.interact_pointer_pos() {
-            let norm_x = ((ptr.x - canvas_rect.left()) / canvas_rect.width()).clamp(0.0_f32, 1.0_f32);
-            let norm_y = ((canvas_rect.bottom() - ptr.y) / canvas_rect.height()).clamp(0.0_f32, 1.0_f32);
+            let norm_x =
+                ((ptr.x - canvas_rect.left()) / canvas_rect.width()).clamp(0.0_f32, 1.0_f32);
+            let norm_y =
+                ((canvas_rect.bottom() - ptr.y) / canvas_rect.height()).clamp(0.0_f32, 1.0_f32);
 
             // Find closest control point
             let mut best_idx = 0;
@@ -1512,38 +2088,38 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
             }
 
             if best_dist < 0.05_f32 {
-                let n = state.spline_points.len();
-                if best_idx == 0 {
-                    state.spline_points[0] = (0.0_f32, norm_y);
-                } else if best_idx == n - 1 {
-                    state.spline_points[best_idx] = (1.0_f32, norm_y);
-                } else {
-                    let min_x = state.spline_points[best_idx - 1].0 + 0.02_f32;
-                    let max_x = state.spline_points[best_idx + 1].0 - 0.02_f32;
-                    state.spline_points[best_idx] = (norm_x.clamp(min_x, max_x), norm_y);
-                }
+                selected = best_idx;
+                move_curve_point(&mut state.spline_points, selected, norm_x, norm_y);
                 curve_changed = true;
             }
         }
     } else if response.clicked() {
         if let Some(ptr) = response.interact_pointer_pos() {
-            let norm_x = ((ptr.x - canvas_rect.left()) / canvas_rect.width()).clamp(0.0_f32, 1.0_f32);
-            let norm_y = ((canvas_rect.bottom() - ptr.y) / canvas_rect.height()).clamp(0.0_f32, 1.0_f32);
+            let norm_x =
+                ((ptr.x - canvas_rect.left()) / canvas_rect.width()).clamp(0.0_f32, 1.0_f32);
+            let norm_y =
+                ((canvas_rect.bottom() - ptr.y) / canvas_rect.height()).clamp(0.0_f32, 1.0_f32);
 
-            let is_near = state.spline_points.iter().any(|&(px, py)| {
-                let dx = px - norm_x;
-                let dy = py - norm_y;
-                dx * dx + dy * dy < 0.01_f32
-            });
-
-            if !is_near && state.spline_points.len() < 8 {
-                state.spline_points.push((norm_x, norm_y));
-                state.spline_points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            if let Some(i) = state
+                .spline_points
+                .iter()
+                .position(|&(px, py)| (px - norm_x).hypot(py - norm_y) < 0.08)
+            {
+                selected = i;
+            } else if state.spline_points.len() < 8
+                && state
+                    .spline_points
+                    .iter()
+                    .all(|&(px, _)| (px - norm_x).abs() >= 0.02)
+            {
+                selected = state.spline_points.partition_point(|p| p.0 < norm_x);
+                state.spline_points.insert(selected, (norm_x, norm_y));
                 curve_changed = true;
             }
         }
     }
 
+    ui.data_mut(|d| d.insert_temp(point_id, selected));
     if curve_changed {
         let curve = build_exposure_curve(&state.spline_points, 0, ISO_LIST[state.iso_index]);
         let _ = ctrl.set_exposure_curve(&curve);
@@ -1565,223 +2141,20 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
     }
 
     // Draw control point circles
-    for &(px, py) in &state.spline_points {
+    for (i, &(px, py)) in state.spline_points.iter().enumerate() {
         let pt = Pos2::new(
             canvas_rect.left() + px * canvas_rect.width(),
             canvas_rect.bottom() - py * canvas_rect.height(),
         );
-        painter.circle_filled(pt, 5.0_f32, theme.bg04);
+        painter.circle_filled(
+            pt,
+            5.0,
+            if response.has_focus() && i == selected {
+                theme.brand_green
+            } else {
+                theme.bg04
+            },
+        );
         painter.circle_stroke(pt, 5.0_f32, Stroke::new(1.5_f32, theme.brand_green));
     }
-}
-
-/// Color Presets Grid (`right_img_color_preset`).
-fn render_color_presets<T: UvcControlTransport>(
-    ui: &mut Ui,
-    ctx: &Context,
-    state: &mut CameraAppState,
-    ctrl: &mut Insta360CameraController<T>,
-    video: &VideoPreviewEngine,
-    theme: &InsTheme,
-) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Color Presets").size(12.0_f32).strong().color(theme.text03));
-    });
-
-    ui.add_space(6.0_f32);
-
-    Grid::new("color_presets_grid")
-        .spacing([8.0_f32, 8.0_f32])
-        .show(ui, |ui| {
-            let mut col = 0;
-
-            // [ + ] Add Color Preset tile
-            let (add_rect, add_resp) = ui.allocate_exact_size(Vec2::new(52.0_f32, 52.0_f32), Sense::click());
-            let add_stroke = if add_resp.hovered() {
-                Stroke::new(1.0_f32, theme.brand_green)
-            } else {
-                Stroke::new(1.0_f32, theme.border02)
-            };
-            ui.painter().rect_filled(add_rect, Rounding::same(8.0_f32), theme.overlay02);
-            ui.painter().rect_stroke(add_rect, Rounding::same(8.0_f32), add_stroke);
-            ui.painter().text(
-                add_rect.center(),
-                Align2::CENTER_CENTER,
-                "+",
-                FontId::proportional(22.0_f32),
-                theme.text01,
-            );
-
-            if add_resp.clicked() {
-                let next_id = (state.color_presets.len() as i8) + 1;
-                let img = video.capture_thumbnail();
-                let tex = ctx.load_texture(
-                    format!("color_preset_{}", next_id),
-                    img.clone(),
-                    egui::TextureOptions::LINEAR,
-                );
-
-                state.color_presets.push(ColorPresetSlot {
-                    id: next_id,
-                    name: format!("Preset {}", next_id),
-                    saved: true,
-                    brightness: state.brightness,
-                    contrast: state.contrast,
-                    saturation: state.saturation,
-                    sharpness: state.sharpness,
-                    wb_auto: state.auto_white_balance,
-                    wb_kelvin: state.wb_kelvin,
-                    auto_exposure: state.auto_exposure,
-                    ev_comp: state.ev_compensation,
-                    iso: ISO_LIST.get(state.iso_index).copied().unwrap_or(100),
-                    shutter: SHUTTER_DENOM_LIST.get(state.shutter_index).copied().unwrap_or(100),
-                    hdr: state.hdr_enabled,
-                    thumbnail: Some(tex),
-                    raw_thumb: Some(img),
-                    renaming: false,
-                });
-                let _ = ctrl.set_image_template(next_id, ImageOperation::SaveOrUpdate);
-            }
-
-            col += 1;
-
-            // Saved Color Preset Slots
-            let mut apply_id = None;
-            let mut update_id = None;
-            let mut delete_id = None;
-
-            for slot in state.color_presets.iter_mut().filter(|s| s.saved) {
-                let is_active = state.active_color_preset_id == Some(slot.id);
-                let (tile_rect, tile_resp) = ui.allocate_exact_size(Vec2::new(52.0_f32, 68.0_f32), Sense::click());
-                let box_rect = Rect::from_min_size(tile_rect.min, Vec2::new(52.0_f32, 52.0_f32));
-
-                if slot.thumbnail.is_none() {
-                    if let Some(raw) = &slot.raw_thumb {
-                        slot.thumbnail = Some(ctx.load_texture(
-                            format!("color_preset_{}", slot.id),
-                            raw.clone(),
-                            egui::TextureOptions::LINEAR,
-                        ));
-                    }
-                }
-
-                if let Some(tex) = &slot.thumbnail {
-                    ui.painter().image(
-                        tex.id(),
-                        box_rect,
-                        Rect::from_min_max(Pos2::new(0.0_f32, 0.0_f32), Pos2::new(1.0_f32, 1.0_f32)),
-                        Color32::WHITE,
-                    );
-                } else {
-                    ui.painter().rect_filled(box_rect, Rounding::same(8.0_f32), theme.bg03);
-                    ui.painter().text(
-                        box_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "🎨",
-                        FontId::proportional(18.0_f32),
-                        theme.text03,
-                    );
-                }
-
-                let border_stroke = if is_active {
-                    Stroke::new(2.0_f32, theme.brand_green)
-                } else if tile_resp.hovered() {
-                    Stroke::new(1.0_f32, theme.text02)
-                } else {
-                    Stroke::new(1.0_f32, theme.border02)
-                };
-                ui.painter().rect_stroke(box_rect, Rounding::same(8.0_f32), border_stroke);
-
-                if slot.renaming {
-                    let mut name_ui = ui.new_child(
-                        egui::UiBuilder::new().max_rect(Rect::from_min_size(
-                            Pos2::new(tile_rect.left(), box_rect.bottom() + 2.0_f32),
-                            Vec2::new(52.0_f32, 14.0_f32),
-                        )),
-                    );
-                    let resp = name_ui.add(TextEdit::singleline(&mut slot.name).font(FontId::proportional(10.0_f32)));
-                    if resp.lost_focus() || name_ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        slot.renaming = false;
-                    }
-                } else {
-                    ui.painter().text(
-                        Pos2::new(tile_rect.center().x, box_rect.bottom() + 8.0_f32),
-                        Align2::CENTER_CENTER,
-                        &slot.name,
-                        FontId::proportional(11.0_f32),
-                        if is_active { theme.brand_green } else { theme.text02 },
-                    );
-                }
-
-                if tile_resp.clicked() {
-                    apply_id = Some(slot.id);
-                }
-
-                tile_resp.context_menu(|ui| {
-                    if ui.button("Update").clicked() {
-                        update_id = Some(slot.id);
-                        ui.close_menu();
-                    }
-                    if ui.button("Rename").clicked() {
-                        slot.renaming = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Delete").clicked() {
-                        delete_id = Some(slot.id);
-                        ui.close_menu();
-                    }
-                });
-
-                col += 1;
-                if col % 4 == 0 {
-                    ui.end_row();
-                }
-            }
-
-            if let Some(id) = apply_id {
-                if let Some(slot) = state.color_presets.iter().find(|s| s.id == id) {
-                    state.active_color_preset_id = Some(slot.id);
-                    state.brightness = slot.brightness;
-                    state.contrast = slot.contrast;
-                    state.saturation = slot.saturation;
-                    state.sharpness = slot.sharpness;
-                    state.auto_white_balance = slot.wb_auto;
-                    state.wb_kelvin = slot.wb_kelvin;
-                    state.auto_exposure = slot.auto_exposure;
-                    state.ev_compensation = slot.ev_comp;
-                    state.hdr_enabled = slot.hdr;
-                    let _ = ctrl.set_image_template(slot.id, ImageOperation::Apply);
-                }
-            }
-
-            if let Some(id) = update_id {
-                if let Some(slot) = state.color_presets.iter_mut().find(|s| s.id == id) {
-                    slot.brightness = state.brightness;
-                    slot.contrast = state.contrast;
-                    slot.saturation = state.saturation;
-                    slot.sharpness = state.sharpness;
-                    slot.wb_auto = state.auto_white_balance;
-                    slot.wb_kelvin = state.wb_kelvin;
-                    slot.auto_exposure = state.auto_exposure;
-                    slot.ev_comp = state.ev_compensation;
-                    slot.hdr = state.hdr_enabled;
-                    let img = video.capture_thumbnail();
-                    let tex = ctx.load_texture(
-                        format!("color_preset_{}", slot.id),
-                        img.clone(),
-                        egui::TextureOptions::LINEAR,
-                    );
-                    slot.thumbnail = Some(tex);
-                    slot.raw_thumb = Some(img);
-                    let _ = ctrl.set_image_template(slot.id, ImageOperation::SaveOrUpdate);
-                }
-            }
-
-            if let Some(id) = delete_id {
-                if let Some(slot) = state.color_presets.iter_mut().find(|s| s.id == id) {
-                    slot.saved = false;
-                    let _ = ctrl.delete_image_template(slot.id);
-                }
-            }
-        });
 }

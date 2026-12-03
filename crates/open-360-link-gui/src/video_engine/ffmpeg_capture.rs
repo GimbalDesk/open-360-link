@@ -46,17 +46,7 @@ pub(super) fn devices() -> Vec<CaptureDevice> {
 fn directshow_devices(list: &str) -> Vec<CaptureDevice> {
     let mut result = Vec::new();
     let mut video = false;
-    let mut legacy_video_section = false;
     for line in list.lines() {
-        if line.contains("DirectShow video devices") {
-            legacy_video_section = true;
-            continue;
-        }
-        if line.contains("DirectShow audio devices") {
-            legacy_video_section = false;
-            video = false;
-            continue;
-        }
         if line.contains("Alternative name") {
             if video {
                 if let Some(input) = line.split('"').nth(1) {
@@ -77,7 +67,7 @@ fn directshow_devices(list: &str) -> Vec<CaptureDevice> {
             }
             video = false;
         } else if line.contains('"') {
-            video = legacy_video_section || line.trim_end().ends_with("(video)");
+            video = line.trim_end().ends_with("(video)");
         }
     }
     result

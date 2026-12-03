@@ -273,9 +273,6 @@ impl VideoPreviewEngine {
         }
     }
 
-    pub fn capture_dimensions(&self) -> (usize, usize) {
-        (self.requested.width, self.requested.height)
-    }
     pub fn capture_fps(&self) -> u32 {
         self.requested.fps
     }
@@ -377,9 +374,8 @@ impl VideoPreviewEngine {
         self.texture_handle = None;
     }
 
-    pub fn latest_frame_from(&self, source: Option<&str>) -> bool {
-        source.is_some()
-            && self.active_capture_device() == source
+    pub fn latest_frame_from(&self, source: &str) -> bool {
+        self.active_capture_device() == Some(source)
             && self.rendered.is_some()
             && self.has_live_physical_frame()
     }
@@ -747,12 +743,12 @@ mod preset_preview_tests {
             },
             Pixels::Rgb(vec![255; 12]),
         );
-        assert!(!engine.latest_frame_from(Some("selected")));
+        assert!(!engine.latest_frame_from("selected"));
         let _ = ctx.run(Default::default(), |ctx| {
             assert!(engine.render_frame(ctx, &state).is_some());
         });
-        assert!(engine.latest_frame_from(Some("selected")));
-        assert!(!engine.latest_frame_from(Some("other")));
+        assert!(engine.latest_frame_from("selected"));
+        assert!(!engine.latest_frame_from("other"));
         assert!(engine
             .latest_thumbnail()
             .unwrap()
@@ -769,7 +765,7 @@ mod preset_preview_tests {
             Pixels::Rgb(vec![0; 12]),
         );
         assert!(engine.latest_thumbnail().is_none());
-        assert!(!engine.latest_frame_from(None));
+        assert!(!engine.latest_frame_from("selected"));
     }
 
     #[test]

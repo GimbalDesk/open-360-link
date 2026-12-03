@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
 use open_360_link_protocol::{
     CameraModel, DiscoveredCamera, Insta360CameraController,
-    MockCameraTransport, PowerLineFrequency, VideoMode, VideoModeAuxData,
+    MockCameraTransport, VideoMode, VideoModeAuxData,
 };
 
 use crate::app_icon::AppIcon;
@@ -196,11 +196,11 @@ impl Insta360App {
             return false;
         }
         match &self.selected_device {
-            DeviceSelection::Simulate(_) => self.video_engine.latest_frame_from(None),
+            DeviceSelection::Simulate(_) => false,
             DeviceSelection::Usb(camera) => self
                 .video_engine
                 .capture_device_for(camera, &self.connected_cameras)
-                .is_some_and(|source| self.video_engine.latest_frame_from(Some(source))),
+                .is_some_and(|source| self.video_engine.latest_frame_from(source)),
         }
     }
 
@@ -594,12 +594,8 @@ impl eframe::App for Insta360App {
         // Keep capture resolution and frame rate synced with selected format preset
         let (target_w, target_h) = self.state.format_preset.dimensions();
         let target_fps = self.state.format_preset.fps();
-        if self.video_engine.capture_dimensions() != (target_w as usize, target_h as usize)
-            || self.video_engine.capture_fps() != target_fps
-        {
-            self.video_engine
-                .set_capture_format(target_w as usize, target_h as usize, target_fps);
-        }
+        self.video_engine
+            .set_capture_format(target_w as usize, target_h as usize, target_fps);
 
         if self.state.is_recording && !self.video_engine.is_recording() {
             self.state.is_recording = false;

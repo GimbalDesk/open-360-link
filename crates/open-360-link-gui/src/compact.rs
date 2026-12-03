@@ -613,9 +613,6 @@ mod tests {
                 selected_device: DeviceSelection::Simulate(model),
                 connected_cameras: vec![],
                 startup: Default::default(),
-                self_test_enabled: false,
-                self_test_start: None,
-                self_test_step: 0,
             };
             app.state.ptz_presets.availability = PresetAvailability::Ready;
             let ctx = Context::default();

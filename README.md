@@ -65,7 +65,7 @@ The compiled binaries will be placed in `target/release/`:
 
 ## Platform Notes
 
-Install FFmpeg for video preview on Linux and Windows.
+Install a current FFmpeg build for video preview on Linux and Windows.
 
 ### Linux (`V4L2` & `uvcvideo`)
 

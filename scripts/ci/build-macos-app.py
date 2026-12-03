@@ -67,6 +67,52 @@ def publish_app(staged, output):
         raise OSError(code, os.strerror(code), str(output))
 
 
+def build_disk_image(app, image):
+    try:
+        from dmgbuild import build_dmg
+    except ModuleNotFoundError as error:
+        raise SystemExit("Install scripts/ci/dmg/requirements.txt in your packaging environment.") from error
+
+    positions = {app.name: (145, 136), "Applications": (415, 136)}
+    build_dmg(str(image), "Open 360 Link", settings={
+        "format": "UDZO",
+        "compression_level": 9,
+        "files": [str(app)],
+        "symlinks": {"Applications": "/Applications"},
+        "window_rect": ((160, 140), (560, 280)),
+        "background": str(ROOT / "scripts/ci/dmg/background.png"),
+        "icon_locations": positions,
+        "icon_size": 72,
+        "text_size": 14,
+        "default_view": "icon-view",
+    })
+    verify_disk_image(image, app.name, positions)
+
+
+def verify_disk_image(image, app_name, positions):
+    from ds_store import DSStore
+    from mac_alias import Alias
+
+    with tempfile.TemporaryDirectory(dir=image.parent) as mount:
+        subprocess.run(["hdiutil", "attach", "-verify", "-readonly", "-nobrowse",
+                        "-mountpoint", mount, image], check=True)
+        try:
+            root = Path(mount)
+            subprocess.run(["codesign", "--verify", "--strict", root / app_name], check=True)
+            if (root / "Applications").readlink() != Path("/Applications"):
+                raise ValueError("Invalid Applications shortcut")
+            with DSStore.open(str(root / ".DS_Store"), "r") as store:
+                for name, position in positions.items():
+                    if store[name]["Iloc"] != position:
+                        raise ValueError(f"Missing Finder icon position for {name}")
+                # Finder resolves its background alias against the mounted volume's file ID.
+                alias = Alias.from_bytes(store["."]["icvp"]["backgroundImageAlias"])
+                if alias.target.cnid != (root / ".background.tiff").stat().st_ino:
+                    raise ValueError("Finder background alias does not resolve in the disk image")
+        finally:
+            subprocess.run(["hdiutil", "detach", mount], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist" / "Open 360 Link.app",
@@ -111,11 +157,8 @@ def main():
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
         subprocess.run(["codesign", "--verify", "--strict", app], check=True)
         if disk_image:
-            (app.parent / "Applications").symlink_to("/Applications")
             image = Path(stage) / "release.dmg"
-            subprocess.run(["hdiutil", "create", "-volname", "Open 360 Link", "-format", "UDZO",
-                            "-srcfolder", app.parent, image], check=True)
-            subprocess.run(["hdiutil", "verify", image], check=True)
+            build_disk_image(app, image)
             image.replace(output)
         else:
             publish_app(app, output)

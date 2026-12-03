@@ -23,7 +23,7 @@ Median time from process launch to the first visible camera frame on macOS 15.7.
 
 | Controller | Installed app bundle | Installer download |
 | --- | ---: | --- |
-| GimbalDesk ([desktop preview](https://github.com/GimbalDesk/open-360-link/pull/3), Apple Silicon) | **10.1 MiB** | **5.6 MiB** `.dmg` |
+| GimbalDesk ([desktop preview](https://github.com/GimbalDesk/open-360-link/pull/3), Apple Silicon) | **10.1 MiB** | **5.1 MiB** `.dmg` |
 | Insta360 Link Controller 2.2.5 build 25 (Apple Silicon and Intel) | **1,191.3 MiB** | [736.7 MiB `.pkg`](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg) |
 
 Installed size is the sum of regular files inside each `.app`. The measured GimbalDesk disk image contains only the desktop app. The Homebrew package also installs the CLI, server, and FFmpeg.
@@ -97,6 +97,13 @@ open "dist/Open 360 Link.app"
 ```
 
 The script builds for the native architecture of your Mac and signs the bundle locally. You can move it to Applications. Live preview uses AVFoundation. For MP4 recording, install FFmpeg with `brew install ffmpeg` or make an FFmpeg build with `libx264` available on your PATH.
+
+To package the app in a drag-to-install disk image, run these commands in a Python 3.11+ virtual environment.
+
+```sh
+python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
+python3 scripts/ci/build-macos-app.py --output "dist/Open 360 Link.dmg"
+```
 
 ### Build the command-line tools and GUI
 

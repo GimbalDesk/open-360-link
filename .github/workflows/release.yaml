@@ -68,6 +68,14 @@ jobs:
         shell: bash
         run: mise run test
 
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        if: runner.os == 'macOS'
+        with:
+          python-version: "3.13"
+      - name: Install disk image packaging tools
+        if: runner.os == 'macOS'
+        run: python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
+
       - name: Build & package release archive via mise
         shell: bash
         run: mise run package-release "${{ matrix.target }}" "${{ needs.validate.outputs.version }}"

@@ -1,4 +1,5 @@
 use crate::state::{CameraAppState, FilterMode};
+use crate::formats::FormatCatalog;
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use open_360_link_protocol::DiscoveredCamera;
 use std::io::Write;
@@ -12,6 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod ffmpeg_capture;
 #[cfg(target_os = "macos")]
 mod macos;
+mod advertised;
+mod format_lookup;
 
 fn ffmpeg_command() -> Command {
     #[cfg(target_os = "macos")]
@@ -96,6 +99,21 @@ impl CaptureDevice {
             && self.address.map_or(true, |addr| {
                 addr == (camera.bus_number, camera.device_address)
             })
+    }
+
+    fn for_camera<'a>(
+        devices: &'a [Self],
+        selected: &DiscoveredCamera,
+        connected: &[DiscoveredCamera],
+    ) -> Option<&'a Self> {
+        if !connected.iter().any(|cam| cam.unique_id == selected.unique_id) {
+            return None;
+        }
+        let mut matches = devices.iter().filter(|dev| dev.matches(selected));
+        let device = matches.next()?;
+        (matches.next().is_none()
+            && connected.iter().filter(|cam| device.matches(cam)).count() == 1)
+            .then_some(device)
     }
 }
 
@@ -212,6 +230,7 @@ struct Recording {
 
 pub struct VideoPreviewEngine {
     devices: Vec<CaptureDevice>,
+    formats: format_lookup::FormatLookup,
     active_device: Option<String>,
     requested: Format,
     stream: Arc<Stream>,
@@ -231,6 +250,7 @@ impl VideoPreviewEngine {
     pub(crate) fn idle() -> Self {
         Self {
             devices: Vec::new(),
+            formats: Default::default(),
             active_device: None,
             requested: Format {
                 width: 1920,
@@ -299,7 +319,41 @@ impl VideoPreviewEngine {
     }
 
     pub(super) fn set_capture_devices(&mut self, devices: Vec<CaptureDevice>) {
+        self.invalidate_format_catalog();
         self.devices = devices;
+    }
+
+    pub(super) fn prepare_format_catalog(
+        &mut self,
+        camera: &DiscoveredCamera,
+        connected: &[DiscoveredCamera],
+        compatibility: (bool, bool),
+        opening: bool,
+        ctx: &Context,
+    ) {
+        let device = CaptureDevice::for_camera(&self.devices, camera, connected);
+        self.formats.prepare(device, compatibility, opening, ctx);
+    }
+
+    pub(super) fn invalidate_format_catalog(&mut self) {
+        self.formats.invalidate();
+    }
+
+    pub(super) fn format_catalog(&self) -> Option<&FormatCatalog> {
+        self.formats.catalog.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_format_catalog_fixture(&mut self, catalog: FormatCatalog) {
+        self.formats.catalog = Some(catalog);
+    }
+
+    pub(super) fn format_catalog_pending(&self) -> bool {
+        self.formats.pending()
+    }
+
+    pub(super) fn format_catalog_generation(&self) -> u64 {
+        self.formats.generation
     }
 
     pub fn capture_device_for(
@@ -307,17 +361,7 @@ impl VideoPreviewEngine {
         selected: &DiscoveredCamera,
         connected: &[DiscoveredCamera],
     ) -> Option<&str> {
-        if !connected
-            .iter()
-            .any(|cam| cam.unique_id == selected.unique_id)
-        {
-            return None;
-        }
-        let mut matches = self.devices.iter().filter(|dev| dev.matches(selected));
-        let device = matches.next()?;
-        (matches.next().is_none()
-            && connected.iter().filter(|cam| device.matches(cam)).count() == 1)
-            .then_some(device.input.as_str())
+        CaptureDevice::for_camera(&self.devices, selected, connected).map(|d| d.input.as_str())
     }
 
     pub fn start_physical_capture(&mut self, source: &str) {

@@ -1,3 +1,4 @@
+use crate::formats::CaptureFormat;
 use egui::Pos2;
 pub use open_360_link_protocol::*;
 use serde::{Deserialize, Serialize};
@@ -38,67 +39,6 @@ pub enum PreferenceTab {
     GetLog,
 }
 
-/// Resolution & frame rate preset (`DefFormatCombo.qml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VideoFormatPreset {
-    Uhd4k30,
-    Fhd1080p60,
-    Fhd1080p30,
-    Hd720p60,
-    Hd720p30,
-    Sd360p30,
-    Vertical1080x1920p30,
-}
-
-impl VideoFormatPreset {
-    pub const ALL: [VideoFormatPreset; 7] = [
-        Self::Uhd4k30,
-        Self::Fhd1080p60,
-        Self::Fhd1080p30,
-        Self::Hd720p60,
-        Self::Hd720p30,
-        Self::Sd360p30,
-        Self::Vertical1080x1920p30,
-    ];
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Uhd4k30 => "4K 30fps",
-            Self::Fhd1080p60 => "1080p 60fps",
-            Self::Fhd1080p30 => "1080p 30fps",
-            Self::Hd720p60 => "720p 60fps",
-            Self::Hd720p30 => "720p 30fps",
-            Self::Sd360p30 => "360p 30fps",
-            Self::Vertical1080x1920p30 => "1080x1920 30fps",
-        }
-    }
-
-    pub fn dimensions(&self) -> (u32, u32) {
-        match self {
-            Self::Uhd4k30 => (3840, 2160),
-            Self::Fhd1080p60 | Self::Fhd1080p30 => (1920, 1080),
-            Self::Hd720p60 | Self::Hd720p30 => (1280, 720),
-            Self::Sd360p30 => (640, 360),
-            Self::Vertical1080x1920p30 => (1088, 1920),
-        }
-    }
-
-    pub fn fps(&self) -> u32 {
-        match self {
-            Self::Fhd1080p60 | Self::Hd720p60 => 60,
-            _ => 30,
-        }
-    }
-
-    pub fn is_4k(&self) -> bool {
-        matches!(self, Self::Uhd4k30)
-    }
-
-    pub fn is_vertical(&self) -> bool {
-        matches!(self, Self::Vertical1080x1920p30)
-    }
-}
-
 /// ISO discrete step values matching `Webcam.Controller.camera.isoList` (`ImageScreen.qml`).
 pub const ISO_LIST: [u16; 16] = [
     100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200,
@@ -126,7 +66,7 @@ pub struct CameraAppState {
 
     // Preview & recording state
     pub preview_open: bool,
-    pub format_preset: VideoFormatPreset,
+    pub format_preset: CaptureFormat,
     pub is_recording: bool,
     pub recording_started: Option<Instant>,
     pub screenshot_dir: PathBuf,
@@ -217,7 +157,8 @@ pub struct CameraAppState {
 /// User settings persisted across sessions in `~/.config/open-360-link/settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedAppSettings {
-    pub format_preset: VideoFormatPreset,
+    #[serde(default, deserialize_with = "crate::formats::load_preference")]
+    pub format_preset: CaptureFormat,
     pub auto_exposure: bool,
     pub ev_compensation: f32,
     pub iso_index: usize,
@@ -309,7 +250,7 @@ impl Default for CameraAppState {
             show_deskview_pitch_pop: false,
 
             preview_open: true,
-            format_preset: VideoFormatPreset::Fhd1080p30,
+            format_preset: CaptureFormat::default(),
             is_recording: false,
             recording_started: None,
             screenshot_dir: home.join("Pictures"),
@@ -531,8 +472,7 @@ impl CameraAppState {
         self.smart_adjustment = p.smart_adjustment;
         self.horizontal_correction = p.horizontal_correction;
         self.roll_deg = p.roll_deg.clamp(-1.0, 1.0);
-        self.vertical_resolution_mode =
-            p.vertical_resolution_mode || p.format_preset.fps() > 30 || p.format_preset.is_vertical();
+        self.vertical_resolution_mode = p.vertical_resolution_mode;
         self.forced_vertical_lock = p.forced_vertical_lock;
         self.low_resolution_mode = p.low_resolution_mode;
     }

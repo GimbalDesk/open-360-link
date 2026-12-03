@@ -7,6 +7,7 @@ use open_360_link_protocol::{
     Insta360CameraController, PowerLineFrequency, TrackSpeed, UvcControlTransport,
 };
 
+use crate::formats::CaptureFormat;
 use crate::presets::{PresetAction, PresetAvailability, PtzPresets};
 use crate::state::{
     CameraAppState, RightSidebarTab, ISO_LIST, SHUTTER_DENOM_LIST,
@@ -724,15 +725,22 @@ fn render_effects_tab<T: UvcControlTransport>(
                 let _ = ctrl.set_sharpness(state.sharpness);
             }
 
+            let original_link = ctrl.model() == CameraModel::Link;
+            let hdr_available = state.hdr_enabled
+                || !original_link
+                || state.format_preset.supports_original_link_hdr();
             if setting_toggle(
                 ui,
                 "HDR",
-                Some("Currently not supported at 4K 50/60fps"),
+                original_link.then_some("Choose 1080p or 720p at 30 fps or lower for HDR."),
                 &mut state.hdr_enabled,
-                true,
+                hdr_available,
                 theme,
             ) {
-                let _ = ctrl.set_hdr(state.hdr_enabled);
+                if let Err(error) = ctrl.set_hdr(state.hdr_enabled) {
+                    state.hdr_enabled = !state.hdr_enabled;
+                    state.show_toast(format!("Couldn't change HDR: {error}"), true);
+                }
                 if let Ok(ae) = ctrl.get_auto_exposure() {
                     state.auto_exposure = ae;
                 }
@@ -1127,11 +1135,13 @@ fn render_more_tab<T: UvcControlTransport>(
             !state.is_recording,
             theme,
         ) {
-            let _ = ctrl.set_vertical_screen(state.vertical_resolution_mode);
-            if !state.vertical_resolution_mode
+            if let Err(error) = ctrl.set_vertical_screen(state.vertical_resolution_mode) {
+                state.vertical_resolution_mode = !state.vertical_resolution_mode;
+                state.show_toast(format!("Couldn't change portrait and 60 fps support: {error}"), true);
+            } else if !state.vertical_resolution_mode
                 && (state.format_preset.is_vertical() || state.format_preset.fps() > 30)
             {
-                state.format_preset = crate::state::VideoFormatPreset::Fhd1080p30;
+                state.format_preset = CaptureFormat::default();
             }
         }
 
@@ -1157,11 +1167,15 @@ fn render_more_tab<T: UvcControlTransport>(
                 !state.is_recording,
                 theme,
             ) {
-                let _ = ctrl.set_low_resolution(state.low_resolution_mode);
-                if state.low_resolution_mode {
-                    state.format_preset = crate::state::VideoFormatPreset::Sd360p30;
+                if let Err(error) = ctrl.set_low_resolution(state.low_resolution_mode) {
+                    state.low_resolution_mode = !state.low_resolution_mode;
+                    state.show_toast(format!("Couldn't change 360p support: {error}"), true);
                 } else {
-                    state.format_preset = crate::state::VideoFormatPreset::Fhd1080p30;
+                    state.format_preset = if state.low_resolution_mode {
+                        CaptureFormat::new(640, 360, 30)
+                    } else {
+                        CaptureFormat::default()
+                    };
                 }
             }
         }
@@ -1496,11 +1510,13 @@ fn render_zoom_rocker<T: UvcControlTransport>(
             );
         }
         let next = (state.zoom_x + delta).clamp(1.0, 4.0);
+        let enabled = next != state.zoom_x;
         let button = egui::Button::new(RichText::new(symbol).size(20.0))
+            .sense(if enabled { Sense::click() } else { Sense::hover() })
             .frame(false)
             .min_size(Vec2::new(42.0, button_height));
         let response = controls
-            .add_enabled(next != state.zoom_x, button)
+            .add_enabled(enabled, button)
             .on_hover_text(hint);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), hint)

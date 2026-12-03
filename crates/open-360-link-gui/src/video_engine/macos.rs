@@ -1,4 +1,8 @@
-use super::{CaptureDevice, Format, Stream};
+use super::{
+    advertised::{collect, RangeCallback},
+    CaptureDevice, Format, Stream,
+};
+use crate::formats::CaptureFormat;
 use std::ffi::{c_char, c_void, CStr, CString};
 
 extern "C" {
@@ -6,6 +10,7 @@ extern "C" {
         ctx: *mut c_void,
         found: extern "C" fn(*mut c_void, *const c_char, u16, u16, u8),
     );
+    fn link_av_formats(uid: *const c_char, ctx: *mut c_void, found: RangeCallback);
     fn link_av_capture(
         uid: *const c_char,
         width: i32,
@@ -36,6 +41,13 @@ pub(super) fn devices() -> Vec<CaptureDevice> {
     let mut list = Vec::new();
     unsafe { link_av_list((&mut list as *mut Vec<CaptureDevice>).cast(), found) };
     list
+}
+
+pub(super) fn formats(device: &CaptureDevice) -> Vec<CaptureFormat> {
+    let Ok(uid) = CString::new(device.input.as_str()) else {
+        return Vec::new();
+    };
+    collect(|ctx, found| unsafe { link_av_formats(uid.as_ptr(), ctx, found) })
 }
 
 pub(super) fn run(device: &CaptureDevice, mode: Format, stream: &Stream) -> Result<(), String> {

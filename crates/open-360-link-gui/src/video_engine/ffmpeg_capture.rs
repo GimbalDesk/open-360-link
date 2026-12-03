@@ -11,6 +11,77 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "windows")]
+mod directshow_formats;
+#[cfg(any(test, target_os = "windows"))]
+mod directshow_rate;
+#[cfg(any(target_os = "linux", test))]
+mod v4l2_input;
+
+#[cfg(target_os = "windows")]
+pub(super) fn formats(device: &CaptureDevice) -> Vec<crate::formats::CaptureFormat> {
+    directshow_formats::formats(device)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn formats(device: &CaptureDevice) -> Vec<crate::formats::CaptureFormat> {
+    open_node(device, false)
+        .map(|file| v4l2_input::formats(&file))
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+type CaptureInput = std::fs::File;
+#[cfg(target_os = "windows")]
+type CaptureInput = CaptureDevice;
+
+#[cfg(target_os = "linux")]
+fn open_node(device: &CaptureDevice, writable: bool) -> Result<CaptureInput, String> {
+    let node = std::fs::OpenOptions::new()
+        .read(true)
+        .write(writable)
+        .open(&device.input)
+        .map_err(|e| format!("Cannot open the selected Link: {e}"))?;
+    // Pin the node before verifying its USB identity, including through FFmpeg startup.
+    if !devices().contains(device) {
+        return Err("The selected Link was disconnected.".into());
+    }
+    Ok(node)
+}
+
+#[cfg(target_os = "linux")]
+fn capture_options(
+    input: &CaptureInput,
+    mode: Format,
+) -> impl Iterator<Item = (Option<String>, String)> {
+    let native = v4l2_input::input_options(input, mode);
+    let mut options: Vec<_> = native
+        .into_iter()
+        .map(|(pixel, rate)| (Some(pixel), rate))
+        .collect();
+    if options.is_empty() {
+        options.push((Some("mjpeg".to_owned()), mode.fps.to_string()));
+    }
+    options.push((None, mode.fps.to_string()));
+    options.into_iter()
+}
+
+#[cfg(target_os = "windows")]
+fn capture_options(
+    input: &CaptureInput,
+    mode: Format,
+) -> impl Iterator<Item = (Option<String>, String)> + '_ {
+    let nominal = mode.fps.to_string();
+    // The usual integer rate opens immediately. Only bind the DirectShow pin a
+    // second time if it requires an exact native interval, such as 29.97 fps.
+    std::iter::once((None, nominal.clone())).chain(
+        std::iter::once_with(move || directshow_formats::input_rates(input, mode))
+            .flatten()
+            .filter(move |rate| rate != &nominal)
+            .map(|rate| (None, rate)),
+    )
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn devices() -> Vec<CaptureDevice> {
     use std::{fs, path::Path};
@@ -120,6 +191,10 @@ pub(super) fn run(
     requested: Format,
     stream: &Stream,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let input = &open_node(device, true)?;
+    #[cfg(target_os = "windows")]
+    let input = device;
     let mut modes = vec![requested];
     if requested.fps > 30 {
         modes.push(Format {
@@ -136,16 +211,12 @@ pub(super) fn run(
     }
     let mut error = "No supported capture mode was available.".to_owned();
     for mode in modes {
-        #[cfg(target_os = "linux")]
-        let input_options: &[&[&str]] = &[&["-input_format", "mjpeg"], &[]];
-        #[cfg(target_os = "windows")]
-        let input_options: &[&[&str]] = &[&[]];
-        for options in input_options {
+        for (pixel, rate) in capture_options(input, mode) {
             if stream.stopped() {
                 return Ok(());
             }
             *stream.state.lock().unwrap() = (super::CaptureStatus::Starting, None);
-            match attempt(device, mode, stream, options) {
+            match attempt(input, mode, stream, pixel.as_deref(), &rate) {
                 Ok(()) => return Ok(()),
                 Err(message) => {
                     // A recording ends at a gap; a retry may negotiate a different format.
@@ -160,38 +231,32 @@ pub(super) fn run(
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn attempt(
-    device: &CaptureDevice,
+    input: &CaptureInput,
     mode: Format,
     stream: &Stream,
-    input_options: &[&str],
+    pixel: Option<&str>,
+    rate: &str,
 ) -> Result<(), String> {
     let mut cmd = ffmpeg_command();
     cmd.args(["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]);
     #[cfg(target_os = "linux")]
     {
-        // Hold the device node open across the sysfs check and into FFmpeg so a
-        // USB unplug/replug cannot redirect the stream to a recycled /dev/videoN.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&device.input)
-            .map_err(|e| format!("Cannot open the selected Link: {e}"))?;
-        if !devices().contains(device) {
-            return Err("The selected Link was disconnected.".into());
-        }
-        cmd.stdin(file).args(["-f", "v4l2"]);
+        cmd.stdin(input.try_clone().map_err(|e| e.to_string())?)
+            .args(["-f", "v4l2"]);
     }
     #[cfg(target_os = "windows")]
     cmd.stdin(Stdio::null()).args(["-f", "dshow"]);
-    cmd.args(input_options);
+    if let Some(pixel) = pixel {
+        cmd.args(["-input_format", pixel]);
+    }
     cmd.args([
         "-framerate",
-        &mode.fps.to_string(),
+        rate,
         "-video_size",
         &format!("{}x{}", mode.width, mode.height),
     ]);
     #[cfg(target_os = "windows")]
-    let input = format!("video={}", device.input);
+    let input = format!("video={}", input.input);
     #[cfg(target_os = "linux")]
     let input = "/proc/self/fd/0".to_owned();
     cmd.args([

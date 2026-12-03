@@ -86,6 +86,21 @@ static CMVideoDimensions formatSize(AVCaptureDeviceFormat *format) {
     return description ? CMVideoFormatDescriptionGetDimensions(description) : (CMVideoDimensions){0, 0};
 }
 
+// Inspect the selected device without opening an input or changing its active format.
+void link_av_formats(const char *uid, void *ctx,
+                     void (*found)(void *, uint32_t, uint32_t, double, double, double)) {
+    @autoreleasepool {
+        AVCaptureDevice *device = [AVCaptureDevice deviceWithUniqueID:[NSString stringWithUTF8String:uid]];
+        if (!device.connected) return;
+        for (AVCaptureDeviceFormat *format in device.formats) {
+            CMVideoDimensions size = formatSize(format);
+            if (size.width <= 0 || size.height <= 0) continue;
+            for (AVFrameRateRange *range in format.videoSupportedFrameRateRanges)
+                found(ctx, size.width, size.height, range.minFrameRate, range.maxFrameRate, 0);
+        }
+    }
+}
+
 static AVCaptureDeviceFormat *bestFormat(AVCaptureDevice *device, int width, int height,
                                          double requestedFPS, CMTime *duration) {
     AVCaptureDeviceFormat *best = nil;

@@ -1,6 +1,8 @@
 mod all_auto;
 mod compact;
 mod device_state;
+mod format_picker;
+mod formats;
 mod framing;
 mod image_profiles;
 mod presets;
@@ -92,6 +94,31 @@ impl Insta360App {
         self.discover_camera(ctx, preferred);
     }
 
+    fn prepare_format_picker(&mut self, ctx: &egui::Context, opening: bool) {
+        if let DeviceSelection::Usb(camera) = &self.selected_device {
+            self.video_engine.prepare_format_catalog(
+                camera,
+                &self.connected_cameras,
+                (self.state.vertical_resolution_mode, self.state.low_resolution_mode),
+                opening,
+                ctx,
+            );
+        }
+    }
+
+    fn commit_preview_format(&mut self, selected: formats::CaptureFormat) {
+        self.state.format_preset = selected;
+        if matches!(self.selected_device, DeviceSelection::Usb(_)) && !self.state.stream_initialized {
+            // While the camera is paused or busy the live-settings save loop
+            // hasn't started. Persist only this explicit edit on the last snapshot.
+            let mut saved = self.state.last_saved_settings.clone()
+                .unwrap_or_else(|| self.state.to_persisted());
+            saved.format_preset = selected;
+            saved.save();
+            self.state.last_saved_settings = Some(saved);
+        }
+    }
+
     fn auto_select_insta360_video_feed(&mut self) {
         let (w, h) = self.state.format_preset.dimensions();
         let fps = self.state.format_preset.fps();
@@ -131,6 +158,7 @@ impl Insta360App {
     }
 
     fn clear_camera_interaction(&mut self) -> ActiveCameraCommands {
+        self.video_engine.invalidate_format_catalog();
         let active = ActiveCameraCommands {
             moving: self.state.last_ptz_cmd != (0, 0, 0, 0) || self.state.nudge_stop_at.is_some(),
             editing_tracking_zones: self.state.show_pause_track_overlay,

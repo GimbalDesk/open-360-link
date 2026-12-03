@@ -2,7 +2,6 @@ use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Ui, Vec2};
 use open_360_link_protocol::{CameraModel, DiscoveredCamera, VideoMode};
 
 use crate::right_panel::render_right_settings_panel;
-use crate::state::VideoFormatPreset;
 use crate::theme::InsTheme;
 use crate::transport::DeviceSelection;
 use crate::video_engine::CaptureStatus;
@@ -582,55 +581,6 @@ impl Insta360App {
                 self.mode_picker(ui, wide, &menu);
             }
         });
-    }
-
-    fn format_picker(&mut self, ui: &mut Ui, status: &CaptureStatus) {
-        let requested = self.state.format_preset;
-        let actual = match *status {
-            CaptureStatus::Live { width, height, fps } => Some((width, height, fps)),
-            _ => None,
-        };
-        let (w, h) = requested.dimensions();
-        let fallback = actual.filter(|m| *m != (w as usize, h as usize, requested.fps()));
-        let label = match fallback {
-            Some((3840, 2160, fps)) => format!("4K {fps}fps"),
-            Some((w, h, fps)) if w < h => format!("Portrait {fps}fps"),
-            Some((_, h, fps)) => format!("{h}p {fps}fps"),
-            None => requested.label().to_owned(),
-        };
-        let summary = fallback.map(|(w, h, fps)| format!("Live · {w} × {h} at {fps} fps"));
-        egui::ComboBox::from_id_salt("preview.format")
-            .width(110.)
-            .height((ui.ctx().screen_rect().height() - 70.).clamp(170., 380.))
-            .selected_text(label)
-            .show_ui(ui, |ui| {
-                ui.set_width(268.);
-                ui.spacing_mut().item_spacing.y = 4.;
-                if let Some(actual) = &summary {
-                    ui.label(RichText::new(actual).strong());
-                    ui.label(format!("Requested · {}", requested.label()));
-                    ui.separator();
-                }
-                ui.columns(2, |cols| {
-                    for (col, (heading, portrait)) in cols.iter_mut().zip([("Landscape · 16:9", false), ("Portrait · 9:16", true)]) {
-                        col.label(RichText::new(heading).strong());
-                        for mode in VideoFormatPreset::ALL.into_iter().filter(|m| m.is_vertical() == portrait) {
-                            if col.selectable_value(&mut self.state.format_preset, mode, mode.label()).clicked() {
-                                col.close_menu();
-                            }
-                        }
-                    }
-                });
-                if !self.state.vertical_resolution_mode {
-                    ui.separator();
-                    ui.add(egui::Label::new(RichText::new("Some cameras require Portrait & 60 fps in Device for these formats.").small()).wrap());
-                }
-            })
-            .response
-            .on_hover_text(match summary {
-                Some(actual) => format!("{actual}\nRequested · {}", requested.label()),
-                None => "Choose preview format".into(),
-            });
     }
 
     fn mode_picker(&mut self, ui: &mut Ui, wide: bool, modes: &[VideoMode]) {

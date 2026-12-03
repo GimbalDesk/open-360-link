@@ -638,7 +638,7 @@ fn original_link_view_offers_six_local_slots_and_saves_from_the_panel() {
     let labels = view.frame(Vec::new());
     assert!(labels
         .iter()
-        .any(|(label, _)| label == "Saved on this computer for this camera."));
+        .any(|(label, _)| label == "Saved locally for this camera."));
     view.click("...", 0);
     let menu = view.frame(Vec::new());
     assert_eq!(

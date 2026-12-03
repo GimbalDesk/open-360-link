@@ -338,7 +338,7 @@ fn render_view_tab<T: UvcControlTransport>(
         }
     });
     if !compact {
-        ui.add_space(10.0);
+        ui.add_space(6.0);
     }
 
     // ------------------------------------------------------------------------
@@ -391,7 +391,7 @@ fn render_view_tab<T: UvcControlTransport>(
     });
 
     if !compact {
-        ui.add_space(10.0);
+        ui.add_space(6.0);
     }
 
     // ------------------------------------------------------------------------
@@ -1876,7 +1876,7 @@ fn render_ptz_presets<T: UvcControlTransport>(
     }
     if presets.uses_local_positions() && (!compact || occupied.is_empty()) {
         ui.label(
-            RichText::new("Saved on this computer for this camera.")
+            RichText::new("Saved locally for this camera.")
                 .size(12.0)
                 .color(theme.text02),
         );

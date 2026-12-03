@@ -173,7 +173,7 @@ pub fn ins_section_header(ui: &mut Ui, title: &str, theme: &InsTheme) {
         Vec2::new(ui.available_width(), 32.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.label(RichText::new(title).size(14.0).strong().color(theme.text01));
+            ui.label(RichText::new(title).size(15.0).strong().color(theme.text01));
         },
     );
 }

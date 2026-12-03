@@ -51,15 +51,14 @@ impl Insta360App {
 
     fn camera_header(&mut self, ui: &mut Ui, theme: &InsTheme) {
         ui.horizontal(|ui| {
-            let (mark, _) = ui.allocate_exact_size(Vec2::splat(38.), Sense::hover());
-            ui.painter().rect_filled(mark, 10., theme.brand_light);
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(28.), Sense::hover());
             let icon = match &self.selected_device {
                 DeviceSelection::Usb(camera) if camera.capabilities.has_physical_gimbal => {
                     Icon::Gimbal
                 }
                 _ => Icon::Camera,
             };
-            icon.paint(ui.painter(), mark.shrink(6.), theme.brand_text);
+            icon.paint(ui.painter(), mark.shrink(2.), theme.text02);
             let name = match &self.selected_device {
                 DeviceSelection::Usb(camera) => camera_label(camera, &self.connected_cameras),
                 DeviceSelection::Simulate(m) if simulators_visible() => {
@@ -67,67 +66,102 @@ impl Insta360App {
                 }
                 _ => "Select camera".into(),
             };
-            let picker_width = (ui.available_width() - 48.).max(60.);
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Camera").small().color(theme.text03));
-                egui::ComboBox::from_id_salt("camera.source")
-                    .width(picker_width)
-                    .truncate()
-                    .selected_text(RichText::new(&name).strong().color(theme.text01))
-                    .show_ui(ui, |ui| {
-                        for cam in self.connected_cameras.clone() {
-                            let name = camera_label(&cam, &self.connected_cameras);
-                            let selection = DeviceSelection::Usb(cam.clone());
-                            let selected = self.selected_device == selection;
+            egui::ComboBox::from_id_salt("camera.source")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(RichText::new(&name).strong().color(theme.text01))
+                .show_ui(ui, |ui| {
+                    for cam in self.connected_cameras.clone() {
+                        let name = camera_label(&cam, &self.connected_cameras);
+                        let selection = DeviceSelection::Usb(cam.clone());
+                        let selected = self.selected_device == selection;
+                        if ui
+                            .add_enabled(
+                                !self.state.is_recording && self.startup.can_start(),
+                                egui::SelectableLabel::new(selected, name),
+                            )
+                            .on_disabled_hover_text(if self.state.is_recording {
+                                "Stop recording to switch cameras"
+                            } else {
+                                "Waiting for camera discovery"
+                            })
+                            .clicked()
+                            && !selected
+                        {
+                            self.discover_camera(ui.ctx(), Some(cam));
+                        }
+                    }
+                    if simulators_visible() {
+                        for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
                             if ui
                                 .add_enabled(
-                                    !self.state.is_recording && self.startup.can_start(),
-                                    egui::SelectableLabel::new(selected, name),
+                                    !self.state.is_recording,
+                                    egui::Button::new(format!(
+                                        "{} simulator",
+                                        model.display_name()
+                                    )),
                                 )
-                                .on_disabled_hover_text(if self.state.is_recording {
-                                    "Stop recording to switch cameras"
-                                } else {
-                                    "Waiting for camera discovery"
-                                })
                                 .clicked()
-                                && !selected
                             {
-                                self.discover_camera(ui.ctx(), Some(cam));
+                                self.switch_to_simulator(model);
+                                ui.close_menu();
                             }
                         }
-                        if simulators_visible() {
-                            for model in
-                                [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C]
-                            {
-                                if ui
-                                    .add_enabled(
-                                        !self.state.is_recording,
-                                        egui::Button::new(format!(
-                                            "{} simulator",
-                                            model.display_name()
-                                        )),
-                                    )
-                                    .clicked()
-                                {
-                                    self.switch_to_simulator(model);
-                                    ui.close_menu();
-                                }
-                            }
-                        }
-                        if ui.button("Refresh cameras").clicked() {
-                            self.begin_discovery(ui.ctx());
-                            ui.close_menu();
-                        }
-                    })
-                    .response
-                    .on_hover_text(name);
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_button(ui, Icon::Settings, "Settings").clicked() {
+                    }
+                    if ui.button("Refresh cameras").clicked() {
+                        self.begin_discovery(ui.ctx());
+                        ui.close_menu();
+                    }
+                })
+                .response
+                .on_hover_text(format!("Select camera · {name}"));
+        });
+    }
+
+    fn app_settings_footer(&mut self, ui: &mut Ui, theme: &InsTheme) {
+        egui::TopBottomPanel::bottom("workspace.preferences")
+            .exact_height(38.0)
+            .frame(Frame::none())
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    egui::Stroke::new(1.0_f32, theme.border01),
+                );
+                ui.add_space(4.0);
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        ui.is_enabled(),
+                        "App settings",
+                    )
+                });
+                if response.hovered() || response.has_focus() {
+                    ui.painter().rect_filled(rect, 6.0, theme.bg03);
+                }
+                if response.has_focus() {
+                    ui.painter()
+                        .rect_stroke(rect, 6.0, ui.visuals().selection.stroke);
+                }
+                let icon = Rect::from_center_size(
+                    rect.left_center() + Vec2::new(15.0, 0.0),
+                    Vec2::splat(18.0),
+                );
+                Icon::Settings.paint(ui.painter(), icon, theme.text02);
+                ui.painter().text(
+                    rect.left_center() + Vec2::new(32.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    "App settings",
+                    egui::FontId::proportional(13.0),
+                    theme.text02,
+                );
+                if response.clicked() {
                     self.state.show_preferences = true;
                 }
             });
-        });
     }
 
     pub(crate) fn render_workspace(&mut self, ctx: &egui::Context, theme: &InsTheme) {
@@ -145,9 +179,8 @@ impl Insta360App {
                 if self.state.show_preferences {
                     ui.disable();
                 }
+                self.app_settings_footer(ui, theme);
                 self.camera_header(ui, theme);
-                ui.add_space(12.);
-                ui.separator();
                 ui.add_space(8.);
                 if !self.has_camera_controls()
                     && matches!(self.selected_device, DeviceSelection::Usb(_))

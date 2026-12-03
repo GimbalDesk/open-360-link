@@ -765,6 +765,12 @@ fn renaming_a_position_keeps_inspector_actions_inside_the_rail() {
             assert_eq!(view.state.zoom_x, 1.0);
         }
     }
+    view.click("Quick", 0);
+    assert_eq!(view.state.track_speed, open_360_link_protocol::TrackSpeed::Fast);
+    let initial = view.state.enable_single_tap_tracking;
+    let row = view.label_center("Tap camera to track", 0);
+    view.click_at(Pos2::new(view.width - 26.0, row.y));
+    assert_ne!(view.state.enable_single_tap_tracking, initial);
     view.click("Cancel", 0);
     assert!(view.state.ptz_presets.rename.is_none());
     assert_eq!(view.state.ptz_presets.name(1), "Preset 2");

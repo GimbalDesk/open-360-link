@@ -450,7 +450,7 @@ mod tests {
             let frame = paint(&mut app, &ctx, Some(Key::Tab));
             if frame.platform_output.events.iter().any(|event| {
                 matches!(event,
-                    OutputEvent::FocusGained(info) if info.label.as_deref() == Some("Settings")
+                    OutputEvent::FocusGained(info) if info.label.as_deref() == Some("App settings")
                 )
             }) {
                 paint(&mut app, &ctx, Some(Key::Enter));

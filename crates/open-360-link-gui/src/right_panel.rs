@@ -32,7 +32,7 @@ fn section(ui: &mut Ui, theme: &InsTheme, body: impl FnOnce(&mut Ui)) {
 fn reset_heading(ui: &mut Ui, title: &str, action: &str, hint: &str, theme: &InsTheme) -> bool {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
-        ui.label(RichText::new(title).size(14.0).strong().color(theme.text01));
+        ui.label(RichText::new(title).size(15.0).strong().color(theme.text01));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(egui::Button::new(action).min_size(Vec2::new(54.0, 30.0)))
                 .on_hover_text(hint)
@@ -448,49 +448,51 @@ fn render_view_tab<T: UvcControlTransport>(
             ui.add_space(6.0_f32);
         }
 
-        // Tracking Speed row
         if ctrl.capabilities().support_track_speed {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Tracking speed")
-                        .size(13.0_f32)
-                        .color(theme.text01),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let cur_label = match state.track_speed {
-                        TrackSpeed::Fast => "Quick",
-                        TrackSpeed::Normal => "Normal",
-                        TrackSpeed::Slow => "Slow",
-                    };
-                    egui::ComboBox::from_id_salt("tracking_speed_combo")
-                        .selected_text(cur_label)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_value(&mut state.track_speed, TrackSpeed::Fast, "Quick")
-                                .clicked()
-                            {
-                                let _ = ctrl.set_track_speed(TrackSpeed::Fast);
-                            }
-                            if ui
-                                .selectable_value(
-                                    &mut state.track_speed,
-                                    TrackSpeed::Normal,
-                                    "Normal",
-                                )
-                                .clicked()
-                            {
-                                let _ = ctrl.set_track_speed(TrackSpeed::Normal);
-                            }
-                            if ui
-                                .selectable_value(&mut state.track_speed, TrackSpeed::Slow, "Slow")
-                                .clicked()
-                            {
-                                let _ = ctrl.set_track_speed(TrackSpeed::Slow);
-                            }
-                        });
-                });
+            ui.label(
+                RichText::new("Tracking speed")
+                    .size(13.0)
+                    .color(theme.text02),
+            );
+            let choices = [
+                (TrackSpeed::Slow, "Slow"),
+                (TrackSpeed::Normal, "Normal"),
+                (TrackSpeed::Fast, "Quick"),
+            ];
+            ui.columns(choices.len(), |columns| {
+                for (column, (speed, label)) in columns.iter_mut().zip(choices) {
+                    let current = state.track_speed == speed;
+                    let button =
+                        egui::Button::new(RichText::new(label).size(13.0).color(if current {
+                            theme.brand_text
+                        } else {
+                            theme.text02
+                        }))
+                        .selected(current)
+                        .fill(if current {
+                            theme.brand_light
+                        } else {
+                            theme.bg02
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if current {
+                                theme.brand_text
+                            } else {
+                                theme.border02
+                            },
+                        ));
+                    if column
+                        .add_sized([column.available_width(), 30.0], button)
+                        .clicked()
+                        && !current
+                    {
+                        state.track_speed = speed;
+                        let _ = ctrl.set_track_speed(speed);
+                    }
+                }
             });
-            ui.add_space(6.0_f32);
+            ui.add_space(4.0);
         }
 
         // Touch Key AI Tracking switch row (Link 1 only)
@@ -1437,7 +1439,7 @@ fn render_zoom_rocker<T: UvcControlTransport>(
     theme: &InsTheme,
 ) {
     let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(50.0, if compact { 96.0 } else { 114.0 }),
+        Vec2::new(50.0, if compact { 96.0 } else { 128.0 }),
         Sense::hover(),
     );
     ui.painter().rect_filled(rect, 25.0, theme.bg03);
@@ -1449,12 +1451,19 @@ fn render_zoom_rocker<T: UvcControlTransport>(
             .layout(Layout::top_down(Align::Center)),
     );
     controls.spacing_mut().item_spacing.y = 0.0;
+    let button_height = if compact { 32.0 } else { 40.0 };
+    let value_height = controls.available_height() - 2.0 * button_height;
     for (delta, symbol, hint) in [(0.1, "+", "Zoom in"), (-0.1, "-", "Zoom out")] {
         if delta < 0.0 {
-            let (value, _) = controls.allocate_exact_size(
-                Vec2::new(42.0, if compact { 24.0 } else { 38.0 }),
-                Sense::hover(),
-            );
+            let (value, _) =
+                controls.allocate_exact_size(Vec2::new(42.0, value_height), Sense::hover());
+            for y in [value.top(), value.bottom()] {
+                controls.painter().hline(
+                    value.shrink(6.0).x_range(),
+                    y,
+                    Stroke::new(1.0_f32, theme.border02),
+                );
+            }
             controls.painter().text(
                 value.center(),
                 Align2::CENTER_CENTER,
@@ -1466,7 +1475,7 @@ fn render_zoom_rocker<T: UvcControlTransport>(
         let next = (state.zoom_x + delta).clamp(1.0, 4.0);
         let button = egui::Button::new(RichText::new(symbol).size(20.0))
             .frame(false)
-            .min_size(Vec2::new(40.0, if compact { 32.0 } else { 34.0 }));
+            .min_size(Vec2::new(42.0, button_height));
         let response = controls
             .add_enabled(next != state.zoom_x, button)
             .on_hover_text(hint);
@@ -1696,7 +1705,7 @@ fn render_ptz_presets<T: UvcControlTransport>(
     };
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
-        ui.label(RichText::new(title).strong().size(14.0).color(theme.text01));
+        ui.label(RichText::new(title).strong().size(15.0).color(theme.text01));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding.x = 5.0;

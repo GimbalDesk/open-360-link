@@ -2577,7 +2577,6 @@ dependencies = [
  "open-360-link-protocol",
  "serde",
  "serde_json",
- "tracing",
  "tracing-subscriber",
 ]
 
@@ -2607,9 +2606,7 @@ dependencies = [
  "libc",
  "nusb",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]

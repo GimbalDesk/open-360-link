@@ -25,12 +25,6 @@ pub enum ServerTransport {
     Mock(MockCameraTransport),
 }
 
-impl ServerTransport {
-    pub fn is_mock(&self) -> bool {
-        matches!(self, Self::Mock(_))
-    }
-}
-
 impl UvcControlTransport for ServerTransport {
     fn camera_info(&self) -> &DiscoveredCamera {
         match self {
@@ -648,10 +642,6 @@ async fn handle_ws_socket(mut socket: WebSocket, state: AppState) {
                 Err(_) => continue,
             },
             Message::Close(_) => break,
-            Message::Ping(p) => {
-                let _ = socket.send(Message::Pong(p)).await;
-                continue;
-            }
             _ => continue,
         };
 
@@ -1063,7 +1053,6 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       document.getElementById(id).textContent = text;
     }
 
-    let moveInterval = null;
     function startMove(dirX, dirY) {
       stopMove();
       sendPtz({ pan_speed: dirX !== 0 ? 12 : 0, pan_dir: dirX, tilt_speed: dirY !== 0 ? 12 : 0, tilt_dir: dirY });

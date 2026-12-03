@@ -34,7 +34,7 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum MockModelArg {
-    #[value(name = "link", alias = "link1")]
+    #[value(name = "link")]
     Link,
     #[value(name = "link2")]
     Link2,
@@ -200,15 +200,15 @@ pub enum ModeCommand {
 pub enum VideoModeArg {
     #[value(name = "normal")]
     Normal,
-    #[value(name = "auto-tracking", alias = "tracking")]
+    #[value(name = "auto-tracking")]
     AutoTracking,
     #[value(name = "whiteboard")]
     Whiteboard,
-    #[value(name = "overhead", alias = "overhead-shot")]
+    #[value(name = "overhead")]
     Overhead,
     #[value(name = "deskview")]
     Deskview,
-    #[value(name = "auto-framing", alias = "framing")]
+    #[value(name = "auto-framing")]
     AutoFraming,
     #[value(name = "smart-whiteboard")]
     SmartWhiteboard,
@@ -296,8 +296,6 @@ pub enum TrackingCommand {
         mode: u8,
     },
 }
-
-pub type TrackingCmd = TrackingCommand;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum TrackSpeedArg {
@@ -629,8 +627,6 @@ pub enum SystemCommand {
     FillLight,
 }
 
-pub type SystemCmd = SystemCommand;
-
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ExtendFunctionArg {
     #[value(name = "ai-zoom")]
@@ -686,11 +682,11 @@ impl From<ExtendFunctionArg> for ExtendFunction {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum AntiFlickerArg {
-    #[value(name = "disabled", alias = "off")]
+    #[value(name = "disabled")]
     Disabled,
-    #[value(name = "50hz", alias = "50")]
+    #[value(name = "50hz")]
     Hz50,
-    #[value(name = "60hz", alias = "60")]
+    #[value(name = "60hz")]
     Hz60,
     #[value(name = "auto")]
     Auto,

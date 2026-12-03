@@ -3,6 +3,7 @@ name = "open-360-link-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Open 360 Link: Cross-platform CLI controller for Insta360 Link, Link 2, and Link 2C cameras"
 
 [[bin]]
@@ -14,5 +15,4 @@ open-360-link-protocol = { path = "../open-360-link-protocol" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true

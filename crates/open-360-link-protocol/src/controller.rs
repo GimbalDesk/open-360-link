@@ -234,7 +234,10 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             ct_selectors::ZOOM_ABSOLUTE,
             2,
         )?;
-        Ok(u16::from_le_bytes([b.first().copied().unwrap_or(100), b.get(1).copied().unwrap_or(0)]))
+        if b.len() < 2 {
+            return Err(CodecError::PayloadTooShort { expected: 2, actual: b.len() }.into());
+        }
+        Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
     pub fn set_zoom(&self, zoom: u16) -> Result<(), TransportError> {
@@ -370,7 +373,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             8,
         )?;
         if b.len() < 8 {
-            return Ok((0, 0));
+            return Err(CodecError::PayloadTooShort { expected: 8, actual: b.len() }.into());
         }
         let pan = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         let tilt = i32::from_le_bytes([b[4], b[5], b[6], b[7]]);

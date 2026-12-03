@@ -6,6 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod linux_device;
+#[cfg(target_os = "linux")]
+use linux_device::LinuxUsbDevice;
+
 #[derive(Debug, Error)]
 pub enum TransportError {
     #[error("USB error: {0}")]
@@ -22,6 +27,10 @@ pub enum TransportError {
 pub trait UvcControlTransport: Send + Sync {
     /// Returns the discovered metadata for the connected camera.
     fn camera_info(&self) -> &DiscoveredCamera;
+
+    fn usb_serial_number(&self) -> Option<&str> {
+        None
+    }
 
     /// Performs a UVC `SET_CUR` (`bmRequestType = 0x21`, `bRequest = 0x01`) control transfer.
     fn set_cur(&self, unit_id: u8, selector: u8, data: &[u8]) -> Result<(), TransportError>;
@@ -74,7 +83,10 @@ pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError>
         }
         #[cfg(target_os = "linux")]
         if unit_ids == UvcUnitIds::default() {
-            if let Some((_, parsed_ids)) = open_linux_v4l2_node(vid, pid, unit_ids.extension_unit_id) {
+            let selected = LinuxUsbDevice::from(&dev);
+            if let Some((_, parsed_ids)) =
+                open_linux_v4l2_node(&selected, unit_ids.extension_unit_id)
+            {
                 unit_ids = parsed_ids;
             }
         }
@@ -98,17 +110,21 @@ pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError>
 /// (Linux `uvcvideo` `UVCIOC_CTRL_QUERY` + V4L2 ioctls, Windows `WinUSB`, macOS `IOKit`).
 pub struct NusbTransport {
     info: DiscoveredCamera,
+    serial_number: Option<String>,
     device: Option<nusb::Device>,
     interface: Option<nusb::Interface>,
     #[cfg(target_os = "linux")]
     v4l_file: std::sync::Mutex<Option<std::fs::File>>,
+    #[cfg(target_os = "linux")]
+    linux_device: LinuxUsbDevice,
     timeout: Duration,
 }
 
 #[cfg(target_os = "linux")]
-fn open_linux_v4l2_node(vid: u16, pid: u16, xu1_id: u8) -> Option<(std::fs::File, UvcUnitIds)> {
-    let vid_hex = format!("{:04x}", vid);
-    let pid_hex = format!("{:04x}", pid);
+fn open_linux_v4l2_node(
+    selected: &LinuxUsbDevice,
+    xu1_id: u8,
+) -> Option<(std::fs::File, UvcUnitIds)> {
     let entries = std::fs::read_dir("/sys/class/video4linux").ok()?;
     let mut candidates: Vec<(u32, std::path::PathBuf, String)> = Vec::new();
     for entry in entries.flatten() {
@@ -123,63 +139,52 @@ fn open_linux_v4l2_node(vid: u16, pid: u16, xu1_id: u8) -> Option<(std::fs::File
 
     let mut fallback: Option<(std::fs::File, UvcUnitIds)> = None;
     for (_, path, name) in candidates {
-        let dev_link = path.join("device");
-        let Ok(canon) = std::fs::canonicalize(&dev_link) else {
+        let Some(usb_dev_dir) = selected.usb_parent(&path) else {
             continue;
         };
-        // Parent directory of the USB interface (`B-P:1.0`) holds `idVendor`, `idProduct`, and `descriptors`.
-        if let Some(usb_dev_dir) = canon.parent() {
-            let v = std::fs::read_to_string(usb_dev_dir.join("idVendor"))
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase();
-            let p = std::fs::read_to_string(usb_dev_dir.join("idProduct"))
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase();
-            if v == vid_hex && p == pid_hex {
-                let parsed_ids = std::fs::read(usb_dev_dir.join("descriptors"))
-                    .ok()
-                    .map(|raw| {
-                        // Skip the 18-byte USB Device Descriptor if present at offset 0
-                        let slice = if raw.len() > 18 && raw[0] == 18 && raw[1] == 1 {
-                            &raw[18..]
-                        } else {
-                            &raw[..]
-                        };
-                        parse_uvc_vc_descriptors(slice)
-                    })
-                    .unwrap_or_default();
-                let probe_xu1 = if parsed_ids.extension_unit_id != 0 {
-                    parsed_ids.extension_unit_id
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(std::path::Path::new("/dev").join(name))
+        else {
+            continue;
+        };
+        // Hotplug can reassign /dev/videoN between enumeration and open.
+        if selected.usb_parent(&path).as_ref() != Some(&usb_dev_dir) {
+            continue;
+        }
+        let parsed_ids = std::fs::read(usb_dev_dir.join("descriptors"))
+            .ok()
+            .map(|raw| {
+                // Skip the 18-byte USB Device Descriptor if present at offset 0.
+                let slice = if raw.len() > 18 && raw[0] == 18 && raw[1] == 1 {
+                    &raw[18..]
                 } else {
-                    xu1_id
+                    &raw[..]
                 };
-                let dev_path = format!("/dev/{}", name);
-                if let Ok(file) = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&dev_path)
-                {
-                    // Verify this V4L2 node is the primary video capture node (which supports
-                    // UVCIOC_CTRL_QUERY), not the secondary metadata node (/dev/video1).
-                    let mut len_buf = [0u8; 2];
-                    if linux_uvcioc_ctrl_query(
-                        &file,
-                        probe_xu1,
-                        0x03,
-                        UvcRequest::GetLen as u8,
-                        &mut len_buf,
-                    )
-                    .is_ok()
-                    {
-                        return Some((file, parsed_ids));
-                    }
-                    if fallback.is_none() {
-                        fallback = Some((file, parsed_ids));
-                    }
-                }
-            }
+                parse_uvc_vc_descriptors(slice)
+            })
+            .unwrap_or_default();
+        let probe_xu1 = if parsed_ids.extension_unit_id != 0 {
+            parsed_ids.extension_unit_id
+        } else {
+            xu1_id
+        };
+        // Prefer a capture node supporting UVCIOC_CTRL_QUERY over its metadata node.
+        let mut len_buf = [0u8; 2];
+        if linux_uvcioc_ctrl_query(
+            &file,
+            probe_xu1,
+            0x03,
+            UvcRequest::GetLen as u8,
+            &mut len_buf,
+        )
+        .is_ok()
+        {
+            return Some((file, parsed_ids));
+        }
+        if fallback.is_none() {
+            fallback = Some((file, parsed_ids));
         }
     }
     fallback
@@ -391,11 +396,9 @@ impl NusbTransport {
             .and_then(|d| d.claim_interface(info.unit_ids.control_interface).ok());
 
         #[cfg(target_os = "linux")]
-        let v4l_file = match open_linux_v4l2_node(
-            info.vendor_id,
-            info.product_id,
-            info.unit_ids.extension_unit_id,
-        ) {
+        let linux_device = LinuxUsbDevice::from(&dev_info);
+        #[cfg(target_os = "linux")]
+        let v4l_file = match open_linux_v4l2_node(&linux_device, info.unit_ids.extension_unit_id) {
             Some((f, parsed_ids)) => {
                 if device.is_none() {
                     info.unit_ids = parsed_ids;
@@ -421,10 +424,13 @@ impl NusbTransport {
 
         Ok(Self {
             info,
+            serial_number: dev_info.serial_number().map(str::to_owned),
             device,
             interface,
             #[cfg(target_os = "linux")]
             v4l_file: std::sync::Mutex::new(v4l_file),
+            #[cfg(target_os = "linux")]
+            linux_device,
             timeout: Duration::from_millis(1500),
         })
     }
@@ -442,11 +448,9 @@ impl NusbTransport {
         }
         // Re-open V4L2 node if the camera re-enumerated over USB (e.g., when switching
         // VerticalMode / High Frame Rate UVC descriptors).
-        if let Some((new_f, _)) = open_linux_v4l2_node(
-            self.info.vendor_id,
-            self.info.product_id,
-            self.info.unit_ids.extension_unit_id,
-        ) {
+        if let Some((new_f, _)) =
+            open_linux_v4l2_node(&self.linux_device, self.info.unit_ids.extension_unit_id)
+        {
             let res = op(&new_f).ok();
             *guard = Some(new_f);
             return res;
@@ -456,6 +460,10 @@ impl NusbTransport {
 }
 
 impl UvcControlTransport for NusbTransport {
+    fn usb_serial_number(&self) -> Option<&str> {
+        self.serial_number.as_deref()
+    }
+
     fn camera_info(&self) -> &DiscoveredCamera {
         &self.info
     }
@@ -504,9 +512,8 @@ impl UvcControlTransport for NusbTransport {
                 {
                     let pan = i32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
                     let tilt = i32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
-                    let r1 = linux_v4l2_set_ctrl(v4l, V4L2_CID_PAN_ABSOLUTE, pan);
-                    let r2 = linux_v4l2_set_ctrl(v4l, V4L2_CID_TILT_ABSOLUTE, tilt);
-                    r1.or(r2)
+                    linux_v4l2_set_ctrl(v4l, V4L2_CID_PAN_ABSOLUTE, pan)?;
+                    linux_v4l2_set_ctrl(v4l, V4L2_CID_TILT_ABSOLUTE, tilt)
                 } else if let Some(cid) =
                     linux_uvc_to_v4l2_cid(&self.info.unit_ids, unit_id, selector)
                 {
@@ -713,7 +720,7 @@ struct MockState {
     privacy_mode: bool,
     horiz_correction: bool,
     default_track_mode: u8,
-    preset_mask: u8,
+    presets: [Option<(i32, i32, u16)>; 6],
     current_preset: u8,
     template_mask: u64,
     current_template: i8,
@@ -772,7 +779,14 @@ impl MockCameraTransport {
             privacy_mode: false,
             horiz_correction: pid == pids::LINK_2,
             default_track_mode: 0,
-            preset_mask: 0b0000_0011,
+            presets: [
+                Some((0, 0, 100)),
+                Some((79_200, -28_800, 150)),
+                None,
+                None,
+                None,
+                None,
+            ],
             current_preset: 0,
             template_mask: 0b0000_0010,
             current_template: 1,
@@ -869,12 +883,27 @@ impl UvcControlTransport for MockCameraTransport {
         } else if unit_id == ids.extension_unit_id {
             match selector {
                 xu1_selectors::SYSTEM_AND_PRESET_CMD if data.len() >= 2 => match data[0] {
-                    0 => st.current_preset = data[1],
-                    1 => {
-                        st.preset_mask |= 1 << (data[1] & 7);
-                        st.current_preset = data[1];
+                    0 | 1 | 2 if usize::from(data[1]) < st.presets.len() => {
+                        let slot = usize::from(data[1]);
+                        match data[0] {
+                            0 => {
+                                if let Some((pan, tilt, zoom)) = st.presets[slot] {
+                                    (st.pan_arcsec, st.tilt_arcsec, st.zoom) = (pan, tilt, zoom);
+                                    st.current_preset = data[1];
+                                }
+                            }
+                            1 => {
+                                st.presets[slot] = Some((st.pan_arcsec, st.tilt_arcsec, st.zoom));
+                                st.current_preset = data[1];
+                            }
+                            _ => {
+                                st.presets[slot] = None;
+                                if st.current_preset == data[1] {
+                                    st.current_preset = u8::MAX;
+                                }
+                            }
+                        }
                     }
-                    2 => st.preset_mask &= !(1 << (data[1] & 7)),
                     3 => {
                         st.pan_arcsec = 0;
                         st.tilt_arcsec = 0;
@@ -1209,9 +1238,13 @@ impl UvcControlTransport for MockCameraTransport {
                 }
                 xu1_selectors::PRESET_POSITION_FLAGS => {
                     let mut out = [0u8; 8];
-                    out[0] = st.preset_mask;
+                    for (slot, preset) in st.presets.iter().enumerate() {
+                        if preset.is_some() {
+                            out[0] |= 1 << slot;
+                        }
+                    }
                     out[1] = st.current_preset;
-                    out[2] = 6;
+                    out[2] = st.presets.len() as u8;
                     return Ok(out.to_vec());
                 }
                 _ => {}

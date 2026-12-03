@@ -1,0 +1,716 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use egui::{ColorImage, TextureHandle};
+use open_360_link_protocol::{
+    CameraModel, Insta360CameraController, PresetFlag, UvcControlTransport,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::state::PersistedAppSettings;
+
+const SLOT_COUNT: usize = 6;
+const CONFIRM_INTERVAL: Duration = Duration::from_millis(250);
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
+pub const THUMBNAIL_SIZE: [usize; 2] = [96, 54];
+type DevicePresets = [Option<PresetMetadata>; SLOT_COUNT];
+type MetadataStore = BTreeMap<String, DevicePresets>;
+
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
+struct PresetMetadata {
+    name: Option<String>,
+    thumbnail_rgb: Option<Vec<u8>>,
+    zoom: Option<u16>,
+    axes: Option<(i32, i32)>,
+}
+
+impl PresetMetadata {
+    fn from_view(
+        thumbnail: Option<ColorImage>,
+        zoom: Option<u16>,
+        axes: Option<(i32, i32)>,
+    ) -> Self {
+        Self {
+            name: None,
+            thumbnail_rgb: thumbnail.map(|image| {
+                image
+                    .pixels
+                    .iter()
+                    .flat_map(|p| [p.r(), p.g(), p.b()])
+                    .collect()
+            }),
+            zoom,
+            axes,
+        }
+    }
+}
+
+enum MetadataEdit {
+    Save(PresetMetadata),
+    Rename(String),
+    Delete(Option<PresetMetadata>),
+}
+
+impl MetadataEdit {
+    fn apply_to(&self, slot: &mut Option<PresetMetadata>) {
+        match self {
+            Self::Save(details) => *slot = Some(details.clone()),
+            Self::Rename(name) => {
+                slot.get_or_insert_with(Default::default).name = Some(name.clone())
+            }
+            Self::Delete(previous) => {
+                // A different GUI may have reused this slot while our write was pending.
+                if slot == previous {
+                    *slot = None;
+                }
+            }
+        }
+    }
+}
+
+struct PendingChange {
+    slot: usize,
+    edit: MetadataEdit,
+    next_check: Instant,
+    deadline: Instant,
+}
+
+pub enum PresetAction {
+    Save(Option<ColorImage>),
+    Recall,
+    Rename(String),
+    Delete,
+}
+
+struct PendingRecall {
+    slot: usize,
+    check_at: Instant,
+    attempts: u8,
+    sent_zoom: bool,
+}
+
+#[derive(Default)]
+pub enum PresetAvailability {
+    #[default]
+    Disconnected,
+    Unsupported,
+    Ready,
+}
+
+pub struct PtzPresets {
+    pub availability: PresetAvailability,
+    flags: Option<PresetFlag>,
+    pub camera_error: Option<String>,
+    pub storage_error: Option<String>,
+    pub rename: Option<(usize, String)>,
+    pub confirm_delete: Option<usize>,
+    recall: Option<PendingRecall>,
+    device_key: Option<String>,
+    local_positions: bool,
+    textures: [Option<TextureHandle>; SLOT_COUNT],
+    path: PathBuf,
+    devices: Option<MetadataStore>,
+    queued_edits: Vec<(String, usize, MetadataEdit)>,
+    connection_key: String,
+    awaiting_confirmation: BTreeMap<String, PendingChange>,
+}
+
+impl Default for PtzPresets {
+    fn default() -> Self {
+        Self::new(PersistedAppSettings::config_path().with_file_name("ptz-presets.json"))
+    }
+}
+
+impl PtzPresets {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            availability: PresetAvailability::Disconnected,
+            flags: None,
+            camera_error: None,
+            storage_error: None,
+            rename: None,
+            confirm_delete: None,
+            recall: None,
+            device_key: None,
+            local_positions: false,
+            textures: Default::default(),
+            path,
+            devices: None,
+            queued_edits: Vec::new(),
+            connection_key: String::new(),
+            awaiting_confirmation: BTreeMap::new(),
+        }
+    }
+
+    pub fn connect<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        connected: bool,
+        serial: &str,
+    ) {
+        self.flags = None;
+        // A USB address alone cannot identify the same camera after a disconnect.
+        if self.device_key.is_none() {
+            self.awaiting_confirmation.remove(&self.connection_key);
+        }
+        self.camera_error = None;
+        self.rename = None;
+        self.confirm_delete = None;
+        self.cancel_recall();
+        self.textures = Default::default();
+        self.device_key = None;
+        self.connection_key.clear();
+        self.local_positions = connected && ctrl.model() == CameraModel::Link;
+        self.availability = if !connected {
+            PresetAvailability::Disconnected
+        } else if !ctrl.capabilities().has_physical_gimbal {
+            PresetAvailability::Unsupported
+        } else {
+            PresetAvailability::Ready
+        };
+        if matches!(self.availability, PresetAvailability::Ready) {
+            self.set_device_key(ctrl, serial);
+            self.refresh(ctrl);
+        }
+    }
+
+    fn set_device_key<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        serial: &str,
+    ) {
+        let camera = ctrl.camera_info();
+        let serial = ctrl
+            .transport()
+            .usb_serial_number()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(serial.trim());
+        let key = if camera.unique_id.starts_with("mock-") {
+            Some(camera.unique_id.clone())
+        } else if !serial.trim().is_empty() {
+            Some(format!(
+                "{:04x}:{:04x}:{}",
+                camera.vendor_id,
+                camera.product_id,
+                serial.trim()
+            ))
+        } else {
+            None
+        };
+        // Keep computer-local positions separate from camera-slot labels.
+        self.device_key = key.map(|key| {
+            if self.local_positions {
+                format!("local:{key}")
+            } else {
+                key
+            }
+        });
+        let next = self
+            .device_key
+            .clone()
+            .unwrap_or_else(|| format!("usb:{}", camera.unique_id));
+        if self.connection_key != next {
+            if let Some(change) = self.awaiting_confirmation.remove(&self.connection_key) {
+                self.awaiting_confirmation
+                    .entry(next.clone())
+                    .or_insert(change);
+            }
+            self.connection_key = next;
+        }
+    }
+
+    pub fn retry<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+        if !matches!(self.availability, PresetAvailability::Ready) {
+            return;
+        }
+        if self.device_key.is_none() {
+            if let Ok(info) = ctrl.get_device_info() {
+                self.set_device_key(ctrl, &info.serial_number);
+            }
+        }
+        self.refresh(ctrl);
+    }
+
+    fn refresh<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+        self.sync_storage();
+        if self.local_positions {
+            self.camera_error = if self.device_key.is_none() {
+                Some("A camera serial number is required to save positions on this computer. Refresh to try again.".into())
+            } else {
+                self.storage_error.clone()
+            };
+            return;
+        }
+        self.read_flags(ctrl);
+        self.confirm_change();
+        // An empty slot may have been deleted through the CLI or another controller.
+        if self.storage_error.is_none() {
+            for slot in 0..self.slot_count() {
+                if !self.occupied(slot) {
+                    if let Some(previous) = self.metadata(slot).cloned() {
+                        self.queue_edit(slot, MetadataEdit::Delete(Some(previous)));
+                    }
+                }
+            }
+        }
+        if !self.queued_edits.is_empty() {
+            self.sync_storage();
+        }
+    }
+
+    pub fn poll_confirmation<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        ctx: &egui::Context,
+    ) {
+        let Some(change) = self.awaiting_confirmation.get(&self.connection_key) else {
+            return;
+        };
+        if Instant::now() >= change.next_check {
+            self.refresh(ctrl);
+        }
+        if let Some(change) = self.awaiting_confirmation.get(&self.connection_key) {
+            ctx.request_repaint_after(change.next_check.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    fn read_flags<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+        match ctrl.get_preset_flags() {
+            Ok(flags) => {
+                self.flags = Some(flags);
+                self.camera_error = None;
+            }
+            Err(err) => {
+                self.flags = None;
+                self.camera_error = Some(format!("Could not read camera presets: {err}"));
+            }
+        }
+    }
+
+    fn confirm_change(&mut self) {
+        let Some(mut change) = self.awaiting_confirmation.remove(&self.connection_key) else {
+            return;
+        };
+        let slot = change.slot;
+        let saved = matches!(change.edit, MetadataEdit::Save(_));
+        if slot < self.slot_count() && self.occupied(slot) == saved {
+            self.queue_edit(slot, change.edit);
+            if !saved && self.confirm_delete == Some(slot) {
+                self.confirm_delete = None;
+            }
+            return;
+        }
+        let now = Instant::now();
+        self.camera_error = if now >= change.deadline {
+            Some(format!("Timed out waiting for the camera to confirm preset {}. Refresh to check its current state.", slot + 1))
+        } else {
+            change.next_check = (now + CONFIRM_INTERVAL).min(change.deadline);
+            self.awaiting_confirmation
+                .insert(self.connection_key.clone(), change);
+            Some(format!(
+                "Waiting for the camera to confirm preset {}…",
+                slot + 1
+            ))
+        };
+    }
+
+    pub fn slot_count(&self) -> usize {
+        if self.local_positions {
+            return SLOT_COUNT;
+        }
+        // Use the reported capacity before the protocol codec's six-slot minimum.
+        self.flags
+            .map_or(0, |flags| usize::from(flags.raw[2]).min(SLOT_COUNT))
+    }
+
+    pub fn occupied(&self, slot: usize) -> bool {
+        if self.local_positions {
+            return slot < SLOT_COUNT && self.metadata(slot).is_some();
+        }
+        slot < self.slot_count()
+            && self
+                .flags
+                .is_some_and(|flags| flags.slot_mask & (1 << slot) != 0)
+    }
+
+    pub fn active(&self, slot: usize) -> bool {
+        self.occupied(slot)
+            && self
+                .flags
+                .is_some_and(|flags| usize::from(flags.current_slot) == slot)
+    }
+
+    pub fn readback_at(&self) -> Option<Instant> {
+        self.recall.as_ref().map(|recall| recall.check_at)
+    }
+
+    pub fn cancel_recall(&mut self) {
+        self.recall = None;
+    }
+
+    /// Poll after the gimbal has had time to move. Only correct zoom on a confirmed slot.
+    pub fn poll_recall<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        now: Instant,
+    ) -> Result<Option<(i32, i32, u16)>, String> {
+        let Some(mut recall) = self.recall.take() else {
+            return Ok(None);
+        };
+        if now < recall.check_at {
+            self.recall = Some(recall);
+            return Ok(None);
+        }
+        recall.attempts += 1;
+        let result = (|| {
+            if !self.uses_local_positions() {
+                self.flags = Some(ctrl.get_preset_flags().map_err(|e| e.to_string())?);
+                if !self.active(recall.slot) {
+                    return Err("camera did not report this slot as active".to_string());
+                }
+            }
+            let (pan, tilt) = ctrl.get_pantilt_absolute().map_err(|e| e.to_string())?;
+            if let Some((saved_pan, saved_tilt)) = self.saved_axes(recall.slot) {
+                // Allow for the gimbal's positioning tolerance (0.2 degrees).
+                if pan.abs_diff(saved_pan) > 720 || tilt.abs_diff(saved_tilt) > 720 {
+                    return Err("gimbal has not reached the saved position".into());
+                }
+            }
+            let zoom = ctrl.get_zoom().map_err(|e| e.to_string())?;
+            if let Some(expected) = self.saved_zoom(recall.slot).filter(|&z| z != zoom) {
+                // Allow another read for firmware that applies zoom after marking the slot active.
+                if !self.uses_local_positions()
+                    && (2..5).contains(&recall.attempts)
+                    && !recall.sent_zoom
+                {
+                    recall.sent_zoom = true;
+                    ctrl.set_zoom(expected).map_err(|e| e.to_string())?;
+                }
+                return Err(format!("zoom is {zoom}%, expected {expected}%"));
+            }
+            Ok((pan, tilt, zoom))
+        })();
+        match result {
+            Ok(ptz) => Ok(Some(ptz)),
+            Err(_) if recall.attempts < 5 => {
+                recall.check_at = now + Duration::from_millis(250);
+                self.recall = Some(recall);
+                Ok(None)
+            }
+            Err(reason) => Err(format!(
+                "Could not confirm recall of preset {}: {reason}",
+                recall.slot + 1
+            )),
+        }
+    }
+
+    pub fn can_edit_slots(&self) -> bool {
+        self.device_key.is_none() || (self.devices.is_some() && self.storage_error.is_none())
+    }
+
+    pub fn can_rename(&self) -> bool {
+        self.device_key.is_some() && self.can_edit_slots()
+    }
+
+    fn metadata(&self, slot: usize) -> Option<&PresetMetadata> {
+        self.devices.as_ref()?.get(self.device_key.as_ref()?)?[slot].as_ref()
+    }
+
+    pub fn saved_zoom(&self, slot: usize) -> Option<u16> {
+        self.metadata(slot)?.zoom
+    }
+
+    pub fn saved_axes(&self, slot: usize) -> Option<(i32, i32)> {
+        self.metadata(slot)?.axes
+    }
+
+    pub fn uses_local_positions(&self) -> bool {
+        self.local_positions
+    }
+
+    pub fn name(&self, slot: usize) -> String {
+        self.metadata(slot)
+            .and_then(|entry| entry.name.clone())
+            .unwrap_or_else(|| format!("Preset {}", slot + 1))
+    }
+
+    pub fn thumbnail(&mut self, slot: usize, ctx: &egui::Context) -> Option<&TextureHandle> {
+        if self.textures[slot].is_none() {
+            let rgb = self.metadata(slot)?.thumbnail_rgb.as_ref()?;
+            if rgb.len() != THUMBNAIL_SIZE[0] * THUMBNAIL_SIZE[1] * 3 {
+                return None;
+            }
+            let image = ColorImage::from_rgb(THUMBNAIL_SIZE, rgb);
+            self.textures[slot] = Some(ctx.load_texture(
+                format!("ptz_preset_{slot}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        self.textures[slot].as_ref()
+    }
+
+    pub fn apply<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        slot: usize,
+        action: PresetAction,
+    ) -> Result<(), String> {
+        if !matches!(self.availability, PresetAvailability::Ready) {
+            return Err("Camera presets are unavailable".into());
+        }
+        // Check occupancy again before a write so a slot saved elsewhere is never silently replaced.
+        self.refresh(ctrl);
+        if let Some(err) = &self.camera_error {
+            return Err(err.clone());
+        }
+        if slot >= self.slot_count() {
+            return Err("Preset slot is unavailable".into());
+        }
+        let occupied = self.occupied(slot);
+        if matches!(action, PresetAction::Save(_)) == occupied {
+            return Err(format!(
+                "Preset {} is {}",
+                slot + 1,
+                if occupied { "already saved" } else { "empty" }
+            ));
+        }
+        let edits_metadata = !matches!(action, PresetAction::Recall);
+        if edits_metadata && !self.can_edit_slots() {
+            return Err(self
+                .storage_error
+                .clone()
+                .unwrap_or_else(|| "Preset details could not be opened".into()));
+        }
+        if !matches!(action, PresetAction::Rename(_)) {
+            self.cancel_recall();
+        }
+        if self.local_positions {
+            return self.apply_local(ctrl, slot, action);
+        }
+        let zoom = if matches!(action, PresetAction::Save(_)) {
+            ctrl.get_zoom().ok()
+        } else {
+            None
+        };
+        let hardware_result = match &action {
+            PresetAction::Save(_) => ctrl.add_preset_position(slot as u8),
+            PresetAction::Recall => ctrl.recall_preset_position(slot as u8),
+            PresetAction::Delete => ctrl.delete_preset_position(slot as u8),
+            PresetAction::Rename(name) => {
+                if !self.can_rename() || name.trim().is_empty() {
+                    return Err("Enter a preset name".into());
+                }
+                Ok(())
+            }
+        };
+        if let Err(err) = hardware_result {
+            self.flags = None;
+            let message = format!("Could not change preset {}: {err}", slot + 1);
+            self.camera_error = Some(message.clone());
+            return Err(message);
+        }
+
+        match action {
+            PresetAction::Recall => {
+                self.schedule_recall_check(slot);
+            }
+            PresetAction::Rename(name) => {
+                self.queue_edit(slot, MetadataEdit::Rename(name.trim().to_owned()));
+                self.sync_storage();
+            }
+            PresetAction::Save(_) | PresetAction::Delete => {
+                let edit = match action {
+                    PresetAction::Save(thumbnail) => {
+                        MetadataEdit::Save(PresetMetadata::from_view(thumbnail, zoom, None))
+                    }
+                    _ => MetadataEdit::Delete(self.metadata(slot).cloned()),
+                };
+                let now = Instant::now();
+                self.awaiting_confirmation.insert(
+                    self.connection_key.clone(),
+                    PendingChange {
+                        slot,
+                        edit,
+                        next_check: now,
+                        deadline: now + CONFIRM_TIMEOUT,
+                    },
+                );
+                self.refresh(ctrl);
+            }
+        }
+        if let Some(err) = &self.camera_error {
+            return Err(err.clone());
+        }
+        if edits_metadata {
+            if let Some(err) = &self.storage_error {
+                return Err(err.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn schedule_recall_check(&mut self, slot: usize) {
+        self.recall = Some(PendingRecall {
+            slot,
+            check_at: Instant::now() + Duration::from_millis(650),
+            attempts: 0,
+            sent_zoom: false,
+        });
+    }
+
+    fn apply_local<T: UvcControlTransport>(
+        &mut self,
+        ctrl: &Insta360CameraController<T>,
+        slot: usize,
+        action: PresetAction,
+    ) -> Result<(), String> {
+        let key = self
+            .device_key
+            .as_ref()
+            .ok_or("Camera serial unavailable")?;
+        let edit = match action {
+            PresetAction::Recall => {
+                let (pan, tilt) = self
+                    .saved_axes(slot)
+                    .ok_or("This preset has no saved position")?;
+                let zoom = self
+                    .saved_zoom(slot)
+                    .ok_or("This preset has no saved zoom")?;
+                ctrl.set_pantilt_absolute(pan, tilt)
+                    .map_err(|err| format!("Could not restore pan and tilt: {err}"))?;
+                ctrl.set_zoom(zoom).map_err(|err| {
+                    format!("Pan and tilt were sent, but zoom could not be restored: {err}")
+                })?;
+                self.schedule_recall_check(slot);
+                return Ok(());
+            }
+            PresetAction::Save(thumbnail) => {
+                let axes = ctrl
+                    .get_pantilt_absolute()
+                    .map_err(|err| format!("Could not read the camera position: {err}"))?;
+                let zoom = ctrl
+                    .get_zoom()
+                    .map_err(|err| format!("Could not read the camera zoom: {err}"))?;
+                MetadataEdit::Save(PresetMetadata::from_view(thumbnail, Some(zoom), Some(axes)))
+            }
+            PresetAction::Rename(name) => {
+                if name.trim().is_empty() {
+                    return Err("Enter a preset name".into());
+                }
+                MetadataEdit::Rename(name.trim().to_owned())
+            }
+            PresetAction::Delete => MetadataEdit::Delete(self.metadata(slot).cloned()),
+        };
+        let result = self.edit_storage(|devices| {
+            let entry = &mut devices.entry(key.clone()).or_default()[slot];
+            if entry.as_ref() != self.metadata(slot) {
+                return Err(io::Error::other(
+                    "This position changed in another window. Refresh and try again.",
+                ));
+            }
+            edit.apply_to(entry);
+            Ok(())
+        });
+        match result {
+            Ok(devices) => {
+                self.devices = Some(devices);
+                self.textures = Default::default();
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("Could not save preset details: {error}");
+                self.storage_error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    fn queue_edit(&mut self, slot: usize, edit: MetadataEdit) {
+        if let Some(key) = &self.device_key {
+            if let Some(devices) = &mut self.devices {
+                edit.apply_to(&mut devices.entry(key.clone()).or_default()[slot]);
+            }
+            self.textures[slot] = None;
+            self.queued_edits.push((key.clone(), slot, edit));
+        }
+    }
+
+    fn sync_storage(&mut self) {
+        let result = if !self.queued_edits.is_empty() {
+            self.edit_storage(|devices| {
+                for (key, slot, edit) in &self.queued_edits {
+                    edit.apply_to(&mut devices.entry(key.clone()).or_default()[*slot]);
+                }
+                Ok(())
+            })
+            .map_err(|err| format!("Could not save preset details: {err}"))
+        } else if self.device_key.is_some() {
+            self.read_storage()
+                .map_err(|err| format!("Could not read preset details: {err}"))
+        } else {
+            self.storage_error = None;
+            return;
+        };
+        match result {
+            Ok(devices) => {
+                if self.devices.as_ref() != Some(&devices) {
+                    self.textures = Default::default();
+                }
+                self.devices = Some(devices);
+                self.queued_edits.clear();
+                self.storage_error = None;
+            }
+            Err(message) => self.storage_error = Some(message),
+        }
+    }
+
+    fn read_storage(&self) -> io::Result<MetadataStore> {
+        match fs::read(&self.path) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn edit_storage(
+        &self,
+        edit: impl FnOnce(&mut MetadataStore) -> io::Result<()>,
+    ) -> io::Result<MetadataStore> {
+        if let Some(directory) = self.path.parent() {
+            fs::create_dir_all(directory)?;
+        }
+        // Lock a separate, permanent file: replacing the JSON changes its inode.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("lock"))?;
+        lock.try_lock()?;
+        let mut devices = self.read_storage()?;
+        edit(&mut devices)?;
+        let json = serde_json::to_vec(&devices)?;
+        let tmp = self.path.with_extension("tmp");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, &self.path)?;
+        Ok(devices)
+    }
+}
+
+#[cfg(test)]
+mod tests;

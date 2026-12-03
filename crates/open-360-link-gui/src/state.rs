@@ -113,23 +113,6 @@ impl VideoFormatPreset {
     }
 }
 
-/// Saved PTZ preset item (`PTZControl.qml` repeater item).
-#[derive(Clone)]
-pub struct PtzPresetSlot {
-    pub id: u8,
-    pub name: String,
-    pub saved: bool,
-    pub pan_deg: f32,
-    pub tilt_deg: f32,
-    pub zoom_x: f32,
-    pub host_x: f32,
-    pub host_y: f32,
-    pub mode: VideoMode,
-    pub thumbnail: Option<TextureHandle>,
-    pub raw_thumb: Option<ColorImage>,
-    pub renaming: bool,
-}
-
 /// Saved Color Preset item (`ImageScreen.qml` template repeater item).
 #[derive(Clone)]
 pub struct ColorPresetSlot {
@@ -205,8 +188,7 @@ pub struct CameraAppState {
     pub host_ptz_y: f32,    // 0.0 .. 1.0 normalized center Y (Link 2C)
     pub bias_x: i16,
     pub bias_y: i16,
-    pub ptz_presets: Vec<PtzPresetSlot>,
-    pub active_preset_id: Option<u8>,
+    pub ptz_presets: crate::presets::PtzPresets,
     pub open_more_positions: bool,
 
     // Video Mode & Tracking state
@@ -346,20 +328,8 @@ impl PersistedAppSettings {
     }
 
     pub fn load() -> Option<Self> {
-        let path = Self::config_path();
-        if let Ok(data) = std::fs::read_to_string(&path) {
-            if let Ok(parsed) = serde_json::from_str(&data) {
-                return Some(parsed);
-            }
-        }
-        // Automatic migration from legacy `~/.config/insta360-link-controller/settings.json`
-        let legacy = Self::base_config_dir()
-            .join("insta360-link-controller")
-            .join("settings.json");
-        let data = std::fs::read_to_string(legacy).ok()?;
-        let parsed: Self = serde_json::from_str(&data).ok()?;
-        parsed.save();
-        Some(parsed)
+        let data = std::fs::read(Self::config_path()).ok()?;
+        serde_json::from_slice(&data).ok()
     }
 
     pub fn save(&self) {
@@ -375,24 +345,6 @@ impl PersistedAppSettings {
 
 impl Default for CameraAppState {
     fn default() -> Self {
-        let mut ptz_presets = Vec::with_capacity(6);
-        for i in 0..6u8 {
-            ptz_presets.push(PtzPresetSlot {
-                id: i,
-                name: format!("Preset {}", i + 1),
-                saved: i < 2,
-                pan_deg: if i == 0 { 0.0 } else { 22.0 },
-                tilt_deg: if i == 0 { 0.0 } else { -8.0 },
-                zoom_x: if i == 0 { 1.0 } else { 1.5 },
-                host_x: 0.5,
-                host_y: 0.5,
-                mode: VideoMode::Normal,
-                thumbnail: None,
-                raw_thumb: None,
-                renaming: false,
-            });
-        }
-
         let color_presets = vec![ColorPresetSlot {
             id: 1,
             name: "Studio Warm".to_string(),
@@ -418,7 +370,7 @@ impl Default for CameraAppState {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."));
 
-        let mut s = Self {
+        Self {
             is_light_mode: false,
             ui_mode: UiMode::MainWindow,
             app_icon: Default::default(),
@@ -465,8 +417,7 @@ impl Default for CameraAppState {
             host_ptz_y: 0.5,
             bias_x: 0,
             bias_y: 0,
-            ptz_presets,
-            active_preset_id: Some(0),
+            ptz_presets: Default::default(),
             open_more_positions: false,
 
             video_mode: VideoMode::Normal,
@@ -581,16 +532,25 @@ impl Default for CameraAppState {
             last_track_poll: None,
             last_hw_sync: None,
             last_saved_settings: None,
-        };
-        if let Some(saved) = PersistedAppSettings::load() {
-            s.apply_persisted(&saved);
-            s.last_saved_settings = Some(saved);
         }
-        s
     }
 }
 
 impl CameraAppState {
+    pub fn apply_manual_zoom<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
+        self.ptz_presets.cancel_recall();
+        let _ = ctrl.set_zoom((self.zoom_x * 100.0) as u16);
+    }
+
+    pub fn load() -> Self {
+        let mut state = Self::default();
+        if let Some(saved) = PersistedAppSettings::load() {
+            state.apply_persisted(&saved);
+            state.last_saved_settings = Some(saved);
+        }
+        state
+    }
+
     pub fn show_toast(&mut self, msg: impl Into<String>, is_error: bool) {
         self.toast_message = Some((msg.into(), Instant::now(), is_error));
     }

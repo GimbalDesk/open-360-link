@@ -2,11 +2,21 @@
 
 A pure-Rust, cross-platform (**Linux**, **Windows**, **macOS**) hardware controller suite for the **Insta360 Link**, **Insta360 Link 2**, **Insta360 Link 2C**, and **Insta360 Link 2 Pro (PUC3)** 4K AI webcams.
 
-Built by reverse-engineering the proprietary USB & UVC Extension Unit (`XU1` and `XU2`) protocol from the official Insta360 Link Controller desktop binary, this workspace provides full hardware control without proprietary drivers, telemetry, or OS lock-in—including first-class **Linux** support.
+## Quickstart
 
-📄 **Protocol Specification**: See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the complete byte-level UVC Extension Unit documentation.
+On macOS, follow the [Homebrew installation instructions](https://github.com/GimbalDesk/homebrew-tap#install-and-launch). To run the GUI from a source checkout, use [mise](https://mise.jdx.dev/).
 
----
+```sh
+mise trust
+mise install
+mise run gui
+```
+
+Connect your camera and select **Normal** mode. Drag the live preview or use the arrows to pan and tilt. Use the scroll wheel or zoom buttons to adjust zoom.
+
+### Save a position
+
+In **View → Gimbal Presets**, click **Save** in an empty slot. Click the saved shot to recall it, or open **⋯** to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
 
 ## Workspace Crates
 
@@ -32,29 +42,9 @@ All cameras under Arashi Vision USB Vendor ID `0x2e1a`:
 
 ---
 
-## Quickstart with `mise`
-
-This project includes a [`mise.toml`](mise.toml) configuration that manages the Rust toolchain and exposes convenient task runners:
-
-```bash
-# Trust and install toolchain
-mise trust
-mise install
-
-# Build & launch the desktop GUI
-mise run gui
-
-# Run the CLI (e.g., list cameras or inspect camera info)
-mise run cli -- list
-mise run cli -- info
-
-# Run automated live hardware GUI verification
-mise run self-test
-```
-
 ## Building from Source
 
-Requires Rust `1.78+` (no C/C++ `libusb` system dependency required—uses pure-Rust [`nusb`](https://docs.rs/nusb)):
+Requires a current stable Rust toolchain (no C/C++ `libusb` system dependency required—uses pure-Rust [`nusb`](https://docs.rs/nusb)):
 
 ```bash
 cargo build --release
@@ -69,19 +59,15 @@ The compiled binaries will be placed in `target/release/`:
 
 ## Platform Notes
 
+Install FFmpeg for video preview on Linux and Windows.
+
 ### Linux (`V4L2` & `uvcvideo`)
 
 On Linux, `open-360-link-protocol` communicates directly with the primary V4L2 video capture node (`/dev/video*`) using `UVCIOC_CTRL_QUERY` for proprietary Insta360 Extension Unit (`XU1`/`XU2`) commands and standard V4L2 `VIDIOC_G_CTRL`/`VIDIOC_S_CTRL` ioctls for Processing Unit / Camera Terminal controls, while reading USB descriptors from sysfs. Because `systemd-logind` automatically grants the active desktop user session access to `/dev/video*`, **no custom `udev` rules or `sudo` privileges are required**.
 
-#### Arch Linux & Arch Linux ARM (AUR)
-
-```bash
-yay -S open-360-link-bin
-```
-
 ### macOS
 
-On macOS, `nusb` uses `IOKit` to send UVC class-specific control requests directly to Endpoint 0 without detaching the macOS `UVCAssistant` / `AVFoundation` camera stream. No kernel extensions or extra permissions are required.
+On macOS, allow Camera access when the app asks so it can show the live preview.
 
 ---
 
@@ -99,7 +85,7 @@ cargo run -p open-360-link-cli -- list
 cargo run -p open-360-link-cli -- info
 
 # Move gimbal to absolute pan/tilt angles and set zoom (100 = 1.0x, 200 = 2.0x)
-cargo run -p open-360-link-cli -- ptz set-abs --pan 54000 --tilt -36000
+cargo run -p open-360-link-cli -- ptz set --pan 54000 --tilt -36000
 cargo run -p open-360-link-cli -- ptz zoom 150
 
 # Center / home the gimbal
@@ -113,7 +99,7 @@ cargo run -p open-360-link-cli -- tracking speed fast
 cargo run -p open-360-link-cli -- image brightness 60
 cargo run -p open-360-link-cli -- image hdr true
 
-# Configure microphone beamforming mode (voice-focus, noise-reduction, music-mode, original, sound-wall)
+# Configure microphone beamforming mode (voice-focus, voice-suppression, music-balance, original, sound-wall)
 cargo run -p open-360-link-cli -- audio mode voice-focus
 cargo run -p open-360-link-cli -- audio denoise true
 ```
@@ -138,7 +124,7 @@ curl http://127.0.0.1:9360/api/state
 # Set PTZ pan, tilt, or zoom
 curl -X POST http://127.0.0.1:9360/api/ptz \
   -H "Content-Type: application/json" \
-  -d '{"pan_deg": 20.0, "tilt_deg": -5.0, "zoom": 180}'
+  -d '{"pan_arcsec": 72000, "tilt_arcsec": -18000, "zoom": 180}'
 
 # Switch video mode
 curl -X POST http://127.0.0.1:9360/api/mode \
@@ -146,7 +132,7 @@ curl -X POST http://127.0.0.1:9360/api/mode \
   -d '{"mode": "DeskView"}'
 ```
 
-Connect to `ws://127.0.0.1:9360/ws` over WebSockets to receive real-time JSON state broadcasts and send low-latency PTZ/control commands.
+Connect to `ws://127.0.0.1:9360/ws` over WebSockets to send camera commands and receive JSON replies.
 
 ### 3. Desktop GUI (`open-360-link-gui`)
 
@@ -160,7 +146,7 @@ cargo run -p open-360-link-gui
 
 ## Roadmap / TODO
 
-- [ ] **PTZ Gimbal Presets**: Save, recall, rename, and delete up to 6 hardware gimbal preset positions (`XU1 0x0e` / `0x11` & `0x1a`) with live thumbnail preview cards in the right sidebar.
+- [x] [PTZ gimbal presets in the View tab](#save-a-position)
 - [ ] **Privacy Mode / Sleep Mode**: Hardware privacy sleep toggle (`XU2 0x0f`) and Mute in Privacy Mode (`XU1 0x1b` `UltimatePrivacyMode` bit 11) with gimbal-down standby synchronization.
 - [ ] **Smart Composition**: AI Zoom (`XU1 0x1b` bit 0) and Head / Half Body / Whole Body / Custom composition framing (`XU1 0x13` & `0x18`) during AI Tracking.
 
@@ -168,8 +154,12 @@ cargo run -p open-360-link-gui
 
 ## Protocol Documentation
 
+Built by reverse-engineering the proprietary USB & UVC Extension Unit (`XU1` and `XU2`) protocol from the official Insta360 Link Controller desktop binary, this workspace provides full hardware control without proprietary drivers, telemetry, or OS lock-in—including first-class **Linux** support.
+
 For full reverse-engineering details—including disassembly addresses from `Webcam-desktop` v2.0.2, mixed-endian UVC Extension Unit GUIDs, `XU1` and `XU2` selector tables, `ExtendFunction` bitmasks, and the USB firmware upgrade state machine—see **[`docs/PROTOCOL.md`](docs/PROTOCOL.md)**.
 
 ## License
 
 Licensed under either of **MIT** or **Apache-2.0** at your option.
+
+GimbalDesk builds on [Open 360 Link by Lucas Oskorep](https://github.com/lucasoskorep/open-360-link).

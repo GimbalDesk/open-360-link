@@ -24,3 +24,11 @@ Group inputs that share setup and assertions in a table-driven test. Put each ca
 Run the focused case first with `cargo test --locked -p <crate> <test_name>` and check that it actually ran. For a bug fix, confirm it catches the original failure when practical. Use `cargo test --locked --workspace` for camera-free verification.
 
 Use synthetic frames, temporary files, and `MockCameraTransport` for automated tests. Run an optional FFmpeg test by its exact name when the change affects encoding or recording. Keep physical checks within the hardware access the user authorized.
+
+## Publishing a stable version
+
+Merge the workspace and lockfile version into `master`. Push a tag such as `v1.0.0` on that commit to start the [release workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/release.yaml). The workflow publishes the release with its verified downloads.
+
+In the [GitHub Releases form](https://github.com/GimbalDesk/open-360-link/releases/new), choose the tag `v1.0.0`, target `master`, and enter `1.0.0` as the title. Publishing a stable release there starts the upload to that release and preserves its notes. The page is public while the packages build. If immutable releases are enabled, push the tag and let the workflow attach the assets before it publishes.
+
+Once `SHA256SUMS.txt` and all seven downloads are public, run the [tap bottle workflow](https://github.com/GimbalDesk/homebrew-tap/actions/workflows/macos.yaml) on tap `master` with the numeric version (`1.0.0`).

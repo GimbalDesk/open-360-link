@@ -11,6 +11,10 @@ assets=(
   "$prefix-macos-x86_64.tar.gz"
   "$prefix-windows-x86_64.zip"
 )
+if [[ "${2:-}" == --list ]]; then
+  printf '%s\n' "${assets[@]}"
+  exit 0
+fi
 for file in "${assets[@]}"; do
   if [[ ! -f "$file" || ! -s "$file" ]]; then
     echo "Missing or empty release asset: $file" >&2

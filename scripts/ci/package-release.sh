@@ -53,6 +53,9 @@ fi
 unpacked="$stage/check/$STAGE_NAME"
 for tool in gui ctl server; do
   cmp "$bin_dir/open-360-link-$tool$exe" "$unpacked/open-360-link-$tool$exe"
+  if [[ "$ASSET_SUFFIX" == macos-* ]]; then
+    lipo "$unpacked/open-360-link-$tool" -verify_arch "${ASSET_SUFFIX#macos-}"
+  fi
 done
 if [[ "$TARGET" == "$HOST" ]]; then
   for tool in ctl server; do

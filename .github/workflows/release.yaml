@@ -1,6 +1,12 @@
 name: Build & Publish Release
 
 on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  release:
+    types:
+      - published
   pull_request:
     paths:
       - .github/workflows/release.yaml
@@ -18,18 +24,32 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.run_id || inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   validate:
     name: Validate GimbalDesk release
     runs-on: ubuntu-latest
-    if: github.repository == 'GimbalDesk/open-360-link' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master')
+    if: >-
+      github.repository == 'GimbalDesk/open-360-link' &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+       (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+       (github.event_name == 'release' && !github.event.release.prerelease))
     outputs:
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
+      complete: ${{ steps.existing.outputs.complete }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Test release version parsing
         run: bash scripts/ci/test-release-version.sh
+      - name: Test publication and retries
+        run: python3 -B scripts/ci/test-publish-release.py
       - name: Validate release trigger
         id: check
         env:
@@ -41,9 +61,22 @@ jobs:
           RELEASE_VERSION: ${{ steps.check.outputs.version }}
         run: python3 scripts/ci/check-release-version.py
 
+      - name: Check that the tagged source is on master
+        if: github.event_name == 'push' || github.event_name == 'release'
+        run: git merge-base --is-ancestor HEAD origin/master
+
+      - name: Check for an already completed tag release
+        id: existing
+        if: github.event_name == 'push' || github.event_name == 'release'
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/publish-release.py --check-complete
+
   build:
     name: Build (${{ matrix.label }})
     needs: validate
+    if: needs.validate.outputs.complete != 'true'
     runs-on: ${{ matrix.os }}
     env:
       RUSTUP_TOOLCHAIN: stable
@@ -58,7 +91,7 @@ jobs:
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
           - label: macos-arm64
-            os: macos-15
+            os: macos-15-intel
             target: aarch64-apple-darwin
           - label: macos-x86_64
             os: macos-15-intel
@@ -76,10 +109,15 @@ jobs:
         run: bash scripts/ci/install-linux-gui-dependencies.sh
 
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update
+        run: rustup toolchain install stable --profile minimal --no-self-update --target "${{ matrix.target }}"
 
       - name: Test release sources
+        if: matrix.label != 'macos-arm64'
         run: cargo test --locked --workspace
+
+      - name: Cross-compile and link the Apple Silicon tests on Intel
+        if: matrix.label == 'macos-arm64'
+        run: cargo test --locked --release --workspace --target aarch64-apple-darwin --no-run
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         if: runner.os != 'Linux'
@@ -136,7 +174,8 @@ jobs:
     needs:
       - validate
       - verify
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'GimbalDesk/open-360-link' && github.ref == 'refs/heads/master'
+    if: github.event_name != 'pull_request' && github.repository == 'GimbalDesk/open-360-link'
+    concurrency: publish-${{ needs.validate.outputs.tag }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -151,13 +190,13 @@ jobs:
         working-directory: release-assets
         run: sha256sum -c SHA256SUMS.txt
 
-      - name: Tag the tested commit
+      - name: Verify the release tag points to the tested commit
         env:
           TAG: ${{ needs.validate.outputs.tag }}
-        run: git push origin "$GITHUB_SHA:refs/tags/$TAG"
+        run: bash scripts/ci/ensure-release-tag.sh
 
       - name: Publish GitHub release
         env:
           TAG: ${{ needs.validate.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" release-assets/* --verify-tag --title "$TAG" --generate-notes
+        run: python3 scripts/ci/publish-release.py

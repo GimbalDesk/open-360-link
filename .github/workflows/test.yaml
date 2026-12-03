@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - macos-15
+          - macos-15-intel
           - ubuntu-24.04
           - windows-2022
     runs-on: ${{ matrix.os }}
@@ -36,13 +36,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            arch: arm64
+          - arch: arm64
             target: aarch64-apple-darwin
-          - os: macos-15-intel
-            arch: x86_64
+          - arch: x86_64
             target: x86_64-apple-darwin
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15-intel
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:

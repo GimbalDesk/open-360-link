@@ -2,6 +2,12 @@
 
 A cross-platform (**Linux**, **Windows**, **macOS**) hardware controller suite for the **Insta360 Link**, **Insta360 Link 2**, **Insta360 Link 2C**, and **Insta360 Link 2 Pro (PUC3)** 4K AI webcams.
 
+| Desktop feature | How it works |
+| --- | --- |
+| macOS preview startup | With 16:9 selected, the app requests a supported landscape resolution and frame rate before starting capture. Select 9:16 for portrait. |
+| Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
+| App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. |
+
 ## Quickstart
 
 On macOS, follow the [Homebrew installation instructions](https://github.com/GimbalDesk/homebrew-tap#install-and-launch). To run the GUI from a source checkout, use [mise](https://mise.jdx.dev/).
@@ -16,7 +22,7 @@ Connect your Link by USB and select **Manual**. Drag a point in the preview to r
 
 ### Save a position
 
-In **Framing → Position presets**, click **Add position** to save the current shot. Click a saved card to recall it. Use its menu to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
+In **Framing → Presets**, click **Add preset** to save the current shot. Click a saved card to recall it. Use its menu to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
 
 ### Save image settings
 

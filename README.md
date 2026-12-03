@@ -21,7 +21,7 @@ Median time from process launch to the first visible camera frame on macOS 15.7.
 
 ## Quickstart
 
-On macOS, follow the [Homebrew installation instructions](https://github.com/GimbalDesk/homebrew-tap#install-and-launch). To run the GUI from a source checkout, use [mise](https://mise.jdx.dev/).
+On macOS, you can [build the Finder app](#build-the-macos-app). To run the GUI directly from a source checkout on any supported platform, use [mise](https://mise.jdx.dev/).
 
 ```sh
 mise trust
@@ -67,10 +67,23 @@ All cameras under Arashi Vision USB Vendor ID `0x2e1a`:
 
 ## Building from Source
 
-Requires a current stable Rust toolchain (no C/C++ `libusb` system dependency required—uses pure-Rust [`nusb`](https://docs.rs/nusb)):
+### Build the macOS app
+
+Install the Xcode Command Line Tools (`xcode-select --install`), Python 3 and a current stable Rust toolchain. Run these commands from the repository root.
+
+```sh
+python3 scripts/ci/build-macos-app.py
+open "dist/Open 360 Link.app"
+```
+
+The script builds for the native architecture of your Mac and signs the bundle locally. You can move it to Applications. Live preview uses AVFoundation. For MP4 recording, install FFmpeg with `brew install ffmpeg` or make an FFmpeg build with `libx264` available on your PATH.
+
+### Build the command-line tools and GUI
+
+Use a current stable Rust toolchain. On Ubuntu, install the [GUI build dependencies](scripts/ci/install-linux-gui-dependencies.sh). For the Windows MSVC target, install the Visual Studio C++ Build Tools and Windows SDK. USB control uses [`nusb`](https://docs.rs/nusb).
 
 ```bash
-cargo build --release
+cargo build --locked --release --workspace
 ```
 
 The compiled binaries will be placed in `target/release/`:

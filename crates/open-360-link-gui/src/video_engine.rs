@@ -18,27 +18,36 @@ mod format_lookup;
 
 fn ffmpeg_command() -> Command {
     #[cfg(target_os = "macos")]
-    if let Some(path) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| bundled_ffmpeg(&exe))
-    {
-        return Command::new(path);
+    if let Ok(exe) = std::env::current_exe() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let candidates = std::env::split_paths(&path)
+            .map(|dir| dir.join("ffmpeg"))
+            .chain(["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].map(PathBuf::from));
+        if let Some(ffmpeg) = bundled_ffmpeg(&exe, candidates) {
+            return Command::new(ffmpeg);
+        }
     }
     Command::new("ffmpeg")
 }
 
 #[cfg(target_os = "macos")]
-fn bundled_ffmpeg(executable: &Path) -> Option<PathBuf> {
+fn bundled_ffmpeg(executable: &Path, candidates: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     let executable = executable.canonicalize().ok()?;
     let macos = executable.parent()?;
     if !macos.ends_with("Contents/MacOS") {
         return None;
     }
-    // Finder launches the app without the Homebrew shell PATH.
+    // The tap supplies its own FFmpeg path. Source-built bundles can move
+    // between Macs, and Finder may omit Homebrew from the user's PATH.
     let resource = macos.parent()?.join("Resources/ffmpeg-path");
-    let text = std::fs::read_to_string(resource).ok()?;
-    let path = PathBuf::from(text.trim_end_matches(['\r', '\n']));
-    (path.is_absolute() && path.is_file()).then_some(path)
+    std::fs::read_to_string(resource).ok()
+        .map(|text| PathBuf::from(text.trim_end_matches(['\r', '\n'])))
+        .into_iter()
+        .chain(candidates)
+        .find(|path| path.is_absolute() && path.metadata().is_ok_and(|m| {
+            m.is_file() && m.permissions().mode() & 0o111 != 0
+        }))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -873,7 +882,7 @@ mod preset_preview_tests {
 #[cfg(all(test, target_os = "macos"))]
 mod ffmpeg_tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use std::{fs, os::unix::fs::{symlink, PermissionsExt}};
 
     #[test]
     fn resolves_the_packaged_ffmpeg_through_a_cli_symlink() {
@@ -892,15 +901,23 @@ mod ffmpeg_tests {
         fs::write(&executable, []).unwrap();
         let cli = root.join("open-360-link-gui");
         symlink(executable, &cli).unwrap();
-        assert_eq!(bundled_ffmpeg(&cli), None);
+        let shell_ffmpeg = root.join("shell ffmpeg");
+        fs::write(&shell_ffmpeg, []).unwrap();
+        fs::set_permissions(&shell_ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+        let resolve = || bundled_ffmpeg(&cli, std::iter::once(shell_ffmpeg.clone()));
+        assert_eq!(resolve().as_ref(), Some(&shell_ffmpeg));
 
         let ffmpeg = root.join("test ffmpeg");
         fs::write(&ffmpeg, []).unwrap();
+        fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
         let resource = contents.join("Resources/ffmpeg-path");
         fs::write(&resource, format!("{}\n", ffmpeg.display())).unwrap();
-        assert_eq!(bundled_ffmpeg(&cli).as_ref(), Some(&ffmpeg));
+        assert_eq!(resolve().as_ref(), Some(&ffmpeg));
+        fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(resolve().as_ref(), Some(&shell_ffmpeg));
         fs::write(&resource, "relative/ffmpeg\n").unwrap();
-        assert_eq!(bundled_ffmpeg(&cli), None);
+        assert_eq!(resolve().as_ref(), Some(&shell_ffmpeg));
+        assert_eq!(bundled_ffmpeg(&cli, std::iter::empty()), None);
         fs::remove_dir_all(root).unwrap();
     }
 }

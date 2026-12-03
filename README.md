@@ -8,6 +8,17 @@ A cross-platform (**Linux**, **Windows**, **macOS**) hardware controller suite f
 | Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
 | App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. |
 
+### macOS time to first live frame
+
+Median time from launching the app to rendering the first live frame on one Mac with an original Insta360 Link. Each measured cell represents four launches, with 12 seconds between runs.
+
+| Build | 1080p at 30 fps | 1080p at 60 fps | Camera startup |
+| --- | ---: | ---: | --- |
+| GimbalDesk before the fix (`beed0cd`) | 2.69 s | 2.59 s | Briefly opened in portrait before switching to landscape. |
+| GimbalDesk with the fix (`5245c2b`) | **1.28 s** | **1.16 s** | Opened directly in landscape at the selected rate. |
+| [Upstream Open 360 Link (`bbdcde3`)](https://github.com/lucasoskorep/open-360-link/blob/bbdcde3f0f74cb9ab68c7f45fa99a8cb253f73a6/crates/open-360-link-gui/src/video_engine.rs#L319-L365) | Pending benchmark | Pending benchmark | Opens the camera through FFmpeg's AVFoundation input. |
+| Insta360 Link Controller 2.2.5 build 25 | Pending benchmark | Pending benchmark | Configures the capture format before starting the session. |
+
 ## Quickstart
 
 On macOS, follow the [Homebrew installation instructions](https://github.com/GimbalDesk/homebrew-tap#install-and-launch). To run the GUI from a source checkout, use [mise](https://mise.jdx.dev/).
@@ -71,7 +82,9 @@ The compiled binaries will be placed in `target/release/`:
 
 ## Platform Notes
 
-Install a current FFmpeg build for video preview on Linux and Windows.
+For video preview on Linux and Windows, install standard **FFmpeg 5.1 or later** and make sure `ffmpeg` is on your `PATH`. Use a build with V4L2 on Linux or DirectShow on Windows. The preview uses `-fps_mode`, introduced in [FFmpeg 5.1](https://github.com/FFmpeg/FFmpeg/blob/n5.1/fftools/ffmpeg_opt.c#L3859-L3863).
+
+MP4 recording requires FFmpeg with the `libx264` encoder on all platforms.
 
 ### Linux (`V4L2` & `uvcvideo`)
 
@@ -79,7 +92,7 @@ On Linux, `open-360-link-protocol` communicates directly with the primary V4L2 v
 
 ### macOS
 
-On macOS, allow Camera access when the app asks so it can show the live preview.
+On macOS, preview uses AVFoundation directly. Allow Camera access when the app asks so it can show the live preview.
 
 ---
 

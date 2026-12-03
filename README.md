@@ -30,16 +30,29 @@ Installed size is the sum of regular files inside each `.app`. The measured Gimb
 
 ## Quickstart
 
-**macOS preview.** While the first stable Homebrew package is pending, download the prebuilt desktop app from the [GitHub Actions build for your revision](https://github.com/GimbalDesk/open-360-link/actions/workflows/test.yaml). Sign in to GitHub to download an artifact. Choose `open-360-link-macos-arm64` for Apple Silicon or `open-360-link-macos-x86_64` for Intel. Unzip the artifact, open the disk image, and drag **Open 360 Link** into **Applications**. Preview disk images use an ad-hoc signature. macOS may block first launch because Apple hasn't notarized the app. [Apple's Gatekeeper guidance](https://support.apple.com/en-us/102445)
+Download the file for your computer from [GitHub Releases](https://github.com/GimbalDesk/open-360-link/releases). Each filename starts with `open-360-link-v` and the release version.
 
-**Homebrew.** Once the [tap](https://github.com/GimbalDesk/homebrew-tap) publishes a stable bottle for your Mac, these commands install the prebuilt app, CLI, and server and open the app.
+| Platform | Download ends in | How to launch |
+| --- | --- | --- |
+| macOS · Apple Silicon | `-macos-arm64.dmg` | Open the disk image, drag **Open 360 Link** into **Applications**, then open the app. |
+| macOS · Intel | `-macos-x86_64.dmg` | Follow the same drag-to-install steps. |
+| Windows · x64 | `-windows-x86_64.zip` | Choose **Extract All**, then run `open-360-link-gui.exe` from the extracted folder. |
+| Linux · x86-64 or ARM64 | `-linux-x86_64.tar.gz` or `-linux-arm64.tar.gz` | Extract with `tar -xzf <download>`, open the extracted directory, and run `./open-360-link-gui`. |
+
+The Windows and Linux archives include the CLI and server. For those tools on macOS, download the matching `.tar.gz` or use Homebrew. Install FFmpeg 5.1 or later for live preview on Windows and Linux. macOS preview uses AVFoundation. MP4 recording on all platforms needs FFmpeg with libx264. See [platform notes](#platform-notes).
+
+The Linux binaries are built on Ubuntu 24.04. If your distribution has an older glibc than the binary requires, [build from source](#building-from-source).
+
+The macOS app has an ad-hoc signature. macOS may ask you to approve it on first launch because Apple hasn't notarized it. [Apple's Gatekeeper guidance](https://support.apple.com/en-us/102445)
+
+Before the first release, or to try a newer Mac preview, sign in to GitHub and download the `open-360-link-macos-arm64` or `open-360-link-macos-x86_64` artifact from a successful [preview build](https://github.com/GimbalDesk/open-360-link/actions/workflows/test.yaml). Unzip the artifact to find the disk image.
+
+**Homebrew on macOS.** When the tap publishes a bottle for your Mac, these commands install the prebuilt app, CLI, server, and FFmpeg and launch the app. [Available bottles](https://github.com/GimbalDesk/homebrew-tap/releases)
 
 ```sh
 brew install gimbaldesk/tap/open-360-link
 open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
 ```
-
-The Homebrew package includes FFmpeg as a dependency for MP4 recording. With the standalone app, install FFmpeg separately if you want to record.
 
 Connect your Link by USB and select **Manual**. Drag a point in the preview to reframe it, or use the arrows under **Framing**. Scroll over the image or use **+** and **−** to zoom. Pause the preview to release the video stream for another app.
 

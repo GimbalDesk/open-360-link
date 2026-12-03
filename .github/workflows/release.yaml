@@ -1,10 +1,17 @@
 name: Build & Publish Release
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yaml
+      - scripts/ci/**
+      - Cargo.toml
+      - Cargo.lock
+      - crates/*/Cargo.toml
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (must be 0.x.y, e.g. 0.1.0)"
+        description: "Stable release version (e.g. 1.0.0)"
         required: true
         type: string
 
@@ -15,12 +22,14 @@ jobs:
   validate:
     name: Validate GimbalDesk release
     runs-on: ubuntu-latest
-    if: github.repository == 'GimbalDesk/open-360-link' && github.ref == 'refs/heads/master'
+    if: github.repository == 'GimbalDesk/open-360-link' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master')
     outputs:
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      - name: Test release version parsing
+        run: bash scripts/ci/test-release-version.sh
       - name: Validate release trigger
         id: check
         env:
@@ -36,12 +45,14 @@ jobs:
     name: Build (${{ matrix.label }})
     needs: validate
     runs-on: ${{ matrix.os }}
+    env:
+      RUSTUP_TOOLCHAIN: stable
     strategy:
       fail-fast: true
       matrix:
         include:
           - label: linux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - label: linux-arm64
             os: ubuntu-24.04-arm
@@ -52,6 +63,9 @@ jobs:
           - label: macos-x86_64
             os: macos-15-intel
             target: x86_64-apple-darwin
+          - label: windows-x86_64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
 
     steps:
       - name: Checkout repository
@@ -61,24 +75,25 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/ci/install-linux-gui-dependencies.sh
 
-      - name: Setup mise & toolchain
-        uses: jdx/mise-action@v2
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
 
-      - name: Run workspace tests via mise
-        shell: bash
-        run: mise run test
+      - name: Test release sources
+        run: cargo test --locked --workspace
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        if: runner.os == 'macOS'
+        if: runner.os != 'Linux'
         with:
           python-version: "3.13"
       - name: Install disk image packaging tools
         if: runner.os == 'macOS'
         run: python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
 
-      - name: Build & package release archive via mise
+      - name: Build and verify the release packages
         shell: bash
-        run: mise run package-release "${{ matrix.target }}" "${{ needs.validate.outputs.version }}"
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: bash scripts/ci/package-release.sh "${{ matrix.target }}" "$RELEASE_VERSION"
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
@@ -87,13 +102,11 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  publish:
-    name: Publish GitHub Release
+  verify:
+    name: Verify the full release download set
     needs:
       - validate
       - build
-    permissions:
-      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -102,12 +115,41 @@ jobs:
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: release-assets
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
-        run: bash ../scripts/ci/generate-release-checksums.sh
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: bash ../scripts/ci/generate-release-checksums.sh "$RELEASE_VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - validate
+      - verify
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'GimbalDesk/open-360-link' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Verify downloads against the tested manifest
+        working-directory: release-assets
+        run: sha256sum -c SHA256SUMS.txt
 
       - name: Tag the tested commit
         env:
@@ -115,10 +157,7 @@ jobs:
         run: git push origin "$GITHUB_SHA:refs/tags/$TAG"
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.validate.outputs.tag }}
-          name: ${{ needs.validate.outputs.tag }}
-          generate_release_notes: true
-          files: |
-            release-assets/*
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" release-assets/* --verify-tag --title "$TAG" --generate-notes

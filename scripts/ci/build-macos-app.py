@@ -139,6 +139,7 @@ def main():
         (contents / "Resources").mkdir()
         shutil.copy2(binary, contents / "MacOS" / EXECUTABLE)
         shutil.copy2(ROOT / "assets/orbit-lens.icns", contents / "Resources")
+        shutil.copy2(ROOT / "assets/fonts/Inter-LICENSE.txt", contents / "Resources")
         metadata = {
             "CFBundleExecutable": EXECUTABLE,
             "CFBundleIdentifier": BUNDLE_ID,

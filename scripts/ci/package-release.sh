@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-TARGET="${1:-$(rustc -vV | sed -n 's|host: ||p')}"
+HOST=$(rustc -vV | sed -n 's|host: ||p' | tr -d '\r')
+TARGET="${1:-$HOST}"
 PACKAGE_ID=$(cargo pkgid --locked -p open-360-link-cli)
 VERSION=${PACKAGE_ID##*[@#]}
 REQUESTED=${2:-$VERSION}
@@ -12,6 +13,11 @@ fi
 rustup target add "$TARGET"
 cargo build --locked --release --workspace --target "$TARGET"
 
+python=python3
+if [[ "$OSTYPE" == msys* ]]; then python=python; fi
+target_dir=$(cargo metadata --locked --format-version 1 --no-deps | "$python" -c 'import json, pathlib, sys; sys.stdout.write(pathlib.Path(json.load(sys.stdin)["target_directory"]).as_posix())')
+bin_dir="$target_dir/$TARGET/release"
+
 case "$TARGET" in
   x86_64-unknown-linux-gnu)   ASSET_SUFFIX="linux-x86_64"; EXT="tar.gz" ;;
   aarch64-unknown-linux-gnu)  ASSET_SUFFIX="linux-arm64";  EXT="tar.gz" ;;
@@ -22,28 +28,44 @@ case "$TARGET" in
 esac
 
 STAGE_NAME="open-360-link-v${VERSION}-${ASSET_SUFFIX}"
-STAGE_DIR="dist/${STAGE_NAME}"
-rm -rf "$STAGE_DIR"
-mkdir -p "$STAGE_DIR"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+STAGE_DIR="$stage/$STAGE_NAME"
+archive="dist/$STAGE_NAME.$EXT"
+mkdir -p "$STAGE_DIR" "$stage/check" dist
+exe=""
+if [[ "$EXT" == zip ]]; then exe=.exe; fi
+for tool in gui ctl server; do
+  cp "$bin_dir/open-360-link-$tool$exe" "$STAGE_DIR/"
+done
+cp README.md "$STAGE_DIR/"
 
-if [ "$EXT" = "zip" ]; then
-  cp "target/${TARGET}/release/open-360-link-gui.exe" "$STAGE_DIR/"
-  cp "target/${TARGET}/release/open-360-link-ctl.exe" "$STAGE_DIR/"
-  cp "target/${TARGET}/release/open-360-link-server.exe" "$STAGE_DIR/"
-  cp README.md "$STAGE_DIR/"
-  python3 scripts/ci/zip-release.py "$STAGE_DIR" "dist/${STAGE_NAME}.zip"
-  echo "Packaged dist/${STAGE_NAME}.zip"
+if [[ "$EXT" == zip ]]; then
+  cp assets/fonts/Inter-LICENSE.txt "$STAGE_DIR/"
+  "$python" scripts/ci/zip-release.py "$STAGE_DIR" "$archive"
+  "$python" -m zipfile -e "$archive" "$stage/check"
+  cmp assets/fonts/Inter-LICENSE.txt "$stage/check/$STAGE_NAME/Inter-LICENSE.txt"
 else
-  cp "target/${TARGET}/release/open-360-link-gui" "$STAGE_DIR/"
-  cp "target/${TARGET}/release/open-360-link-ctl" "$STAGE_DIR/"
-  cp "target/${TARGET}/release/open-360-link-server" "$STAGE_DIR/"
-  cp README.md "$STAGE_DIR/"
   cp -r assets "$STAGE_DIR/"
-  tar -C dist -czf "dist/${STAGE_NAME}.tar.gz" "$STAGE_NAME"
-  echo "Packaged dist/${STAGE_NAME}.tar.gz"
+  tar -czf "$archive" -C "$stage" "$STAGE_NAME"
+  tar -xzf "$archive" -C "$stage/check"
 fi
-rm -rf "$STAGE_DIR"
+unpacked="$stage/check/$STAGE_NAME"
+for tool in gui ctl server; do
+  cmp "$bin_dir/open-360-link-$tool$exe" "$unpacked/open-360-link-$tool$exe"
+done
+if [[ "$TARGET" == "$HOST" ]]; then
+  for tool in ctl server; do
+    version=$("$unpacked/open-360-link-$tool$exe" --version)
+    if [[ "${version%$'\r'}" != "open-360-link-$tool $VERSION" ]]; then
+      echo "Unexpected packaged version: $version" >&2
+      exit 1
+    fi
+  done
+  "$unpacked/open-360-link-ctl$exe" --mock link --json ptz get | "$python" -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["zoom"] == 100 else 1)'
+fi
+echo "Verified $archive"
 
 if [[ "$TARGET" == *-apple-darwin ]]; then
-  python3 scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/${STAGE_NAME}.dmg"
+  "$python" scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/${STAGE_NAME}.dmg"
 fi

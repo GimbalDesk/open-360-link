@@ -39,6 +39,7 @@ impl Insta360App {
                 source,
                 hdr,
                 focus_first_choice: true,
+                ignore_hidden_press: false,
             }
         } else {
             let session = ui.data(|d| d.get_temp::<PickerSession>(session_id));
@@ -51,6 +52,8 @@ impl Insta360App {
                 }
             }
         };
+        let popup_height = || ui.memory(|m| m.area_rect(id).map(|rect| rect.height()));
+        let previous_height = popup_height();
         let selected = popup_above_or_below_widget(
             ui,
             id,
@@ -59,11 +62,14 @@ impl Insta360App {
             PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_width(320.);
+                // Give a newly loaded catalog room to measure its rows in one pass.
+                let space_above = button.rect.top() - ui.ctx().screen_rect().top();
+                ui.set_max_height(space_above);
                 if self.video_engine.format_catalog_pending() {
                     ui.label("Reading camera formats…");
                     return None;
                 }
-                let height = (button.rect.top() - 150.).clamp(90., 250.);
+                let height = (space_above - 150.).clamp(0., 250.);
                 show_choices(
                     ui,
                     self.video_engine.format_catalog(),
@@ -76,7 +82,25 @@ impl Insta360App {
         )
         .flatten();
 
-        if let Some(selected) = selected.filter(|format| *format != requested) {
+        // A press that began while the popup was hidden still has an egui widget ID.
+        // Ignore its release even if the row has appeared in the meantime.
+        let hidden_click = session.ignore_hidden_press && ui.input(|i| i.pointer.primary_clicked());
+        session.ignore_hidden_press &= ui.input(|i| i.pointer.primary_down());
+
+        // egui anchors above the button using the previous pass's popup height.
+        // Present only the layout that uses the newly measured height.
+        if popup_height() != previous_height {
+            let ctx = ui.ctx();
+            ctx.request_discard("Anchor resized preview format picker above its button");
+            if !ctx.will_discard() {
+                let layer = egui::LayerId::new(egui::Order::Foreground, id);
+                ctx.graphics_mut(|graphics| *graphics.entry(layer) = Default::default());
+                session.ignore_hidden_press = true;
+                ctx.request_repaint();
+            }
+        }
+
+        if let Some(selected) = selected.filter(|format| *format != requested && !hidden_click) {
             self.commit_preview_format(selected);
             ui.ctx().request_repaint();
         }
@@ -92,6 +116,7 @@ struct PickerSession {
     source: u64,
     hdr: bool,
     focus_first_choice: bool,
+    ignore_hidden_press: bool,
 }
 
 fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
@@ -121,12 +146,11 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
         ink,
     );
     let center = rect.right_center() - vec2(12., 0.);
-    let direction = if open { -1. } else { 1. };
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
-            center + vec2(-4., -2. * direction),
-            center + vec2(4., -2. * direction),
-            center + vec2(0., 3. * direction),
+            center + vec2(-4., 2.),
+            center + vec2(4., 2.),
+            center + vec2(0., -3.),
         ],
         ink,
         egui::Stroke::NONE,

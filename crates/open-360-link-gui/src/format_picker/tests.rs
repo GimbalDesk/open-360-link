@@ -7,6 +7,7 @@ struct Workspace {
     ctx: Context,
     light: bool,
     changes: usize,
+    size: egui::Vec2,
 }
 
 impl Workspace {
@@ -39,6 +40,7 @@ impl Workspace {
             ctx,
             light,
             changes: 0,
+            size: vec2(760., 500.),
         }
     }
 
@@ -51,7 +53,7 @@ impl Workspace {
         );
         let result = self.ctx.run(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(760., 500.))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             },
@@ -81,16 +83,16 @@ impl Workspace {
         })
     }
 
-    fn click(&mut self, label: &str) {
+    fn click(&mut self, label: &str) -> FullOutput {
         self.frame(Vec::new());
         let target = self
             .bounds(label)
             .unwrap_or_else(|| panic!("missing {label}"));
-        self.click_at(target.center());
+        self.click_at(target.center())
     }
 
-    fn click_at(&mut self, pos: Pos2) {
-        for pressed in [true, false] {
+    fn click_at(&mut self, pos: Pos2) -> FullOutput {
+        let mut pointer_frame = |pressed| {
             self.frame(vec![
                 Event::PointerMoved(pos),
                 Event::PointerButton {
@@ -99,8 +101,10 @@ impl Workspace {
                     pressed,
                     modifiers: Modifiers::NONE,
                 },
-            ]);
-        }
+            ])
+        };
+        pointer_frame(true);
+        pointer_frame(false)
     }
 
     fn tab_to(&mut self, label: &str) {
@@ -135,6 +139,118 @@ impl Workspace {
             }]);
         }
     }
+}
+
+// Inspect the paint output itself: bounds() advances a frame and can miss the flash.
+fn assert_popup_above_button(view: &mut Workspace, first: FullOutput, footer: &str, opener: &str) {
+    let mut first_gap = None;
+    for (frame_number, out) in std::iter::once(first)
+        .chain((0..8).map(|_| view.frame(Vec::new())))
+        .enumerate()
+    {
+        let painted = |label: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+        };
+        if let Some(menu_text) = painted(footer) {
+            let button_text = painted(opener).expect("format opener is still visible");
+            let gap = button_text.top() - menu_text.bottom();
+            assert!(
+                gap >= 0.0,
+                "frame {frame_number}: {footer} at {menu_text:?} overlaps or falls below {opener} at {button_text:?}",
+            );
+            let initial = *first_gap.get_or_insert(gap);
+            assert!(
+                (gap - initial).abs() <= 1.0,
+                "frame {frame_number}: picker gap jumped from {initial} to {gap}"
+            );
+        }
+    }
+    assert!(first_gap.is_some(), "picker never showed {footer}");
+}
+
+#[test]
+fn picker_paints_above_the_button_from_its_first_visible_frame_and_when_its_height_changes() {
+    for (size, passes) in [
+        (vec2(760., 500.), 1),
+        (vec2(760., 500.), 2),
+        (vec2(1280., 800.), 2),
+    ] {
+        let mut view = Workspace::new(false);
+        view.size = size;
+        view.ctx
+            .options_mut(|o| o.max_passes = passes.try_into().unwrap());
+        let full = view.app.video_engine.format_catalog().unwrap().clone();
+        view.app
+            .video_engine
+            .with_format_catalog_fixture(FormatCatalog::new(Vec::new()));
+
+        let opened = view.click("1080p 60fps");
+        assert_popup_above_button(
+            &mut view,
+            opened,
+            "No formats available for the current camera settings.",
+            "1080p 60fps",
+        );
+        // A late catalog replaces a single line with a full choice list.
+        view.app.video_engine.with_format_catalog_fixture(full);
+        let growing = view.frame(Vec::new());
+        assert_popup_above_button(&mut view, growing, "1920 × 1080 · 60 fps", "1080p 60fps");
+
+        // Different resolutions expose different numbers of frame rates.
+        view.click("4K");
+        let shrinking = view.frame(Vec::new());
+        assert_popup_above_button(&mut view, shrinking, "3840 × 2160 · 30 fps", "4K 30fps");
+        view.click("1080p");
+        let changing_resolution = view.frame(Vec::new());
+        assert_popup_above_button(
+            &mut view,
+            changing_resolution,
+            "1920 × 1080 · 30 fps",
+            "1080p 30fps",
+        );
+    }
+}
+
+#[test]
+fn a_click_started_during_popup_measurement_cannot_select_an_invisible_format() {
+    let mut view = Workspace::new(false);
+    view.ctx
+        .options_mut(|o| o.max_passes = 1.try_into().unwrap());
+    let full = view.app.video_engine.format_catalog().unwrap().clone();
+    view.app
+        .video_engine
+        .with_format_catalog_fixture(FormatCatalog::new(Vec::new()));
+    view.click("1080p 60fps");
+    assert!(view
+        .bounds("No formats available for the current camera settings.")
+        .is_some());
+
+    view.app.video_engine.with_format_catalog_fixture(full);
+    let measuring = view.frame(Vec::new());
+    assert!(!measuring
+        .shapes
+        .iter()
+        .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "4K")));
+    let first_ratio = view
+        .ctx
+        .memory(|m| m.focused())
+        .and_then(|id| view.ctx.read_response(id))
+        .unwrap();
+    // The first resolution is in the next column, on the same row as 16:9.
+    let hidden_resolution = first_ratio.rect.center() + vec2(first_ratio.rect.width() + 8., 0.);
+    view.click_at(hidden_resolution);
+    assert_eq!(
+        view.changes, 0,
+        "hidden choice at {hidden_resolution:?} accepted the click"
+    );
+    view.click("4K");
+    assert_eq!(
+        view.app.state.format_preset,
+        CaptureFormat::new(3840, 2160, 30)
+    );
 }
 
 #[test]

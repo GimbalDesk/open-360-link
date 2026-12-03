@@ -2210,7 +2210,7 @@ impl eframe::App for Insta360App {
             }
         }
 
-        // 1b. Persist user settings to ~/.config/insta360-link-controller/settings.json whenever modified
+        // 1b. Persist app settings when modified
         if self.state.stream_initialized && !self.self_test_enabled {
             let cur_persisted = self.state.to_persisted();
             if self.state.last_saved_settings.as_ref() != Some(&cur_persisted) {

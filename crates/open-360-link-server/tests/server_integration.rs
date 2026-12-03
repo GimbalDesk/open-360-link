@@ -169,7 +169,6 @@ fn test_request_structs_exports() {
     let _audio: AudioRequest = serde_json::from_str(
         r#"{"audio_mode": "VoiceSuppression"}"#,
     )
-    .or_else(|_| serde_json::from_str(r#"{"mode": "VoiceSuppression"}"#))
     .expect("AudioRequest deserialization failed");
 
     let _sys: SystemRequest = serde_json::from_str(
@@ -379,22 +378,13 @@ async fn test_post_api_audio_and_system() {
     let addr = start_test_server(CameraModel::Link2).await;
 
     // Audio update
-    let mut audio_res = send_http_json(
+    let audio_res = send_http_json(
         addr,
         "POST",
         "/api/audio",
         r#"{"audio_mode": "VoiceSuppression"}"#,
     )
     .await;
-    if audio_res.0 != 200 {
-        audio_res = send_http_json(
-            addr,
-            "POST",
-            "/api/audio",
-            r#"{"mode": "VoiceSuppression"}"#,
-        )
-        .await;
-    }
     assert_eq!(audio_res.0, 200, "POST /api/audio failed");
 
     let (status, _, body) = send_http_get(addr, "/api/state").await;
@@ -540,22 +530,13 @@ async fn test_server_full_integration_flow() {
     assert_ne!(snapshot.preset_flags.slot_mask & (1 << 3), 0);
 
     // 8. POST /api/audio and POST /api/system
-    let mut audio_res = send_http_json(
+    let audio_res = send_http_json(
         addr,
         "POST",
         "/api/audio",
         r#"{"audio_mode": "VoiceSuppression"}"#,
     )
     .await;
-    if audio_res.0 != 200 {
-        audio_res = send_http_json(
-            addr,
-            "POST",
-            "/api/audio",
-            r#"{"mode": "VoiceSuppression"}"#,
-        )
-        .await;
-    }
     assert_eq!(audio_res.0, 200);
 
     let (status, _, _) = send_http_json(

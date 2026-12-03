@@ -199,18 +199,6 @@ pub struct ControlRange {
     pub flags: i64,
 }
 
-/// Relative pan/tilt speed and direction (`CameraControlRelativeInfo` at `0x1001990f4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct RelativeControl {
-    pub min_speed: u8,
-    pub max_speed: u8,
-    pub step_speed: u8,
-    pub default_speed: u8,
-    pub current_speed: u8,
-    /// Direction: `0` = stop, `1` = positive (right/up), `-1` (or `0xff`) = negative (left/down)
-    pub direction: i8,
-}
-
 /// Camera Video Mode (`VideoMode` in `CameraInsta` at `0x1000601d4`–`0x100060234`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[repr(u8)]

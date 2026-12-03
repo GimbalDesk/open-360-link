@@ -1,10 +1,9 @@
 use clap::{Parser, ValueEnum};
 use open_360_link_protocol::{
-    CameraModel, Insta360CameraController, NusbTransport, UvcControlTransport,
+    CameraModel, NusbTransport, UvcControlTransport,
 };
-use open_360_link_server::{build_router, new_mock_state, AppState, ServerTransport};
+use open_360_link_server::{build_router, new_mock_state, new_usb_state};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -24,7 +23,7 @@ struct Cli {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum MockModelArg {
-    #[value(name = "link", alias = "link1")]
+    #[value(name = "link")]
     Link,
     #[value(name = "link2")]
     Link2,
@@ -53,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli = Cli::parse();
 
-    let state: AppState = match cli.mock {
+    let state = match cli.mock {
         Some(mock_arg) => {
             let model: CameraModel = mock_arg.into();
             tracing::info!(
@@ -65,27 +64,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => {
             tracing::info!("Discovering and connecting to physical Insta360 Link camera via USB...");
-            match NusbTransport::open_first() {
-                Ok(usb) => {
-                    let info = usb.camera_info().clone();
-                    tracing::info!(
-                        "Connected to physical camera: {} (Bus {} Addr {} • PID 0x{:04x})",
-                        info.name,
-                        info.bus_number,
-                        info.device_address,
-                        info.product_id
-                    );
-                    let ctrl = Insta360CameraController::new(ServerTransport::Usb(usb));
-                    Arc::new(Mutex::new(ctrl))
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "Could not open physical Insta360 Link camera: {}. Falling back to simulated Link 2 camera. Pass '--mock <link|link2|link2c>' to select a specific model.",
-                        e
-                    );
-                    new_mock_state(CameraModel::Link2)
-                }
-            }
+            let usb = NusbTransport::open_first()?;
+            let info = usb.camera_info();
+            tracing::info!(
+                "Connected to physical camera: {} (Bus {} Addr {} • PID 0x{:04x})",
+                info.name,
+                info.bus_number,
+                info.device_address,
+                info.product_id
+            );
+            new_usb_state(usb)
         }
     };
 

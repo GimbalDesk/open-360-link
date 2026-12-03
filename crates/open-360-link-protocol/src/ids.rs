@@ -29,7 +29,6 @@ pub mod pids {
 /// Verified at CFString `0x102a9d098` and `FindControllerInterfaceForServiceObject` (`0x100191140`).
 /// Mixed-endian USB UVC `guidExtensionCode` 16-byte representation:
 /// `2d 67 f1 fa 1b b7 93 47 8c 91 7b 1c 9b 7f 95 f8`
-pub const XU1_GUID_STR: &str = "FAF1672D-B71B-4793-8C91-7B1C9B7F95F8";
 pub const XU1_GUID_BYTES: [u8; 16] = [
     0x2d, 0x67, 0xf1, 0xfa, 0x1b, 0xb7, 0x93, 0x47,
     0x8c, 0x91, 0x7b, 0x1c, 0x9b, 0x7f, 0x95, 0xf8,
@@ -39,7 +38,6 @@ pub const XU1_GUID_BYTES: [u8; 16] = [
 /// Verified at CFString `0x102a9d0b8` and `FindControllerInterfaceForServiceObject` (`0x100191168`).
 /// Mixed-endian USB UVC `guidExtensionCode` 16-byte representation:
 /// `49 e6 07 e3 18 46 ff a3 82 fc 2d 8b 5f 21 67 73`
-pub const XU2_GUID_STR: &str = "E307E649-4618-A3FF-82FC-2D8B5F216773";
 pub const XU2_GUID_BYTES: [u8; 16] = [
     0x49, 0xe6, 0x07, 0xe3, 0x18, 0x46, 0xff, 0xa3,
     0x82, 0xfc, 0x2d, 0x8b, 0x5f, 0x21, 0x67, 0x73,

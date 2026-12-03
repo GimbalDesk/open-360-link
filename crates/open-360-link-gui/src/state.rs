@@ -327,20 +327,8 @@ impl PersistedAppSettings {
     }
 
     pub fn load() -> Option<Self> {
-        let path = Self::config_path();
-        if let Ok(data) = std::fs::read_to_string(&path) {
-            if let Ok(parsed) = serde_json::from_str(&data) {
-                return Some(parsed);
-            }
-        }
-        // Automatic migration from legacy `~/.config/insta360-link-controller/settings.json`
-        let legacy = Self::base_config_dir()
-            .join("insta360-link-controller")
-            .join("settings.json");
-        let data = std::fs::read_to_string(legacy).ok()?;
-        let parsed: Self = serde_json::from_str(&data).ok()?;
-        parsed.save();
-        Some(parsed)
+        let data = std::fs::read(Self::config_path()).ok()?;
+        serde_json::from_slice(&data).ok()
     }
 
     pub fn save(&self) {

@@ -3,14 +3,13 @@ name = "open-360-link-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Open 360 Link: Pure-Rust cross-platform UVC & Extension Unit protocol library for Insta360 Link, Link 2, and Link 2C webcams"
 
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 bitflags.workspace = true
-tracing.workspace = true
 nusb.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

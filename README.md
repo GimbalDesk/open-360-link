@@ -1,6 +1,6 @@
 # Open 360 Link
 
-A cross-platform (**Linux**, **Windows**, **macOS**) hardware controller suite for the **Insta360 Link**, **Insta360 Link 2**, **Insta360 Link 2C**, and **Insta360 Link 2 Pro (PUC3)** 4K AI webcams.
+A cross-platform webcam controller suite built in Rust. It runs on **Linux**, **Windows**, and **macOS** and supports the **Insta360 Link**, **Insta360 Link 2**, **Insta360 Link 2C**, and **Insta360 Link 2 Pro (PUC3)** 4K AI webcams.
 
 | Desktop feature | How it works |
 | --- | --- |

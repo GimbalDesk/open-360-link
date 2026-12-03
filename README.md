@@ -4,7 +4,7 @@ A cross-platform (**Linux**, **Windows**, **macOS**) hardware controller suite f
 
 | Desktop feature | How it works |
 | --- | --- |
-| Preview format | Click the format below the preview. Choose a ratio and resolution, then click a frame rate or **Apply**. The frame-rate choices follow the selected resolution. Escape cancels. |
+| Preview format | Click the format below the preview. Choosing a ratio, resolution, or frame rate applies it immediately. The picker stays open for further changes. Press Escape or click outside to close it. |
 | macOS preview startup | With 16:9 selected, the app requests a supported landscape resolution and frame rate before starting capture. Select 9:16 for portrait. |
 | Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
 | App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. |

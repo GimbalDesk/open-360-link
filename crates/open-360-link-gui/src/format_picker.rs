@@ -1,6 +1,6 @@
 use egui::{
     popup::{popup_above_or_below_widget, PopupCloseBehavior},
-    vec2, AboveOrBelow, Button, Key, Layout, Modifiers, Response, RichText, Ui,
+    vec2, AboveOrBelow, Key, Response, RichText, Ui,
 };
 use open_360_link_protocol::CameraModel;
 
@@ -19,8 +19,6 @@ impl Insta360App {
         let requested = self.state.format_preset;
         let id = ui.make_persistent_id("preview.format");
         let was_open = ui.memory(|m| m.is_popup_open(id));
-        // Enter commits an already-open draft. When closed it activates the focused opener.
-        let enter = was_open && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let button = format_button(ui, live.unwrap_or(requested), was_open);
         if button.clicked() {
             ui.memory_mut(|m| m.toggle_popup(id));
@@ -35,25 +33,25 @@ impl Insta360App {
         self.prepare_format_picker(ui.ctx(), opening);
         let source = self.video_engine.format_catalog_generation();
         let hdr = self.controller.model() == CameraModel::Link && self.state.hdr_enabled;
-        let draft_id = id.with("draft");
-        let mut draft = if opening {
-            Draft {
+        let session_id = id.with("session");
+        let mut session = if opening {
+            PickerSession {
                 source,
-                original: requested,
                 hdr,
-                selection: None,
+                focus_first_choice: true,
             }
         } else {
-            let Some(draft) = ui.data(|d| d.get_temp::<Draft>(draft_id)) else {
-                return;
-            };
-            if draft.source != source || draft.original != requested || draft.hdr != hdr {
-                ui.memory_mut(|m| m.close_popup());
-                return;
+            let session = ui.data(|d| d.get_temp::<PickerSession>(session_id));
+            match session {
+                Some(session) if session.source == source && session.hdr == hdr => session,
+                _ => {
+                    ui.memory_mut(|m| m.close_popup());
+                    button.request_focus();
+                    return;
+                }
             }
-            draft
         };
-        let commit = popup_above_or_below_widget(
+        let selected = popup_above_or_below_widget(
             ui,
             id,
             &button,
@@ -63,38 +61,37 @@ impl Insta360App {
                 ui.set_width(320.);
                 if self.video_engine.format_catalog_pending() {
                     ui.label("Reading camera formats…");
-                    return false;
+                    return None;
                 }
                 let height = (button.rect.top() - 150.).clamp(90., 250.);
                 show_choices(
                     ui,
                     self.video_engine.format_catalog(),
-                    &mut draft,
+                    requested,
                     live,
                     height,
-                ) || enter
+                    &mut session,
+                )
             },
-        ) == Some(true);
+        )
+        .flatten();
 
-        if commit {
-            if let Some(selected) = draft.selection.filter(|mode| *mode != requested) {
-                self.commit_preview_format(selected);
-            }
-            ui.memory_mut(|m| m.close_popup());
-            button.request_focus();
-        } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+        if let Some(selected) = selected.filter(|format| *format != requested) {
+            self.commit_preview_format(selected);
+            ui.ctx().request_repaint();
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
             button.request_focus();
         }
-        ui.data_mut(|d| d.insert_temp(draft_id, draft));
+        ui.data_mut(|d| d.insert_temp(session_id, session));
     }
 }
 
 #[derive(Clone, Copy)]
-struct Draft {
+struct PickerSession {
     source: u64,
-    original: CaptureFormat,
     hdr: bool,
-    selection: Option<CaptureFormat>,
+    focus_first_choice: bool,
 }
 
 fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
@@ -143,25 +140,26 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
 fn show_choices(
     ui: &mut Ui,
     advertised: Option<&FormatCatalog>,
-    draft: &mut Draft,
+    requested: CaptureFormat,
     live: Option<CaptureFormat>,
     height: f32,
-) -> bool {
+    session: &mut PickerSession,
+) -> Option<CaptureFormat> {
     use std::borrow::Cow;
     let catalog = advertised.map_or_else(
-        || Cow::Owned(FormatCatalog::fallback(draft.original)),
+        || Cow::Owned(FormatCatalog::fallback(requested)),
         Cow::Borrowed,
     );
-    let catalog = if draft.hdr {
+    let catalog = if session.hdr {
         Cow::Owned(catalog.for_original_link_hdr())
     } else {
         catalog
     };
-    let Some(mut candidate) = catalog.nearest(draft.selection.unwrap_or(draft.original)) else {
+    let Some(current) = catalog.nearest(requested) else {
         ui.label("No formats available for the current camera settings.");
-        return false;
+        return None;
     };
-    if let Some(actual) = live.filter(|actual| *actual != draft.original) {
+    if let Some(actual) = live.filter(|actual| *actual != requested) {
         ui.label(
             RichText::new(format!(
                 "Live · {} × {} at {} fps",
@@ -169,41 +167,38 @@ fn show_choices(
             ))
             .strong(),
         );
-        ui.label(format!("Requested · {}", draft.original.label()));
+        ui.label(format!("Requested · {}", requested.label()));
         ui.separator();
     }
-    // A long driver-provided list can scroll independently of the Apply action.
-    let mut commit = egui::ScrollArea::vertical()
+    let focus = std::mem::take(&mut session.focus_first_choice);
+    let selected = egui::ScrollArea::vertical()
         .max_height(height)
-        .show(ui, |ui| {
-            columns(ui, &catalog, &mut candidate, draft.selection.is_none())
-        })
+        .show(ui, |ui| columns(ui, &catalog, requested, current, focus))
         .inner;
     if advertised.is_none() {
         ui.label(RichText::new("Standard choices · camera format list unavailable").small());
     }
-    if draft.hdr {
+    if session.hdr {
         ui.label(RichText::new("HDR limits resolution and frame rate.").small());
     }
     ui.separator();
-    ui.horizontal(|ui| {
-        ui.label(format!(
-            "{} × {} · {} fps",
-            candidate.width, candidate.height, candidate.fps
-        ));
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            commit |= ui
-                .add_enabled(candidate != draft.original, Button::new("Apply"))
-                .clicked();
-        });
-    });
-    draft.selection = Some(candidate);
-    commit
+    let format = selected.unwrap_or(requested);
+    ui.label(format!(
+        "{} × {} · {} fps",
+        format.width, format.height, format.fps
+    ));
+    selected
 }
 
-fn columns(ui: &mut Ui, catalog: &FormatCatalog, draft: &mut CaptureFormat, opening: bool) -> bool {
+fn columns(
+    ui: &mut Ui,
+    catalog: &FormatCatalog,
+    requested: CaptureFormat,
+    current: CaptureFormat,
+    focus_first_choice: bool,
+) -> Option<CaptureFormat> {
     ui.spacing_mut().item_spacing.y = 3.;
-    let mut commit = false;
+    let mut selected = None;
     ui.columns(3, |cols| {
         for (ui, heading) in cols.iter_mut().zip(["Ratio", "Resolution", "Frame rate"]) {
             ui.vertical_centered(|ui| {
@@ -215,39 +210,30 @@ fn columns(ui: &mut Ui, catalog: &FormatCatalog, draft: &mut CaptureFormat, open
             });
         }
         for ratio in catalog.ratios() {
-            let selected = draft.ratio() == ratio;
-            let response = choice(&mut cols[0], selected, ratio.label());
-            if selected && opening {
+            let active = requested.ratio() == ratio;
+            let response = choice(&mut cols[0], active, ratio.label());
+            if current.ratio() == ratio && focus_first_choice {
                 response.request_focus();
             }
-            if response.clicked() {
-                if let Some(format) = catalog.select_ratio(*draft, ratio) {
-                    *draft = format;
-                }
+            if response.clicked() && !active {
+                selected = catalog.select_ratio(requested, ratio);
             }
         }
-        for (width, height) in catalog.resolutions(draft.ratio()) {
-            let mode = CaptureFormat::new(width, height, draft.fps);
-            if choice(
-                &mut cols[1],
-                draft.dimensions() == (width, height),
-                mode.resolution_label(),
-            )
-            .clicked()
-            {
-                if let Some(format) = catalog.select_resolution(*draft, (width, height)) {
-                    *draft = format;
-                }
+        for dimensions in catalog.resolutions(current.ratio()) {
+            let mode = CaptureFormat::new(dimensions.0, dimensions.1, current.fps);
+            let active = requested.dimensions() == dimensions;
+            if choice(&mut cols[1], active, mode.resolution_label()).clicked() && !active {
+                selected = catalog.select_resolution(requested, dimensions);
             }
         }
-        for fps in catalog.rates(draft.dimensions()) {
-            if choice(&mut cols[2], draft.fps == fps, fps.to_string()).clicked() {
-                draft.fps = fps;
-                commit = true;
+        for fps in catalog.rates(current.dimensions()) {
+            let active = requested.fps == fps;
+            if choice(&mut cols[2], active, fps.to_string()).clicked() && !active {
+                selected = Some(CaptureFormat { fps, ..current });
             }
         }
     });
-    commit
+    selected
 }
 
 fn choice(ui: &mut Ui, selected: bool, label: impl Into<egui::WidgetText>) -> Response {

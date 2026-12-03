@@ -232,6 +232,10 @@ impl Insta360App {
                     CaptureStatus::Live { width, height, .. } => {
                         width as f32 / height.max(1) as f32
                     }
+                    CaptureStatus::Starting => {
+                        let requested = self.state.format_preset;
+                        requested.width as f32 / requested.height.max(1) as f32
+                    }
                     _ => 16. / 9.,
                 };
                 let wide = ui.available_width() >= 780.;

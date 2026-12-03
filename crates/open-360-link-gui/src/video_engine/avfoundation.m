@@ -49,16 +49,30 @@ void link_av_list(void *context, ListCallback found) {
     void *context;
     FrameCallback frame;
     atomic_uint_fast64_t frames;
+    CMVideoDimensions size;
     uint32_t fps;
+    id firstPixels;
 }
+- (void)deliverPixels:(CVPixelBufferRef)pixels;
 @end
 
 @implementation LinkFrameDelegate
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample
        fromConnection:(AVCaptureConnection *)connection {
-    CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
+    [self deliverPixels:CMSampleBufferGetImageBuffer(sample)];
+}
+
+- (void)deliverPixels:(CVPixelBufferRef)pixels {
     if (!pixels || CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA ||
-        CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+        CVPixelBufferGetWidth(pixels) != (size_t)size.width ||
+        CVPixelBufferGetHeight(pixels) != (size_t)size.height)
+        return;
+    // startRunning can deliver a frame before returning the negotiated rate.
+    if (!fps) {
+        if (!firstPixels) firstPixels = (__bridge id)pixels;
+        return;
+    }
+    if (CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
         return;
     frame(context, CVPixelBufferGetBaseAddress(pixels), CVPixelBufferGetWidth(pixels),
           CVPixelBufferGetHeight(pixels), CVPixelBufferGetBytesPerRow(pixels), fps);
@@ -67,12 +81,17 @@ void link_av_list(void *context, ListCallback found) {
 }
 @end
 
+static CMVideoDimensions formatSize(AVCaptureDeviceFormat *format) {
+    CMFormatDescriptionRef description = format.formatDescription;
+    return description ? CMVideoFormatDescriptionGetDimensions(description) : (CMVideoDimensions){0, 0};
+}
+
 static AVCaptureDeviceFormat *bestFormat(AVCaptureDevice *device, int width, int height,
                                          double requestedFPS, CMTime *duration) {
     AVCaptureDeviceFormat *best = nil;
     double lowest = INFINITY;
     for (AVCaptureDeviceFormat *format in device.formats) {
-        CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
+        CMVideoDimensions size = formatSize(format);
         if (size.width <= 0 || size.height <= 0 || (size.width < size.height) != (width < height))
             continue;
         for (AVFrameRateRange *range in format.videoSupportedFrameRateRanges) {
@@ -96,6 +115,68 @@ static AVCaptureDeviceFormat *bestFormat(AVCaptureDevice *device, int width, int
         }
     }
     return best;
+}
+
+static void applyFormat(AVCaptureDevice *device, AVCaptureDeviceFormat *format, CMTime duration) {
+    device.activeFormat = format;
+    device.activeVideoMinFrameDuration = duration;
+    device.activeVideoMaxFrameDuration = duration;
+}
+
+static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device,
+                              AVCaptureDeviceFormat *format, CMTime duration,
+                              AVCaptureVideoDataOutput *output, LinkFrameDelegate *delegate,
+                              dispatch_queue_t queue, StopCallback stop) {
+    if (stop(delegate->context)) return nil;
+    CMVideoDimensions target = formatSize(format);
+    NSError *error = nil;
+    if (![device lockForConfiguration:&error])
+        return error.localizedDescription ?: @"Could not select the video format.";
+
+    CMVideoDimensions actual;
+    uint32_t fps;
+    BOOL corrected;
+    @try {
+        applyFormat(device, format, duration);
+        delegate->size = target;
+        [output setSampleBufferDelegate:delegate queue:queue];
+        if (stop(delegate->context)) return nil;
+        // Hold the lock through start so macOS doesn't open the original Link in
+        // the session preset's portrait mode before applying a landscape request.
+        [session startRunning];
+        if (stop(delegate->context)) return nil;
+        if (!session.running) return @"The Link capture session could not start.";
+        actual = formatSize(device.activeFormat);
+        corrected = actual.width != target.width || actual.height != target.height ||
+                    CMTimeCompare(device.activeVideoMinFrameDuration, duration) != 0 ||
+                    CMTimeCompare(device.activeVideoMaxFrameDuration, duration) != 0;
+        if (corrected) {
+            applyFormat(device, format, duration);
+            actual = formatSize(device.activeFormat);
+        }
+        if (actual.width <= 0 || actual.height <= 0 ||
+            (actual.width < actual.height) != (target.width < target.height))
+            return @"The Link could not start in the selected orientation.";
+        // As before, report the negotiated nominal rate even if the device
+        // permits a range of durations. The recorder needs one stable rate.
+        double rate = 1.0 / CMTimeGetSeconds(device.activeVideoMinFrameDuration);
+        if (!isfinite(rate) || rate < 1 || rate > UINT32_MAX)
+            return @"The Link did not report a usable frame duration.";
+        fps = (uint32_t)llround(rate);
+    } @finally {
+        [device unlockForConfiguration];
+    }
+
+    // The delegate owns these fields on its serial queue after attachment.
+    // A buffer from a superseded format must never be the first live frame.
+    dispatch_sync(queue, ^{
+        delegate->size = actual;
+        delegate->fps = fps;
+        if (!corrected && delegate->firstPixels && !stop(delegate->context))
+            [delegate deliverPixels:(__bridge CVPixelBufferRef)delegate->firstPixels];
+        delegate->firstPixels = nil;
+    });
+    return nil;
 }
 
 static NSString *capture(NSString *uid, int width, int height, int requestedFPS, void *context,
@@ -134,31 +215,21 @@ static NSString *capture(NSString *uid, int width, int height, int requestedFPS,
     atomic_init(&delegate->frames, 0);
     dispatch_queue_t queue = dispatch_queue_create("org.gimbaldesk.link.video", DISPATCH_QUEUE_SERIAL);
     [session beginConfiguration];
-    if (![session canAddInput:input]) return @"The selected Link is busy.";
-    [session addInput:input];
-    if (![session canAddOutput:output]) return @"The Link cannot deliver video frames.";
-    [session addOutput:output];
+    @try {
+        if (![session canAddInput:input]) return @"The selected Link is busy.";
+        [session addInput:input];
+        if (![session canAddOutput:output]) return @"The Link cannot deliver video frames.";
+        [session addOutput:output];
+    } @finally {
+        [session commitConfiguration];
+    }
     CMTime duration = kCMTimeInvalid;
     AVCaptureDeviceFormat *format = bestFormat(device, width, height, requestedFPS, &duration);
     if (!format) return @"The selected Link does not offer a video format in this orientation.";
-    [session commitConfiguration];
     NSString *failure = nil;
     @try {
-        [session startRunning];
-        // On macOS starting the session applies its preset, overwriting any
-        // earlier activeFormat (on the original Link this can become portrait at 25 fps).
-        if (stop(context)) return nil;
-        if (![device lockForConfiguration:&error])
-            return error.localizedDescription ?: @"Could not select the video format.";
-        @try {
-            device.activeFormat = format;
-            device.activeVideoMinFrameDuration = duration;
-            device.activeVideoMaxFrameDuration = duration;
-        } @finally {
-            [device unlockForConfiguration];
-        }
-        delegate->fps = (uint32_t)llround(1.0 / CMTimeGetSeconds(device.activeVideoMinFrameDuration));
-        [output setSampleBufferDelegate:delegate queue:queue];
+        failure = startCapture(session, device, format, duration, output, delegate, queue, stop);
+        if (failure || stop(context)) return failure;
         uint64_t last = 0;
         double changedAt = NSProcessInfo.processInfo.systemUptime;
         while (!stop(context)) {

@@ -1,0 +1,169 @@
+// Exercise the same native startup and sample delegate the Rust capture worker uses.
+#import "../../src/video_engine/avfoundation.m"
+#include <assert.h>
+
+@interface TestFormat : NSObject
+@property(nonatomic, readonly) CMVideoFormatDescriptionRef formatDescription;
+@end
+
+@implementation TestFormat
+- (instancetype)initWithWidth:(int)width height:(int)height {
+    if ((self = [super init])) {
+        OSStatus result = CMVideoFormatDescriptionCreate(NULL, kCVPixelFormatType_32BGRA, width,
+                                                        height, NULL, &_formatDescription);
+        assert(result == noErr);
+    }
+    return self;
+}
+- (void)dealloc {
+    CFRelease(_formatDescription);
+}
+@end
+
+// The device, session and output exchange a handful of Objective-C messages.
+// Sharing one double lets startRunning observe all three at the moment the stream opens.
+@interface TestCapture : NSObject
+@property(nonatomic, strong) TestFormat *activeFormat;
+@property(nonatomic) CMTime activeVideoMinFrameDuration;
+@property(nonatomic) CMTime activeVideoMaxFrameDuration;
+@property(nonatomic, strong) LinkFrameDelegate *delegate;
+@property(nonatomic, strong) dispatch_queue_t callbackQueue;
+@property(nonatomic, copy) void (^whenStarting)(void);
+@property(nonatomic) BOOL keepOverride;
+@property(nonatomic, readonly) BOOL locked;
+@property(nonatomic, readonly, getter=isRunning) BOOL running;
+@property(nonatomic, readonly) NSUInteger formatWrites;
+@end
+
+@implementation TestCapture
+- (BOOL)lockForConfiguration:(NSError **)error {
+    assert(!_locked);
+    _locked = YES;
+    return YES;
+}
+- (void)unlockForConfiguration {
+    assert(_locked);
+    _locked = NO;
+}
+- (void)setActiveFormat:(TestFormat *)format {
+    assert(_locked);
+    if (!_keepOverride) _activeFormat = format;
+    _formatWrites++;
+}
+- (void)setActiveVideoMinFrameDuration:(CMTime)interval {
+    if (!_keepOverride) _activeVideoMinFrameDuration = interval;
+}
+- (void)setActiveVideoMaxFrameDuration:(CMTime)interval {
+    if (!_keepOverride) _activeVideoMaxFrameDuration = interval;
+}
+- (void)overrideAtStartup:(TestFormat *)format {
+    _activeFormat = format;
+    _activeVideoMinFrameDuration = _activeVideoMaxFrameDuration = CMTimeMake(1, 25);
+}
+- (void)setSampleBufferDelegate:(LinkFrameDelegate *)delegate queue:(dispatch_queue_t)queue {
+    _delegate = delegate;
+    _callbackQueue = queue;
+}
+- (void)startRunning {
+    assert(_locked && _delegate && !_running);
+    _running = YES;
+    _whenStarting();
+}
+@end
+
+static void deliverSample(TestCapture *capture, TestFormat *format) {
+    CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
+    CVPixelBufferRef pixels;
+    assert(CVPixelBufferCreate(NULL, size.width, size.height, kCVPixelFormatType_32BGRA,
+                               NULL, &pixels) == kCVReturnSuccess);
+    CMSampleBufferRef sample;
+    CMSampleTimingInfo timing = { CMTimeMake(1, 30), kCMTimeZero, kCMTimeInvalid };
+    assert(CMSampleBufferCreateReadyWithImageBuffer(NULL, pixels, format.formatDescription,
+                                                    &timing, &sample) == noErr);
+    dispatch_sync(capture.callbackQueue, ^{
+        [capture.delegate captureOutput:(id)capture didOutputSampleBuffer:sample fromConnection:(id)capture];
+    });
+    CFRelease(sample);
+    CVPixelBufferRelease(pixels);
+}
+
+typedef struct {
+    size_t width, height;
+    uint32_t fps;
+    int count;
+} Delivered;
+
+static void record(void *context, const uint8_t *pixels, size_t width, size_t height,
+                   size_t stride, uint32_t fps) {
+    Delivered *delivered = context;
+    *delivered = (Delivered){ width, height, fps, delivered->count + 1 };
+}
+
+static bool keepRunning(void *context) { return false; }
+
+typedef enum {
+    SelectedFormat,
+    TransientPortrait,
+    OnlyLowerRate,
+    OnlyOppositeOrientation,
+} Negotiation;
+
+static void checkStartup(int width, int height, CMTime duration, Negotiation negotiation) {
+    TestFormat *wanted = [[TestFormat alloc] initWithWidth:width height:height];
+    TestFormat *other = [[TestFormat alloc] initWithWidth:height height:width];
+    TestCapture *camera = [TestCapture new];
+    uint32_t nominalFPS = (uint32_t)llround(1.0 / CMTimeGetSeconds(duration));
+    Delivered delivered = {0};
+    LinkFrameDelegate *delegate = [LinkFrameDelegate new];
+    delegate->context = &delivered;
+    delegate->frame = record;
+    atomic_init(&delegate->frames, 0);
+    __weak TestCapture *weakCamera = camera;
+    camera.whenStarting = ^{
+        TestCapture *capture = weakCamera;
+        assert(capture.activeFormat == wanted);
+        assert(CMTimeCompare(capture.activeVideoMinFrameDuration, duration) == 0);
+        assert(CMTimeCompare(capture.activeVideoMaxFrameDuration, duration) == 0);
+        if (negotiation != SelectedFormat) {
+            [capture overrideAtStartup:negotiation == OnlyLowerRate ? wanted : other];
+            if (negotiation == OnlyLowerRate)
+                capture.activeVideoMaxFrameDuration = CMTimeMake(1, 15); // Negotiated range: 15–25 fps.
+            capture.keepOverride = negotiation != TransientPortrait;
+        }
+        deliverSample(capture, other);
+        deliverSample(capture, wanted); // May arrive before startRunning returns.
+        assert(atomic_load(&delegate->frames) == 0);
+    };
+
+    dispatch_queue_t queue = dispatch_queue_create("test.capture", DISPATCH_QUEUE_SERIAL);
+    NSString *error = startCapture((id)camera, (id)camera, (id)wanted, duration,
+                                   (id)camera, delegate, queue, keepRunning);
+    assert(camera.running && !camera.locked);
+    assert(camera.formatWrites == (negotiation == SelectedFormat ? 1 : 2));
+    if (negotiation == OnlyOppositeOrientation) {
+        assert(error && delivered.count == 0);
+        return;
+    }
+    assert(!error);
+    int retained = negotiation == SelectedFormat ? 1 : 0;
+    assert(delivered.count == retained);
+    if (retained) assert(delivered.width == width && delivered.height == height && delivered.fps == nominalFPS);
+    deliverSample(camera, other); // stale buffer queued before negotiation settled
+    assert(delivered.count == retained);
+    deliverSample(camera, wanted);
+    assert(delivered.count == retained + 1 && delivered.width == width && delivered.height == height);
+    assert(delivered.fps == (negotiation == OnlyLowerRate ? 25 : nominalFPS));
+}
+
+int main(void) {
+    @autoreleasepool {
+        CMTime fps30 = CMTimeMake(1, 30);
+        checkStartup(32, 18, fps30, SelectedFormat);
+        checkStartup(32, 18, CMTimeMake(1001, 60000), SelectedFormat);
+        checkStartup(18, 32, fps30, SelectedFormat);
+        checkStartup(32, 18, fps30, TransientPortrait);
+        checkStartup(32, 18, fps30, OnlyLowerRate);
+        checkStartup(32, 18, fps30, OnlyOppositeOrientation);
+    }
+    return 0;
+}

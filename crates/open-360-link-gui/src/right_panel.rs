@@ -1576,6 +1576,67 @@ fn preset_card_menu(ui: &mut Ui, card: Rect, name: &str, contents: impl FnOnce(&
     response.on_hover_text(hint);
 }
 
+fn preset_name_id(slot: usize) -> egui::Id {
+    egui::Id::new(("preset.name", slot))
+}
+
+fn rename_position(
+    ui: &mut Ui,
+    presets: &mut PtzPresets,
+    slot: usize,
+    theme: &InsTheme,
+) -> Option<(usize, PresetAction)> {
+    ui.horizontal(|ui| {
+        if let Some(texture) = presets.thumbnail(slot, ui.ctx()) {
+            ui.add(egui::Image::new((texture.id(), Vec2::new(48.0, 27.0))).rounding(4.0));
+        }
+        ui.heading(
+            RichText::new(format!("Rename position {}", slot + 1))
+                .size(15.0)
+                .color(theme.text01),
+        );
+    });
+    let (_, name) = presets.rename.as_mut()?;
+    let field = ui.add(
+        TextEdit::singleline(name)
+            .id(preset_name_id(slot))
+            .desired_width(f32::INFINITY)
+            .margin(egui::Margin::symmetric(8.0, 6.0))
+            .hint_text("Position name")
+            .char_limit(64),
+    );
+    let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let escape = ui.is_enabled()
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let can_save = !name.trim().is_empty();
+    let (save, cancel) = ui
+        .allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 30.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                let save = ui
+                    .add_enabled(
+                        can_save,
+                        egui::Button::new(RichText::new("Save").color(theme.brand_text))
+                            .fill(theme.brand_light)
+                            .min_size(Vec2::new(64.0, 30.0)),
+                    )
+                    .clicked();
+                let cancel = ui
+                    .add(egui::Button::new("Cancel").min_size(Vec2::new(64.0, 30.0)))
+                    .clicked();
+                (save, cancel)
+            },
+        )
+        .inner;
+    if escape || cancel {
+        presets.rename = None;
+    } else if can_save && (save || enter) {
+        return Some((slot, PresetAction::Rename(name.trim().to_owned())));
+    }
+    None
+}
+
 /// The primary action uses the first free slot. The Slots menu also exposes
 /// every free hardware slot, including gaps left by another controller.
 fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str) {
@@ -1586,6 +1647,14 @@ fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str)
         presets.rename = Some((slot, name.to_owned()));
         presets.confirm_delete = None;
         ui.close_menu();
+        let id = preset_name_id(slot);
+        ui.memory_mut(|memory| memory.request_focus(id));
+        let mut edit = egui::text_edit::TextEditState::default();
+        edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(name.chars().count()),
+        )));
+        edit.store(ui.ctx(), id);
     }
     if ui
         .add_enabled(presets.can_edit_slots(), egui::Button::new("Delete"))
@@ -1609,6 +1678,12 @@ fn render_ptz_presets<T: UvcControlTransport>(
         ins_section_header(ui, "Position presets", theme);
         ui.label("This camera has no hardware gimbal.");
         return None;
+    }
+    if let Some((slot, _)) = presets.rename {
+        if presets.occupied(slot) && presets.can_rename() && presets.camera_error.is_none() {
+            return rename_position(ui, presets, slot, theme);
+        }
+        presets.rename = None;
     }
     let first_free = (0..presets.slot_count()).find(|&slot| !presets.occupied(slot));
     let can_save = can_move && presets.can_edit_slots() && presets.camera_error.is_none();
@@ -1761,38 +1836,10 @@ fn render_ptz_presets<T: UvcControlTransport>(
         );
     }
     if presets
-        .rename
-        .as_ref()
-        .is_some_and(|(slot, _)| !presets.occupied(*slot))
-    {
-        presets.rename = None;
-    }
-    if presets
         .confirm_delete
         .is_some_and(|slot| !presets.occupied(slot))
     {
         presets.confirm_delete = None;
-    }
-    if let Some((slot, name)) = &mut presets.rename {
-        ui.add_space(6.0);
-        let cancel = ui
-            .horizontal(|ui| {
-                let input = ui.add(
-                    TextEdit::singleline(name)
-                        .desired_width((ui.available_width() - 122.0).max(60.0))
-                        .char_limit(64),
-                );
-                let enter =
-                    input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if (ui.button("Rename").clicked() || enter) && !name.trim().is_empty() {
-                    action = Some((*slot, PresetAction::Rename(name.clone())));
-                }
-                ui.button("Cancel").clicked()
-            })
-            .inner;
-        if cancel {
-            presets.rename = None;
-        }
     }
     if let Some(slot) = presets.confirm_delete {
         ui.add_space(6.0);

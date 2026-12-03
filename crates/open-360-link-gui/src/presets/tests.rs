@@ -695,18 +695,9 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     assert!(view.state.ptz_presets.thumbnail(2, &view.ctx).is_none());
     view.click("...", 3);
     view.click("Rename", 0);
-    view.click("Preset 3", 1);
-    view.frame(vec![
-        Event::Key {
-            key: Key::A,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::COMMAND,
-        },
-        Event::Text("Desk".into()),
-    ]);
-    view.click("Rename", 0);
+    view.frame(Vec::new());
+    view.frame(vec![Event::Text("Desk".into())]);
+    view.key(Key::Enter);
     assert_eq!(view.state.ptz_presets.name(2), "Desk");
 
     view.controller.set_pantilt_absolute(0, 0).unwrap();
@@ -734,6 +725,66 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     view.click("Delete preset", 0);
     assert!(!view.state.ptz_presets.occupied(2));
     assert_eq!(view.controller.get_preset_flags().unwrap().slot_mask, 0b11);
+}
+
+#[test]
+fn renaming_a_position_keeps_inspector_actions_inside_the_rail() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    // Matches the usable rail of the minimum-width window, including scroll space.
+    view.width = 252.0;
+    view.height = 630.0;
+    view.click("Add position", 0);
+    view.click("Add position", 0);
+    view.click("...", 2);
+    view.click("Rename", 0);
+    assert_eq!(view.state.ptz_presets.rename.as_ref().unwrap().0, 1);
+
+    for label in ["Cancel", "Reset view"] {
+        let center = view.label_center(label, 0);
+        let output = view.draw(Vec::new());
+        let (button, clip) = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(shape)
+                    if shape.rect.contains(center) && shape.rect.height() <= 38.0 =>
+                {
+                    Some((shape.rect, s.clip_rect))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing button surface for {label}"));
+        assert!(
+            clip.contains_rect(button),
+            "{label}: {button:?} clipped by {clip:?}"
+        );
+        if label == "Reset view" {
+            view.state.zoom_x = 2.0;
+            view.click_at(button.right_center() - Vec2::new(3.0, 0.0));
+            assert_eq!(view.state.zoom_x, 1.0);
+        }
+    }
+    view.click("Cancel", 0);
+    assert!(view.state.ptz_presets.rename.is_none());
+    assert_eq!(view.state.ptz_presets.name(1), "Preset 2");
+
+    view.click("...", 2);
+    view.click("Rename", 0);
+    view.frame(Vec::new());
+    view.frame(vec![Event::Text("  ".into())]);
+    view.click("Save", 0);
+    assert!(view.state.ptz_presets.rename.is_some());
+    view.key(Key::Escape);
+    assert!(view.state.ptz_presets.rename.is_none());
+
+    view.click("...", 2);
+    view.click("Rename", 0);
+    view.frame(Vec::new());
+    let long_name = "Wide position ".repeat(4);
+    view.frame(vec![Event::Text(long_name.clone())]);
+    view.click("Save", 0);
+    assert_eq!(view.state.ptz_presets.name(1), long_name.trim());
 }
 
 #[test]

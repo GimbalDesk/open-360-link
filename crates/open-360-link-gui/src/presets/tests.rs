@@ -527,7 +527,6 @@ impl ViewTest {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     render_right_settings_panel(
                         ui,
-                        ctx,
                         &mut self.state,
                         &mut self.controller,
                         &self.video,
@@ -931,25 +930,17 @@ fn gesture_actions_require_the_master_switch() {
 }
 
 #[test]
-fn image_panel_saves_without_a_frame_and_leaves_existing_camera_slots_intact() {
+fn image_profile_saves_without_using_camera_template_slots() {
     let dir = TestDir::new();
     let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
     let initial_mask = view.controller.get_image_template_info().unwrap().bitmask;
     view.click("Image", 0);
-    view.frame(Vec::new());
-    assert!(view.state.color_presets.is_empty());
+    view.click("Save profile", 0);
+    view.click("Profile name", 0);
+    view.frame(vec![Event::Text("Window light".into())]);
     view.click("Save", 0);
-    let slot = &view.state.color_presets[0];
-    assert!(slot.raw_thumb.is_none() && slot.thumbnail.is_none());
-    let saved_mask = 1u64 << slot.id;
-    assert_eq!(initial_mask & saved_mask, 0);
-    assert_eq!(
-        view.controller.get_image_template_info().unwrap().bitmask,
-        initial_mask | saved_mask
-    );
-    view.click("...", 0);
-    view.click("Delete", 0);
-    assert!(view.state.color_presets.is_empty());
+    let labels = view.frame(Vec::new());
+    assert!(labels.iter().any(|(label, _)| label == "Window light"));
     assert_eq!(
         view.controller.get_image_template_info().unwrap().bitmask,
         initial_mask

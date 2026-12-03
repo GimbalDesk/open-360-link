@@ -14,7 +14,6 @@ pub(crate) fn read<T: UvcControlTransport>(
         serial_number: String::new(),
     });
     let ptz_version_and_angles = ctrl.get_ptz_version_and_angles().ok();
-    let device_status = ctrl.get_device_status().ok();
     let video_mode = ctrl.get_video_mode().ok();
     let brightness = ctrl.get_brightness().ok();
     let contrast = ctrl.get_contrast().ok();
@@ -23,7 +22,6 @@ pub(crate) fn read<T: UvcControlTransport>(
     let auto_white_balance = ctrl.get_auto_white_balance().ok();
     let white_balance_temperature = ctrl.get_white_balance_temperature().ok();
     let extend_function_status = ctrl.get_extend_function_status().ok();
-    let composition_style = ctrl.get_composition_style().ok();
     let track_speed = ctrl.get_track_speed().ok();
     let gesture_status = ctrl.get_gesture_status().ok();
     let auto_exposure = ctrl.get_auto_exposure().ok();
@@ -47,9 +45,6 @@ pub(crate) fn read<T: UvcControlTransport>(
             state.tilt_deg = (ptz.tilt as f32 / 10.0_f32).clamp(-90.0_f32, 90.0_f32);
             state.zoom_x = (ptz.zoom as f32 / 100.0_f32).clamp(1.0_f32, 4.0_f32);
             state.ptz_info = ptz;
-        }
-        if let Some(status) = device_status {
-            state.device_status = status;
         }
         if let Some((mode, _)) = video_mode {
             state.video_mode = mode;
@@ -75,12 +70,8 @@ pub(crate) fn read<T: UvcControlTransport>(
         if let Some(ext) = extend_function_status {
             for (func, en) in ext {
                 match func {
-                    open_360_link_protocol::ExtendFunction::AiZoom => state.ai_zoom_enabled = en,
                     open_360_link_protocol::ExtendFunction::AllGestures => {
                         state.enable_all_gestures = en
-                    }
-                    open_360_link_protocol::ExtendFunction::AutoTracking => {
-                        state.enable_auto_tracking = en
                     }
                     open_360_link_protocol::ExtendFunction::SingleTapTracking => {
                         state.enable_single_tap_tracking = en
@@ -107,15 +98,9 @@ pub(crate) fn read<T: UvcControlTransport>(
                     open_360_link_protocol::ExtendFunction::StartupParams => {
                         state.startup_params_enabled = en
                     }
-                    open_360_link_protocol::ExtendFunction::UltimatePrivacyMode => {
-                        state.ultimate_privacy = en
-                    }
                     _ => {}
                 }
             }
-        }
-        if let Some(style) = composition_style {
-            state.composition_style = style;
         }
         if let Some(speed) = track_speed {
             state.track_speed = speed;
@@ -123,11 +108,10 @@ pub(crate) fn read<T: UvcControlTransport>(
         if let Some(gestures) = gesture_status {
             for (g, en) in gestures {
                 match g {
-                    open_360_link_protocol::Gesture::Ok => state.use_gesture_ok = en,
                     open_360_link_protocol::Gesture::Palm => state.use_gesture_palm = en,
                     open_360_link_protocol::Gesture::LShape => state.use_gesture_l = en,
                     open_360_link_protocol::Gesture::VShape => state.use_gesture_v = en,
-                    open_360_link_protocol::Gesture::Rock => state.use_gesture_rock = en,
+                    open_360_link_protocol::Gesture::Ok | open_360_link_protocol::Gesture::Rock => {}
                 }
             }
         }

@@ -177,7 +177,6 @@ impl Insta360App {
                 ui.add_enabled_ui(self.has_camera_controls(), |ui| {
                     render_right_settings_panel(
                         ui,
-                        ctx,
                         &mut self.state,
                         &mut self.controller,
                         &self.video_engine,

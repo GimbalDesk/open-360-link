@@ -584,7 +584,7 @@ mod tests {
                     let palette = choice.palette(ctx);
                     assert_eq!(ctx.theme(), expected);
                     assert_eq!(ctx.style().visuals.dark_mode, expected == Theme::Dark);
-                    assert_eq!(palette.is_light_mode, expected == Theme::Light);
+                    assert_eq!(palette.bg01, ctx.style().visuals.panel_fill);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.image((id, vec2(200.0, 100.0)));
                     });

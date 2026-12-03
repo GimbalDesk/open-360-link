@@ -1,6 +1,4 @@
-#![allow(dead_code)]
-
-use egui::{ColorImage, Pos2, TextureHandle};
+use egui::Pos2;
 pub use open_360_link_protocol::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -25,12 +23,9 @@ pub enum RightSidebarTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarPopup {
     None,
-    PtzPanel,
     TrackMode,
-    VirtualBackground,
     PictureSetting,
     GestureCtrl,
-    RemoteCtrl,
     MoreSetting,
 }
 
@@ -41,15 +36,6 @@ pub enum PreferenceTab {
     Hotkeys,
     About,
     GetLog,
-}
-
-/// Virtual background mode (`ImageBackground.qml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackgroundEffectMode {
-    None,
-    StandardBlur,
-    NaturalBokeh,
-    CustomImage(usize),
 }
 
 /// Resolution & frame rate preset (`DefFormatCombo.qml`).
@@ -113,28 +99,6 @@ impl VideoFormatPreset {
     }
 }
 
-/// Saved Color Preset item (`ImageScreen.qml` template repeater item).
-#[derive(Clone)]
-pub struct ColorPresetSlot {
-    pub id: i8,
-    pub name: String,
-    pub saved: bool,
-    pub brightness: i16,
-    pub contrast: u16,
-    pub saturation: u16,
-    pub sharpness: u16,
-    pub wb_auto: bool,
-    pub wb_kelvin: u16,
-    pub auto_exposure: bool,
-    pub ev_comp: f32,
-    pub iso: u16,
-    pub shutter: u32,
-    pub hdr: bool,
-    pub thumbnail: Option<TextureHandle>,
-    pub raw_thumb: Option<ColorImage>,
-    pub renaming: bool,
-}
-
 /// ISO discrete step values matching `Webcam.Controller.camera.isoList` (`ImageScreen.qml`).
 pub const ISO_LIST: [u16; 16] = [
     100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200,
@@ -156,16 +120,12 @@ pub struct CameraAppState {
     pub toolbar_popup: ToolbarPopup,
     pub show_preferences: bool,
     pub preference_tab: PreferenceTab,
-    pub show_qr_dialog: bool,
-    pub show_virtual_cam_pop: bool,
-    pub show_camera_log_pop: bool,
     pub show_factory_reset_pop: bool,
     pub show_pause_track_overlay: bool,
     pub show_deskview_pitch_pop: bool,
 
     // Preview & recording state
     pub preview_open: bool,
-    pub virtual_camera_enabled: bool,
     pub format_preset: VideoFormatPreset,
     pub is_recording: bool,
     pub recording_started: Option<Instant>,
@@ -176,7 +136,6 @@ pub struct CameraAppState {
     // Device Info & Status
     pub device_info: DeviceInfo,
     pub ptz_info: PtzVersionInfo,
-    pub device_status: DeviceStatus,
 
     // Gimbal / View / PTZ state
     pub pan_deg: f32,
@@ -186,20 +145,13 @@ pub struct CameraAppState {
     pub deskview_pitch: i16, // -900 .. 0
     pub host_ptz_x: f32,    // 0.0 .. 1.0 normalized center X (Link 2C)
     pub host_ptz_y: f32,    // 0.0 .. 1.0 normalized center Y (Link 2C)
-    pub bias_x: i16,
-    pub bias_y: i16,
     pub ptz_presets: crate::presets::PtzPresets,
-    pub open_more_positions: bool,
 
     // Video Mode & Tracking state
     pub video_mode: VideoMode,
     pub default_track_mode: u8, // 0 = Single Tracking, 1 = Group Tracking (Link 2)
-    pub ai_zoom_enabled: bool,  // Smart Composition switch
-    pub composition_style: CompositionStyle,
     pub track_speed: TrackSpeed,
-    pub enable_auto_tracking: bool,
     pub enable_single_tap_tracking: bool,
-    pub pause_track_enabled: bool,
     pub forbidden_areas: [ForbiddenAreaInfo; 4],
     pub tracked_targets: Vec<UvcRect>,
     pub selected_target_id: i16,
@@ -224,17 +176,10 @@ pub struct CameraAppState {
     pub anti_flicker: PowerLineFrequency,
     pub startup_params_enabled: bool,
     pub(crate) image_profiles: crate::image_profiles::ImageProfiles,
-    pub color_presets: Vec<ColorPresetSlot>,
-    pub active_color_preset_id: Option<i8>,
-    pub open_more_color_presets: bool,
 
     // Background, Makeup & Filter state (`ImageBackground.qml`, `ImageBeauty.qml`, `ImageFilter.qml`)
-    pub background_mode: BackgroundEffectMode,
-    pub blur_intensity: u8, // 0..100
-    pub custom_backgrounds: Vec<String>,
     pub makeup_enabled: bool,
     pub makeup_intensity: u8, // 0..100
-    pub filter_dropdown_open: bool,
     /// Host-side filter for the original Link preview and screenshots.
     pub filter_mode: FilterMode,
     pub camera_filter: Option<FilterMode>,
@@ -244,16 +189,12 @@ pub struct CameraAppState {
     pub use_gesture_palm: bool,
     pub use_gesture_v: bool,
     pub use_gesture_l: bool,
-    pub use_gesture_rock: bool,
-    pub use_gesture_ok: bool,
     pub audio_capture_mode: AudioCaptureMode,
     pub audio_denoise: bool,
     pub horizontal_mirror: bool,
     pub vertical_mirror: bool,
     pub smart_adjustment: bool,
     pub horizontal_correction: bool,
-    pub ultimate_privacy: bool,
-    pub privacy_sleep: bool,
     pub vertical_resolution_mode: bool,
     pub forced_vertical_lock: bool,
     pub low_resolution_mode: bool,
@@ -350,26 +291,6 @@ impl PersistedAppSettings {
 
 impl Default for CameraAppState {
     fn default() -> Self {
-        let color_presets = vec![ColorPresetSlot {
-            id: 1,
-            name: "Studio Warm".to_string(),
-            saved: true,
-            brightness: 54,
-            contrast: 52,
-            saturation: 56,
-            sharpness: 50,
-            wb_auto: false,
-            wb_kelvin: 5600,
-            auto_exposure: true,
-            ev_comp: 0.3,
-            iso: 100,
-            shutter: 120,
-            hdr: false,
-            thumbnail: None,
-            raw_thumb: None,
-            renaming: false,
-        }];
-
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .map(PathBuf::from)
@@ -383,15 +304,11 @@ impl Default for CameraAppState {
             toolbar_popup: ToolbarPopup::None,
             show_preferences: false,
             preference_tab: PreferenceTab::General,
-            show_qr_dialog: false,
-            show_virtual_cam_pop: false,
-            show_camera_log_pop: false,
             show_factory_reset_pop: false,
             show_pause_track_overlay: false,
             show_deskview_pitch_pop: false,
 
             preview_open: true,
-            virtual_camera_enabled: false,
             format_preset: VideoFormatPreset::Fhd1080p30,
             is_recording: false,
             recording_started: None,
@@ -399,19 +316,14 @@ impl Default for CameraAppState {
             recording_dir: home.join("Movies"),
             toast_message: None,
 
-            device_info: DeviceInfo {
-                device_name: "Insta360 Link 2".to_string(),
-                firmware_version: "v2.5.8.8_build1".to_string(),
-                serial_number: "INSTA360SIM0001".to_string(),
-            },
+            device_info: DeviceInfo::default(),
             ptz_info: PtzVersionInfo {
-                version: "v1.3.1.0_build0".to_string(),
+                version: String::new(),
                 pan: 0,
                 tilt: 0,
                 zoom: 100,
                 status: 0,
             },
-            device_status: DeviceStatus::empty(),
 
             pan_deg: 0.0,
             tilt_deg: 0.0,
@@ -420,19 +332,12 @@ impl Default for CameraAppState {
             deskview_pitch: 0,
             host_ptz_x: 0.5,
             host_ptz_y: 0.5,
-            bias_x: 0,
-            bias_y: 0,
             ptz_presets: Default::default(),
-            open_more_positions: false,
 
             video_mode: VideoMode::Normal,
             default_track_mode: 0,
-            ai_zoom_enabled: true,
-            composition_style: CompositionStyle::HalfBody,
             track_speed: TrackSpeed::Normal,
-            enable_auto_tracking: true,
             enable_single_tap_tracking: true,
-            pause_track_enabled: false,
             forbidden_areas: [
                 ForbiddenAreaInfo {
                     enabled: false,
@@ -494,20 +399,9 @@ impl Default for CameraAppState {
             anti_flicker: PowerLineFrequency::Auto,
             startup_params_enabled: false,
             image_profiles: Default::default(),
-            color_presets,
-            active_color_preset_id: None,
-            open_more_color_presets: false,
 
-            background_mode: BackgroundEffectMode::None,
-            blur_intensity: 60,
-            custom_backgrounds: vec![
-                "Modern Office".to_string(),
-                "Minimalist Studio".to_string(),
-                "Warm Bookshelf".to_string(),
-            ],
             makeup_enabled: false,
             makeup_intensity: 45,
-            filter_dropdown_open: true,
             filter_mode: FilterMode::None,
             camera_filter: None,
 
@@ -515,16 +409,12 @@ impl Default for CameraAppState {
             use_gesture_palm: true,
             use_gesture_v: true,
             use_gesture_l: true,
-            use_gesture_rock: false,
-            use_gesture_ok: false,
             audio_capture_mode: AudioCaptureMode::VoiceFocus,
             audio_denoise: true,
             horizontal_mirror: false,
             vertical_mirror: false,
             smart_adjustment: false,
             horizontal_correction: false,
-            ultimate_privacy: false,
-            privacy_sleep: false,
             vertical_resolution_mode: false,
             forced_vertical_lock: false,
             low_resolution_mode: false,

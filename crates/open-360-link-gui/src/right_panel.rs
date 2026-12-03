@@ -1,15 +1,15 @@
 use egui::{
-    Align, Align2, Color32, Context, FontId, Layout, Pos2, Rect, RichText, Rounding, ScrollArea,
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Rounding, ScrollArea,
     Sense, Stroke, TextEdit, Ui, Vec2,
 };
 use open_360_link_protocol::{
-    AudioCaptureMode, CameraModel, ExposureCurve, FilterMode, Gesture, HostPtzInfo, ImageOperation,
+    AudioCaptureMode, CameraModel, ExposureCurve, FilterMode, Gesture, HostPtzInfo,
     Insta360CameraController, PowerLineFrequency, TrackSpeed, UvcControlTransport,
 };
 
 use crate::presets::{PresetAction, PresetAvailability, PtzPresets};
 use crate::state::{
-    CameraAppState, ColorPresetSlot, RightSidebarTab, ISO_LIST, SHUTTER_DENOM_LIST,
+    CameraAppState, RightSidebarTab, ISO_LIST, SHUTTER_DENOM_LIST,
 };
 use crate::theme::{ins_section_header, InsTheme};
 use crate::video_engine::VideoPreviewEngine;
@@ -194,7 +194,6 @@ fn build_exposure_curve(points: &[(f32, f32)], mode: u8, iso: u16) -> ExposureCu
 /// Framing, image and device controls for the selected camera.
 pub fn render_right_settings_panel<T: UvcControlTransport>(
     ui: &mut Ui,
-    ctx: &Context,
     state: &mut CameraAppState,
     ctrl: &mut Insta360CameraController<T>,
     video: &VideoPreviewEngine,
@@ -206,7 +205,7 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
         PresetAvailability::Disconnected
     ) {
         section(ui, theme, |ui| {
-            ins_section_header(ui, "Camera controls", theme, None);
+            ins_section_header(ui, "Camera controls", theme);
             ui.label("Connect a camera to adjust framing, image and device settings.");
         });
         return;
@@ -288,7 +287,7 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
                     theme,
                 ),
                 RightSidebarTab::Effects => {
-                    render_effects_tab(ui, ctx, state, ctrl, video, preset_preview_available, theme)
+                    render_effects_tab(ui, state, ctrl, theme)
                 }
                 RightSidebarTab::More => render_more_tab(ui, state, ctrl, theme),
             }
@@ -410,7 +409,7 @@ fn render_view_tab<T: UvcControlTransport>(
         } else {
             "Auto framing"
         };
-        ins_section_header(ui, title, theme, None);
+        ins_section_header(ui, title, theme);
 
         ui.add_space(6.0_f32);
 
@@ -515,11 +514,8 @@ fn render_view_tab<T: UvcControlTransport>(
 // ============================================================================
 fn render_effects_tab<T: UvcControlTransport>(
     ui: &mut Ui,
-    ctx: &Context,
     state: &mut CameraAppState,
     ctrl: &mut Insta360CameraController<T>,
-    video: &VideoPreviewEngine,
-    preview_available: bool,
     theme: &InsTheme,
 ) {
     section(ui, theme, |ui| crate::image_profiles::render(ui, state, ctrl));
@@ -816,24 +812,17 @@ fn render_effects_tab<T: UvcControlTransport>(
         }
     });
 
-    if ctrl.capabilities().support_image_template {
-        ui.add_space(10.0);
-        section(ui, theme, |ui| {
-            render_color_presets(ui, ctx, state, ctrl, video, preview_available, theme);
-        });
-    }
-
     if ctrl.model().supports_hardware_filter() {
         ui.add_space(10.);
         section(ui, theme, |ui| {
-            ins_section_header(ui, "Camera filter", theme, None);
+            ins_section_header(ui, "Camera filter", theme);
             render_filter_picker(ui, state, ctrl);
         });
     }
 
     ui.add_space(10.);
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Preview effects", theme, None);
+        ins_section_header(ui, "Preview effects", theme);
         ui.weak("Applies to this preview and its screenshots.");
         setting_toggle(
             ui,
@@ -987,7 +976,7 @@ fn render_more_tab<T: UvcControlTransport>(
     // Card 2: `Audio Mode`
     // ------------------------------------------------------------------------
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Audio", theme, None);
+        ins_section_header(ui, "Audio", theme);
         ui.add_space(6.0_f32);
 
         if ctrl.capabilities().support_audio_capture_mode {
@@ -1028,7 +1017,7 @@ fn render_more_tab<T: UvcControlTransport>(
     // Card 3: `Other Settings`
     // ------------------------------------------------------------------------
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Orientation", theme, None);
+        ins_section_header(ui, "Orientation", theme);
         ui.add_space(6.0_f32);
 
         if setting_toggle(
@@ -1102,7 +1091,7 @@ fn render_more_tab<T: UvcControlTransport>(
     // Card 4: `Compatibility Settings`
     // ------------------------------------------------------------------------
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Video formats", theme, None);
+        ins_section_header(ui, "Video formats", theme);
         ui.add_space(6.0_f32);
 
         if setting_toggle(
@@ -1159,7 +1148,7 @@ fn render_more_tab<T: UvcControlTransport>(
     // Card 5: `Device Info & Factory Reset`
     // ------------------------------------------------------------------------
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Device information", theme, None);
+        ins_section_header(ui, "Device information", theme);
         ui.add_space(6.0_f32);
 
         ui.horizontal(|ui| {
@@ -1617,7 +1606,7 @@ fn render_ptz_presets<T: UvcControlTransport>(
     theme: &InsTheme,
 ) -> Option<(usize, PresetAction)> {
     if !matches!(presets.availability, PresetAvailability::Ready) {
-        ins_section_header(ui, "Position presets", theme, None);
+        ins_section_header(ui, "Position presets", theme);
         ui.label("This camera has no hardware gimbal.");
         return None;
     }
@@ -2058,248 +2047,5 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
             },
         );
         painter.circle_stroke(pt, 5.0_f32, Stroke::new(1.5_f32, theme.brand_green));
-    }
-}
-
-fn read_color_preset(
-    id: i8,
-    name: String,
-    state: &CameraAppState,
-    video: &VideoPreviewEngine,
-    preview_available: bool,
-) -> ColorPresetSlot {
-    ColorPresetSlot {
-        id,
-        name,
-        saved: true,
-        brightness: state.brightness,
-        contrast: state.contrast,
-        saturation: state.saturation,
-        sharpness: state.sharpness,
-        wb_auto: state.auto_white_balance,
-        wb_kelvin: state.wb_kelvin,
-        auto_exposure: state.auto_exposure,
-        ev_comp: state.ev_compensation,
-        iso: ISO_LIST[state.iso_index],
-        shutter: SHUTTER_DENOM_LIST[state.shutter_index],
-        hdr: state.hdr_enabled,
-        thumbnail: None,
-        raw_thumb: if preview_available {
-            video.latest_thumbnail()
-        } else {
-            None
-        },
-        renaming: false,
-    }
-}
-
-fn render_color_presets<T: UvcControlTransport>(
-    ui: &mut Ui,
-    ctx: &Context,
-    state: &mut CameraAppState,
-    ctrl: &mut Insta360CameraController<T>,
-    video: &VideoPreviewEngine,
-    preview_available: bool,
-    theme: &InsTheme,
-) {
-    // Names, image settings and thumbnails captured in this session belong to one camera.
-    // The device mask below remains authoritative when choosing a new slot.
-    let camera = ctrl.camera_info();
-    let source = egui::Id::new((
-        "color_presets_for",
-        &camera.unique_id,
-        camera.product_id,
-        &state.device_info.serial_number,
-    ));
-    let active_source = egui::Id::new("active_color_preset_camera");
-    ctx.data_mut(|data| {
-        let previous = data.get_temp::<egui::Id>(active_source);
-        if previous == Some(source) {
-            return;
-        }
-        if let Some(previous) = previous {
-            data.insert_temp(
-                previous,
-                (
-                    std::mem::take(&mut state.color_presets),
-                    state.active_color_preset_id.take(),
-                ),
-            );
-        }
-        (state.color_presets, state.active_color_preset_id) = data
-            .remove_temp::<(Vec<ColorPresetSlot>, Option<i8>)>(source)
-            .unwrap_or_default();
-        data.insert_temp(active_source, source);
-    });
-
-    ui.horizontal(|ui| {
-        ui.set_min_height(32.0);
-        ui.label(
-            RichText::new("Camera color templates")
-                .size(14.0)
-                .strong()
-                .color(theme.text01),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .button("Save")
-                .on_hover_text("Save the current image settings")
-                .clicked()
-            {
-                let info = match ctrl.get_image_template_info() {
-                    Ok(info) => info,
-                    Err(err) => {
-                        state.show_toast(err.to_string(), true);
-                        return;
-                    }
-                };
-                let limit = info.max_templates.min(64);
-                let free = (0..limit).find(|id| info.bitmask & (1u64 << id) == 0);
-                if let Some(id) = free {
-                    let id = id as i8;
-                    match ctrl.set_image_template(id, ImageOperation::SaveOrUpdate) {
-                        Ok(()) => {
-                            let saved = read_color_preset(
-                                id,
-                                format!("Color {}", id + 1),
-                                state,
-                                video,
-                                preview_available,
-                            );
-                            state.color_presets.retain(|p| p.id != id);
-                            state.color_presets.push(saved);
-                            state.active_color_preset_id = Some(id);
-                        }
-                        Err(err) => state.show_toast(err.to_string(), true),
-                    }
-                } else {
-                    state.show_toast("The camera has no free color preset slots.", true);
-                }
-            }
-        });
-    });
-
-    let mut apply = None;
-    let mut update = None;
-    let mut delete = None;
-    let width = ((ui.available_width() - 8.0) / 2.0).floor();
-    let mut saved: Vec<_> = state
-        .color_presets
-        .iter_mut()
-        .filter(|slot| slot.saved)
-        .collect();
-    if saved.is_empty() {
-        ui.label(
-            RichText::new("Save your current image settings as a preset.").color(theme.text02),
-        );
-    }
-    for row in saved.chunks_mut(2) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for slot in row {
-                ui.push_id(slot.id, |ui| {
-                    if slot.thumbnail.is_none() {
-                        slot.thumbnail = slot.raw_thumb.as_ref().map(|img| {
-                            ctx.load_texture(
-                                format!("color_preset_{}", slot.id),
-                                img.clone(),
-                                egui::TextureOptions::LINEAR,
-                            )
-                        });
-                    }
-                    let card = preset_card(
-                        ui,
-                        width,
-                        &slot.name,
-                        slot.thumbnail.as_ref().map(|t| t.id()),
-                        Some(slot.id) == state.active_color_preset_id,
-                        false,
-                        theme,
-                    );
-                    if card.clicked() {
-                        apply = Some(slot.id);
-                    }
-                    let name = slot.name.clone();
-                    preset_card_menu(ui, card.rect, &name, |ui| {
-                        if ui.button("Update").clicked() {
-                            update = Some(slot.id);
-                            ui.close_menu();
-                        }
-                        if ui.button("Rename").clicked() {
-                            slot.renaming = true;
-                            ui.close_menu();
-                        }
-                        if ui.button("Delete").clicked() {
-                            delete = Some(slot.id);
-                            ui.close_menu();
-                        }
-                    });
-                });
-            }
-        });
-    }
-    for slot in state.color_presets.iter_mut().filter(|s| s.renaming) {
-        ui.horizontal(|ui| {
-            ui.add(
-                TextEdit::singleline(&mut slot.name)
-                    .desired_width((ui.available_width() - 75.0).max(50.0))
-                    .char_limit(64),
-            );
-            if ui.button("Done").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                if slot.name.trim().is_empty() {
-                    slot.name = format!("Color {}", slot.id + 1);
-                }
-                slot.renaming = false;
-            }
-        });
-    }
-
-    if let Some(id) = apply {
-        match ctrl.set_image_template(id, ImageOperation::Apply) {
-            Ok(()) => {
-                let slot = state.color_presets.iter().find(|p| p.id == id).unwrap();
-                state.active_color_preset_id = Some(id);
-                state.brightness = slot.brightness;
-                state.contrast = slot.contrast;
-                state.saturation = slot.saturation;
-                state.sharpness = slot.sharpness;
-                state.auto_white_balance = slot.wb_auto;
-                state.wb_kelvin = slot.wb_kelvin;
-                state.auto_exposure = slot.auto_exposure;
-                state.ev_compensation = slot.ev_comp;
-                state.iso_index = ISO_LIST
-                    .iter()
-                    .position(|v| *v == slot.iso)
-                    .unwrap_or(state.iso_index);
-                state.shutter_index = SHUTTER_DENOM_LIST
-                    .iter()
-                    .position(|v| *v == slot.shutter)
-                    .unwrap_or(state.shutter_index);
-                state.hdr_enabled = slot.hdr;
-            }
-            Err(err) => state.show_toast(err.to_string(), true),
-        }
-    }
-    if let Some(id) = update {
-        match ctrl.set_image_template(id, ImageOperation::SaveOrUpdate) {
-            Ok(()) => {
-                let index = state.color_presets.iter().position(|p| p.id == id).unwrap();
-                let name = state.color_presets[index].name.clone();
-                state.color_presets[index] =
-                    read_color_preset(id, name, state, video, preview_available);
-            }
-            Err(err) => state.show_toast(err.to_string(), true),
-        }
-    }
-    if let Some(id) = delete {
-        match ctrl.delete_image_template(id) {
-            Ok(()) => {
-                state.color_presets.retain(|p| p.id != id);
-                if state.active_color_preset_id == Some(id) {
-                    state.active_color_preset_id = None;
-                }
-            }
-            Err(err) => state.show_toast(err.to_string(), true),
-        }
     }
 }

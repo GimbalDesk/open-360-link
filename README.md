@@ -10,12 +10,13 @@ A cross-platform (**Linux**, **Windows**, **macOS**) hardware controller suite f
 
 ### macOS time to first live frame
 
-Median time from app launch to the first live frame rendered by the GPU. Each value comes from four launches on the same Mac (macOS 15.7.1) and original Insta360 Link, with 12 seconds idle between runs. Upstream used FFmpeg 9.0.2.
+Median time from process launch to the first visible camera frame on macOS 15.7.1 with an original Insta360 Link. Each value comes from four launches, with 12 seconds idle between runs. A display observer timed the preview. GimbalDesk and upstream drew a test marker with their first camera frame. Upstream used FFmpeg 9.0.2.
 
 | App | 1080p at 30 fps | 1080p at 60 fps |
 | --- | ---: | ---: |
-| GimbalDesk | **1.29 s** | **1.15 s** |
-| [Upstream Open 360 Link (`bbdcde3`)](https://github.com/lucasoskorep/open-360-link/commit/bbdcde3f0f74cb9ab68c7f45fa99a8cb253f73a6) | 1.96 s | 1.73 s |
+| GimbalDesk | **1.30 s** | **1.19 s** |
+| [Upstream Open 360 Link (`bbdcde3`)](https://github.com/lucasoskorep/open-360-link/commit/bbdcde3f0f74cb9ab68c7f45fa99a8cb253f73a6) | 2.30 s | 1.88 s |
+| Insta360 Link Controller 2.2.5 build 25 | 5.06 s | 4.34 s |
 
 ## Quickstart
 

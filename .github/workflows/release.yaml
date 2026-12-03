@@ -13,9 +13,9 @@ permissions:
 
 jobs:
   validate:
-    name: Validate Actor, Branch & 0.x.y Version
+    name: Validate GimbalDesk release
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/master' && (github.repository == 'GimbalDesk/open-360-link' || github.actor == 'lucasoskorep')
+    if: github.repository == 'GimbalDesk/open-360-link' && github.ref == 'refs/heads/master'
     outputs:
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
@@ -110,7 +110,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.validate.outputs.tag }}
-          target_commitish: ${{ github.sha }}
           name: ${{ needs.validate.outputs.tag }}
           generate_release_notes: true
           files: |

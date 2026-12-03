@@ -59,19 +59,15 @@ The compiled binaries will be placed in `target/release/`:
 
 ## Platform Notes
 
+Install FFmpeg for video preview on Linux and Windows.
+
 ### Linux (`V4L2` & `uvcvideo`)
 
 On Linux, `open-360-link-protocol` communicates directly with the primary V4L2 video capture node (`/dev/video*`) using `UVCIOC_CTRL_QUERY` for proprietary Insta360 Extension Unit (`XU1`/`XU2`) commands and standard V4L2 `VIDIOC_G_CTRL`/`VIDIOC_S_CTRL` ioctls for Processing Unit / Camera Terminal controls, while reading USB descriptors from sysfs. Because `systemd-logind` automatically grants the active desktop user session access to `/dev/video*`, **no custom `udev` rules or `sudo` privileges are required**.
 
-#### Arch Linux & Arch Linux ARM (AUR)
-
-```bash
-yay -S open-360-link-bin
-```
-
 ### macOS
 
-On macOS, `nusb` uses `IOKit` to send UVC class-specific control requests directly to Endpoint 0 without detaching the macOS `UVCAssistant` / `AVFoundation` camera stream. No kernel extensions or extra permissions are required.
+On macOS, allow Camera access when the app asks so it can show the live preview.
 
 ---
 
@@ -103,7 +99,7 @@ cargo run -p open-360-link-cli -- tracking speed fast
 cargo run -p open-360-link-cli -- image brightness 60
 cargo run -p open-360-link-cli -- image hdr true
 
-# Configure microphone beamforming mode (voice-focus, noise-reduction, music-mode, original, sound-wall)
+# Configure microphone beamforming mode (voice-focus, voice-suppression, music-balance, original, sound-wall)
 cargo run -p open-360-link-cli -- audio mode voice-focus
 cargo run -p open-360-link-cli -- audio denoise true
 ```
@@ -128,7 +124,7 @@ curl http://127.0.0.1:9360/api/state
 # Set PTZ pan, tilt, or zoom
 curl -X POST http://127.0.0.1:9360/api/ptz \
   -H "Content-Type: application/json" \
-  -d '{"pan_deg": 20.0, "tilt_deg": -5.0, "zoom": 180}'
+  -d '{"pan_arcsec": 72000, "tilt_arcsec": -18000, "zoom": 180}'
 
 # Switch video mode
 curl -X POST http://127.0.0.1:9360/api/mode \
@@ -136,7 +132,7 @@ curl -X POST http://127.0.0.1:9360/api/mode \
   -d '{"mode": "DeskView"}'
 ```
 
-Connect to `ws://127.0.0.1:9360/ws` over WebSockets to receive real-time JSON state broadcasts and send low-latency PTZ/control commands.
+Connect to `ws://127.0.0.1:9360/ws` over WebSockets to send camera commands and receive JSON replies.
 
 ### 3. Desktop GUI (`open-360-link-gui`)
 
@@ -165,3 +161,5 @@ For full reverse-engineering details—including disassembly addresses from `Web
 ## License
 
 Licensed under either of **MIT** or **Apache-2.0** at your option.
+
+GimbalDesk builds on [Open 360 Link by Lucas Oskorep](https://github.com/lucasoskorep/open-360-link).

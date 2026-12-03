@@ -14,7 +14,7 @@ description = "Run the open-360-link-ctl CLI (e.g. mise run cli -- info)"
 run = "cargo run --release -p open-360-link-cli --"
 
 [tasks.server]
-description = "Start the HTTP & WebSocket remote control server on 127.0.0.1:8360"
+description = "Start the HTTP & WebSocket remote control server on 127.0.0.1:9360"
 run = "cargo run --release -p open-360-link-server --"
 
 [tasks.build]
@@ -23,7 +23,7 @@ run = "cargo build --release --workspace"
 
 [tasks.test]
 description = "Run all workspace unit and integration tests"
-run = "cargo test --workspace"
+run = "cargo test --locked --workspace"
 
 [tasks.self-test]
 description = "Run the automated live hardware GUI verification sequence"

@@ -43,3 +43,7 @@ else
   echo "Packaged dist/${STAGE_NAME}.tar.gz"
 fi
 rm -rf "$STAGE_DIR"
+
+if [[ "$TARGET" == *-apple-darwin ]]; then
+  python3 scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/${STAGE_NAME}.dmg"
+fi

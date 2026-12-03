@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Build a Finder-launchable macOS app with the workspace's locked dependencies."""
+"""Build a Finder-launchable macOS app or a disk image containing it."""
 
 import argparse
 import ctypes
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import subprocess
@@ -16,13 +17,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 EXECUTABLE = "open-360-link-gui"
 BUNDLE_ID = "org.gimbaldesk.open-360-link"
+MAC_ARCH = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64"}
 
 
-def build_gui():
+def build_gui(target):
     command = [
         "cargo", "build", "--locked", "--release", "--package", EXECUTABLE,
         "--bin", EXECUTABLE, "--message-format=json-render-diagnostics",
     ]
+    if target:
+        command.extend(["--target", target])
     messages = subprocess.check_output(command, cwd=ROOT, text=True)
     for line in messages.splitlines():
         event = json.loads(line)
@@ -42,7 +46,7 @@ def source_revision():
     return revision + ("-dirty" if dirty else "")
 
 
-def publish(staged, output):
+def publish_app(staged, output):
     # renamex_np exchanges two bundles on the same filesystem atomically.
     # Refuse to replace an unrelated file, directory, or symlink.
     flags = 4  # RENAME_EXCL
@@ -66,16 +70,24 @@ def publish(staged, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist" / "Open 360 Link.app",
-                        help="destination .app (default: dist/Open 360 Link.app)")
-    output = parser.parse_args().output.expanduser().absolute()
-    if sys.platform != "darwin" or output.suffix != ".app":
-        parser.error("Build on macOS and choose an output path ending in .app.")
+                        help="destination .app or .dmg (default: dist/Open 360 Link.app)")
+    parser.add_argument("--target", choices=MAC_ARCH, help="macOS Rust target (default: native)")
+    args = parser.parse_args()
+    output = args.output.expanduser().absolute()
+    if sys.platform != "darwin" or output.suffix not in {".app", ".dmg"}:
+        parser.error("Build on macOS and choose an output path ending in .app or .dmg.")
+    disk_image = output.suffix == ".dmg"
+    if disk_image and (output.is_symlink() or (output.exists() and not output.is_file())):
+        parser.error(f"Cannot replace this destination: {output}")
 
-    binary, version = build_gui()
+    binary, version = build_gui(args.target)
+    if disk_image:
+        arch = MAC_ARCH[args.target] if args.target else platform.machine()
+        subprocess.run(["lipo", binary, "-verify_arch", arch], check=True)
     revision = source_revision()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as stage:
-        app = Path(stage) / output.name
+        app = Path(stage) / "payload" / ("Open 360 Link.app" if disk_image else output.name)
         contents = app / "Contents"
         (contents / "MacOS").mkdir(parents=True)
         (contents / "Resources").mkdir()
@@ -98,7 +110,15 @@ def main():
             plistlib.dump(metadata, handle)
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
         subprocess.run(["codesign", "--verify", "--strict", app], check=True)
-        publish(app, output)
+        if disk_image:
+            (app.parent / "Applications").symlink_to("/Applications")
+            image = Path(stage) / "release.dmg"
+            subprocess.run(["hdiutil", "create", "-volname", "Open 360 Link", "-format", "UDZO",
+                            "-srcfolder", app.parent, image], check=True)
+            subprocess.run(["hdiutil", "verify", image], check=True)
+            image.replace(output)
+        else:
+            publish_app(app, output)
     print(output)
 
 

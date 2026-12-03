@@ -23,28 +23,23 @@ Median time from process launch to the first visible camera frame on macOS 15.7.
 
 | Controller | Installed app bundle | Installer download |
 | --- | ---: | --- |
-| GimbalDesk ([`5690ccb`](https://github.com/GimbalDesk/open-360-link/commit/5690ccbc35a3093265c05dad403448306706ae37), Apple Silicon) | **10.1 MiB** | Homebrew builds from source |
+| GimbalDesk ([desktop preview](https://github.com/GimbalDesk/open-360-link/pull/3), Apple Silicon) | **10.1 MiB** | **5.6 MiB** `.dmg` |
 | Insta360 Link Controller 2.2.5 build 25 (Apple Silicon and Intel) | **1,191.3 MiB** | [736.7 MiB `.pkg`](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg) |
 
-Installed size is the sum of regular files inside each `.app`. The GimbalDesk figure excludes the CLI, server, and Homebrew's shared FFmpeg dependency. Homebrew's total download depends on which dependencies are already installed.
+Installed size is the sum of regular files inside each `.app`. The measured GimbalDesk disk image contains only the desktop app. The Homebrew package also installs the CLI, server, and FFmpeg.
 
 ## Quickstart
 
-On macOS, install with [Homebrew](https://brew.sh/). While the [tap formula is in review](https://github.com/GimbalDesk/homebrew-tap/pull/1), select its published branch once.
+**macOS preview.** While the first stable Homebrew package is pending, download the prebuilt desktop app from the [GitHub Actions build for your revision](https://github.com/GimbalDesk/open-360-link/actions/workflows/test.yaml). Sign in to GitHub to download an artifact. Choose `open-360-link-macos-arm64` for Apple Silicon or `open-360-link-macos-x86_64` for Intel. Unzip the artifact, open the disk image, and drag **Open 360 Link** into **Applications**. Preview disk images use an ad-hoc signature. macOS may block first launch because Apple hasn't notarized the app. [Apple's Gatekeeper guidance](https://support.apple.com/en-us/102445)
+
+**Homebrew.** Once the [tap](https://github.com/GimbalDesk/homebrew-tap) publishes a stable bottle for your Mac, these commands install the prebuilt app, CLI, and server and open the app.
 
 ```sh
-brew tap gimbaldesk/tap
-git -C "$(brew --repo gimbaldesk/tap)" switch feature/installable-macos-gui
-```
-
-Then install and launch the app.
-
-```sh
-HOMEBREW_NO_AUTO_UPDATE=1 brew install --HEAD gimbaldesk/tap/open-360-link
+brew install gimbaldesk/tap/open-360-link
 open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
 ```
 
-`--HEAD` installs the controller's `master` branch. To try changes from a pull request, use the [source build instructions](#building-from-source) in its checkout.
+The Homebrew package includes FFmpeg as a dependency for MP4 recording. With the standalone app, install FFmpeg separately if you want to record.
 
 Connect your Link by USB and select **Manual**. Drag a point in the preview to reframe it, or use the arrows under **Framing**. Scroll over the image or use **+** and **−** to zoom. Pause the preview to release the video stream for another app.
 

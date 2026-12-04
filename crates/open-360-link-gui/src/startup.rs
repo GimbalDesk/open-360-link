@@ -410,12 +410,15 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        ctx.run(input, |ctx| {
+        let mut output = ctx.run_ui(input, |root_ui| {
+            let ctx = root_ui.ctx();
             app.poll_discovery(ctx);
             let theme = InsTheme::new(false);
-            app.render_workspace(ctx, &theme);
-            app.render_modals(ctx, &theme);
-        })
+            app.render_workspace(root_ui, &theme);
+            app.render_modals(root_ui.ctx(), &theme);
+        });
+        output.textures_delta.clear();
+        output
     }
 
     fn has_text(output: &FullOutput, text: &str) -> bool {

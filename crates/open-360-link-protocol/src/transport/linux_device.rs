@@ -18,7 +18,7 @@ impl From<&nusb::DeviceInfo> for LinuxUsbDevice {
             port: device.sysfs_path().to_owned(),
             vendor_id: device.vendor_id(),
             product_id: device.product_id(),
-            bus: device.bus_number(),
+            bus: device.busnum(),
             address: device.device_address(),
             serial: device
                 .serial_number()

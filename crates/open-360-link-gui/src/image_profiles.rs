@@ -362,11 +362,11 @@ impl ImageProfiles {
                             old: Some(name.clone()),
                             draft: name.clone(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Delete").clicked() {
                         self.editor = Some(Editor::Delete(name.clone()));
-                        ui.close_menu();
+                        ui.close();
                     }
                 })
                 .response

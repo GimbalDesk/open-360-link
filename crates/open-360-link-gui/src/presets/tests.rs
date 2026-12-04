@@ -116,7 +116,7 @@ fn existing_slots_are_preserved_and_local_metadata_is_per_serial_after_restart()
     assert!(presets.apply(&ctrl, 1, PresetAction::Save(None)).is_err());
     assert!(presets.apply(&ctrl, 6, PresetAction::Save(None)).is_err());
 
-    let image = ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE);
+    let image = ColorImage::filled(THUMBNAIL_SIZE, Color32::BLUE);
     presets
         .apply(&ctrl, 5, PresetAction::Save(Some(image)))
         .unwrap();
@@ -174,7 +174,7 @@ fn hardware_errors_and_unconfirmed_changes_preserve_metadata_and_allow_retry() {
     assert!(!presets.occupied(2));
 
     *io.fail_status_in.lock().unwrap() = 2;
-    let thumbnail = ColorImage::new(THUMBNAIL_SIZE, Color32::GREEN);
+    let thumbnail = ColorImage::filled(THUMBNAIL_SIZE, Color32::GREEN);
     assert!(presets
         .apply(&ctrl, 2, PresetAction::Save(Some(thumbnail)))
         .is_err());
@@ -217,7 +217,7 @@ fn refreshing_an_open_usb_interface_keeps_the_pending_save_until_its_serial_is_a
     let mut presets = PtzPresets::new(dir.store());
     presets.connect(&ctrl, true, "");
     *ctrl.transport().fail_status_in.lock().unwrap() = 2;
-    let thumbnail = ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE);
+    let thumbnail = ColorImage::filled(THUMBNAIL_SIZE, Color32::BLUE);
     assert!(presets.apply(&ctrl, 2, PresetAction::Save(Some(thumbnail))).is_err());
     presets.suspend();
     assert!(matches!(presets.availability, PresetAvailability::Disconnected));
@@ -274,7 +274,7 @@ fn confirmed_empty_slots_discard_old_metadata_before_external_reuse() {
         .apply(
             &ctrl,
             2,
-            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
+            PresetAction::Save(Some(ColorImage::filled(THUMBNAIL_SIZE, Color32::BLUE))),
         )
         .unwrap();
     presets
@@ -354,7 +354,7 @@ fn camera_switch_and_stale_status_reads_preserve_pending_changes_for_their_camer
     presets.connect(&ctrl, true, "serial-A");
     ctrl.set_zoom(190).unwrap();
     ctrl.transport().ignore_set.store(true, Ordering::Relaxed);
-    let thumb = Some(ColorImage::new(THUMBNAIL_SIZE, Color32::RED));
+    let thumb = Some(ColorImage::filled(THUMBNAIL_SIZE, Color32::RED));
     assert!(presets.apply(&ctrl, 2, PresetAction::Save(thumb)).is_err());
     presets.retry(&ctrl);
     assert!(presets.camera_error.as_ref().unwrap().contains("Waiting"));
@@ -420,7 +420,7 @@ fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
         .apply(
             ctrl,
             1,
-            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
+            PresetAction::Save(Some(ColorImage::filled(THUMBNAIL_SIZE, Color32::BLUE))),
         )
         .unwrap();
     first
@@ -509,15 +509,16 @@ impl<T: UvcControlTransport> ViewTest<T> {
 
     fn draw(&mut self, events: Vec<Event>) -> egui::FullOutput {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.width, self.height));
-        let output = self.ctx.run(
+        let mut output = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(screen),
                 events,
                 ..Default::default()
             },
-            |ctx| {
+            |root_ui| {
+                let ctx = root_ui.ctx();
                 let theme = apply_ins_theme(ctx, false);
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
                     render_right_settings_panel(
                         ui,
                         &mut self.state,
@@ -529,6 +530,7 @@ impl<T: UvcControlTransport> ViewTest<T> {
                 });
             },
         );
+        output.textures_delta.clear();
         for event in &output.platform_output.events {
             if let egui::output::OutputEvent::FocusGained(info) = event {
                 self.focused = info.label.clone();
@@ -802,7 +804,7 @@ fn narrow_sidebar_supports_keyboard_recall_pan_and_tab_switching() {
         .apply(
             &view.controller,
             2,
-            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
+            PresetAction::Save(Some(ColorImage::filled(THUMBNAIL_SIZE, Color32::BLUE))),
         )
         .unwrap();
     view.controller.set_pantilt_absolute(0, 0).unwrap();
@@ -882,7 +884,7 @@ fn compact_framing_keeps_complete_thumbnails_and_zoom_controls_in_view() {
     view.width = 252.0;
     view.height = 360.0;
     for slot in 0..6 {
-        let image = ColorImage::new(THUMBNAIL_SIZE, Color32::GREEN);
+        let image = ColorImage::filled(THUMBNAIL_SIZE, Color32::GREEN);
         view.state
             .ptz_presets
             .apply(&view.controller, slot, PresetAction::Save(Some(image)))

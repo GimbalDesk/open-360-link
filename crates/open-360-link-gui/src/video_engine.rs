@@ -140,13 +140,13 @@ impl Pixels {
             #[cfg(any(test, not(target_os = "macos")))]
             Self::Rgb(bytes) => ColorImage::from_rgb(size, bytes),
             #[cfg(target_os = "macos")]
-            Self::Bgra(bytes) => ColorImage {
+            Self::Bgra(bytes) => ColorImage::new(
                 size,
-                pixels: bytes
+                bytes
                     .chunks_exact(4)
                     .map(|p| Color32::from_rgb(p[2], p[1], p[0]))
                     .collect(),
-            },
+            ),
         };
         if filter != FilterMode::None || state.makeup_enabled {
             let weight = if state.makeup_enabled {
@@ -154,7 +154,7 @@ impl Pixels {
             } else {
                 0.0
             };
-            for color in &mut image.pixels {
+            for color in image.pixels_mut() {
                 let mut p = RgbFloat::from_u8(color.r(), color.g(), color.b());
                 if weight > 0.0
                     && p.r > p.g
@@ -478,14 +478,11 @@ impl VideoPreviewEngine {
         }
         let (_, src) = self.rendered.as_ref()?;
         let [w, h] = crate::presets::THUMBNAIL_SIZE;
-        let [sw, sh] = src.size;
+        let [sw, sh] = src.resolution();
         let pixels = (0..h)
-            .flat_map(|y| (0..w).map(move |x| src.pixels[(y * sh / h) * sw + x * sw / w]))
+            .flat_map(|y| (0..w).map(move |x| src.pixels()[(y * sh / h) * sw + x * sw / w]))
             .collect();
-        Some(ColorImage {
-            size: [w, h],
-            pixels,
-        })
+        Some(ColorImage::new([w, h], pixels))
     }
 
     pub fn save_screenshot(
@@ -503,7 +500,7 @@ impl VideoPreviewEngine {
             .ok_or("Wait for a live Link frame before taking a photo.")?;
         let image = frame.pixels.color_image(frame.mode, state, self.preview_filter(state));
         let rgb: Vec<_> = image
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|p| [p.r(), p.g(), p.b()])
             .collect();
@@ -721,10 +718,11 @@ mod preview_tests {
             }];
             engine.active_device = Some(input);
             engine.stream.publish(Format { width: 1, height: 1, fps: 30 }, Pixels::Rgb(plain.to_vec()));
-            let _ = ctx.run(Default::default(), |ctx| {
+            ctx.run_pass(Default::default(), |ctx| {
                 assert!(engine.render_frame(ctx, &state).is_some());
-            });
-            let color = engine.latest_thumbnail().unwrap().pixels[0];
+            })
+            .drop_without_applying_deltas();
+            let color = engine.latest_thumbnail().unwrap().pixels()[0];
             let pixel = [color.r(), color.g(), color.b()];
             assert_eq!(pixel == plain, model != CameraModel::Link);
             let path = engine.save_screenshot(dir.path(), &state).unwrap();
@@ -739,9 +737,10 @@ mod preview_tests {
         let ctx = Context::default();
         let state = CameraAppState::default();
         engine.active_device = Some("selected".into());
-        let _ = ctx.run(Default::default(), |ctx| {
+        ctx.run_pass(Default::default(), |ctx| {
             assert!(engine.render_frame(ctx, &state).is_none());
-        });
+        })
+        .drop_without_applying_deltas();
         assert!(engine.latest_thumbnail().is_none());
         let session = Arc::clone(&engine.stream);
         session.publish(
@@ -753,15 +752,16 @@ mod preview_tests {
             Pixels::Rgb(vec![255; 12]),
         );
         assert!(!engine.latest_frame_from("selected"));
-        let _ = ctx.run(Default::default(), |ctx| {
+        ctx.run_pass(Default::default(), |ctx| {
             assert!(engine.render_frame(ctx, &state).is_some());
-        });
+        })
+        .drop_without_applying_deltas();
         assert!(engine.latest_frame_from("selected"));
         assert!(!engine.latest_frame_from("other"));
         assert!(engine
             .latest_thumbnail()
             .unwrap()
-            .pixels
+            .pixels()
             .iter()
             .all(|p| *p == Color32::WHITE));
         engine.stop_physical_capture();

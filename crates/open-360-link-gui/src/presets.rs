@@ -37,7 +37,7 @@ impl PresetMetadata {
             name: None,
             thumbnail_rgb: thumbnail.map(|image| {
                 image
-                    .pixels
+                    .pixels()
                     .iter()
                     .flat_map(|p| [p.r(), p.g(), p.b()])
                     .collect()

@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use egui::{
-    vec2, Context, Id, Key, Layout, Modifiers, Response, Sense, Shape, Slider, Stroke, Ui, Vec2,
-    ViewportCommand, WidgetInfo, WidgetType, WindowLevel,
+    vec2, Context, Id, Key, Layout, Modifiers, Response, Role, Sense, Shape, Slider, Stroke, Ui,
+    Vec2, ViewportCommand, WidgetInfo, WindowLevel,
 };
 use open_360_link_protocol::{
     Gesture, PowerLineFrequency, TrackSpeed, TransportError, VideoMode,
@@ -31,11 +31,11 @@ struct WindowRestore {
 impl Insta360App {
     pub(crate) fn enter_compact_mode(&mut self, ctx: &Context) {
         let restore = ctx.input(|i| WindowRestore {
-            size: i.viewport().inner_rect.unwrap_or(i.screen_rect()).size(),
+            size: i.viewport().inner_rect.unwrap_or(i.content_rect()).size(),
             maximized: i.viewport().maximized.unwrap_or(false),
             fullscreen: i.viewport().fullscreen.unwrap_or(false),
         });
-        ctx.data_mut(|d| d.insert_temp(Id::new("compact-restore"), restore));
+        ctx.data_mut(|d| d.insert_temp(Id::unique("compact-restore"), restore));
         if restore.fullscreen {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
@@ -55,7 +55,7 @@ impl Insta360App {
         self.state.ui_mode = UiMode::MainWindow;
         self.state.toolbar_popup = ToolbarPopup::None;
         let restore = ctx.data_mut(|d| {
-            let id = Id::new("compact-restore");
+            let id = Id::unique("compact-restore");
             let prior = d.get_temp::<WindowRestore>(id);
             d.remove::<WindowRestore>(id);
             prior
@@ -73,7 +73,8 @@ impl Insta360App {
         }
     }
 
-    pub(crate) fn render_toolbar_mode(&mut self, ctx: &Context, theme: &InsTheme) {
+    pub(crate) fn render_toolbar_mode(&mut self, root_ui: &mut Ui, theme: &InsTheme) {
+        let ctx = root_ui.ctx();
         if self.state.show_preferences {
             self.leave_compact_mode(ctx);
             return;
@@ -90,8 +91,8 @@ impl Insta360App {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(theme.bg02).inner_margin(10.0))
-            .show(ctx, |ui| {
+            .frame(egui::Frame::NONE.fill(theme.bg02).inner_margin(10.0))
+            .show(root_ui, |ui| {
                 ui.spacing_mut().interact_size.y = 25.0;
                 ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
                 egui::ScrollArea::vertical()
@@ -107,7 +108,7 @@ impl Insta360App {
                                 .on_hover_text("Return to the full controller (Esc)")
                                 .clicked()
                             {
-                                self.leave_compact_mode(ctx);
+                                self.leave_compact_mode(ui.ctx());
                                 return;
                             }
                             if !connected {
@@ -125,7 +126,7 @@ impl Insta360App {
                                 let active = self.state.toolbar_popup == panel;
                                 if ui.selectable_label(active, label).clicked() {
                                     self.set_compact_panel(
-                                        ctx,
+                                        ui.ctx(),
                                         if active { ToolbarPopup::None } else { panel },
                                     );
                                 }
@@ -177,7 +178,7 @@ impl Insta360App {
                             }
                         }
                         let focus = ui.memory(|memory| memory.focused());
-                        if let Some(response) = focus.and_then(|id| ctx.read_response(id)) {
+                        if let Some(response) = focus.and_then(|id| ui.ctx().read_response(id)) {
                             if response.gained_focus() {
                                 response.scroll_to_me(None);
                             }
@@ -193,8 +194,8 @@ impl Insta360App {
         if was_closed == is_closed {
             return;
         }
-        let current = ctx.input(|i| i.screen_rect().size());
-        let id = Id::new("compact-collapsed-height");
+        let current = ctx.input(|i| i.content_rect().size());
+        let id = Id::unique("compact-collapsed-height");
         let height = if is_closed {
             ctx.data(|d| d.get_temp::<f32>(id))
                 .unwrap_or(COMPACT_SIZE.y)
@@ -509,10 +510,15 @@ fn symbol_button(
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(25.0), sense);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let visuals = ui.style().interact(&response);
-    ui.painter()
-        .rect(rect, 5.0, visuals.weak_bg_fill, visuals.bg_stroke);
+    ui.painter().rect(
+        rect,
+        5.0,
+        visuals.weak_bg_fill,
+        visuals.bg_stroke,
+        egui::StrokeKind::Middle,
+    );
     paint(
         ui.painter(),
         rect.center(),
@@ -576,14 +582,16 @@ mod tests {
                 modifiers: Modifiers::NONE,
             })
             .collect();
-        ctx.run(
+        let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 events,
                 ..Default::default()
             },
-            |ctx| app.render_toolbar_mode(ctx, &InsTheme::new(false)),
-        )
+            |ui| app.render_toolbar_mode(ui, &InsTheme::new(false)),
+        );
+        output.textures_delta.clear();
+        output
     }
 
     fn activate(app: &mut Insta360App, ctx: &Context, size: Vec2, label: &str) {
@@ -617,13 +625,14 @@ mod tests {
             app.state.ptz_presets.availability = PresetAvailability::Ready;
             let ctx = Context::default();
             let original_size = vec2(991.0, 611.0);
-            let _ = ctx.run(
+            ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, original_size)),
                     ..Default::default()
                 },
-                |ctx| app.enter_compact_mode(ctx),
-            );
+                |ui| app.enter_compact_mode(ui.ctx()),
+            )
+            .drop_without_applying_deltas();
             frame(&mut app, &ctx, size, None);
             activate(&mut app, &ctx, size, "Zoom in");
             assert_eq!(app.controller.get_zoom().unwrap(), 125);

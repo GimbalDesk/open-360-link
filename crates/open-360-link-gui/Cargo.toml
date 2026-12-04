@@ -14,20 +14,24 @@ path = "src/main.rs"
 open-360-link-protocol = { path = "../open-360-link-protocol" }
 eframe.workspace = true
 egui.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 serde.workspace = true
 serde_json.workspace = true
-tempfile = "3"
+tempfile = "3.27.0"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# eframe's wgpu-free feature set omits winit's Wayland title bar and dynamic loader.
+winit = "0.30.13"
+
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.5"
-objc2-app-kit = { version = "0.2", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.2", default-features = false, features = ["NSData"] }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.58", features = ["Win32_Graphics_Gdi", "Win32_Media_DirectShow", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+windows = { version = "0.101.0", features = ["Win32_Graphics_Gdi", "Win32_Media_DirectShow", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
 
 [build-dependencies]
-cc = "1"
+cc = "1.13.0"

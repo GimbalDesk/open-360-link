@@ -1,5 +1,5 @@
 use egui::{
-    Color32, Painter, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, WidgetType,
+    Color32, Painter, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 
 #[derive(Clone, Copy)]
@@ -39,6 +39,7 @@ impl Icon {
                     Rect::from_min_max(p(3., 4.), p(21., 16.)),
                     4. * scale,
                     stroke,
+                    StrokeKind::Middle,
                 );
                 painter.circle_stroke(p(12., 10.), 3. * scale, stroke);
                 path(&[(12., 16.), (12., 20.)]);
@@ -52,6 +53,7 @@ impl Icon {
                     Rect::from_min_max(p(3., 2.), p(16., 13.)),
                     3. * scale,
                     stroke,
+                    StrokeKind::Middle,
                 );
                 painter.circle_stroke(p(9.5, 7.5), 2.8 * scale, stroke);
                 path(&[
@@ -66,6 +68,7 @@ impl Icon {
                     Rect::from_min_max(p(5., 18.), p(20., 22.)),
                     1.5 * scale,
                     stroke,
+                    StrokeKind::Middle,
                 );
             }
             Self::Settings => {
@@ -84,6 +87,7 @@ impl Icon {
                     Rect::from_min_max(p(2., 4.), p(22., 20.)),
                     3. * scale,
                     stroke,
+                    StrokeKind::Middle,
                 );
                 painter.rect_filled(
                     Rect::from_min_max(p(11., 12.), p(19., 17.)),
@@ -133,6 +137,7 @@ impl Icon {
                     Rect::from_min_max(p(3., 4.), p(21., 16.)),
                     2. * scale,
                     stroke,
+                    StrokeKind::Middle,
                 );
                 path(&[(12., 16.), (12., 20.)]);
                 path(&[(8., 20.), (16., 20.)]);
@@ -145,6 +150,7 @@ impl Icon {
                     Rect::from_min_max(p(12., 8.), p(20., 13.)),
                     2. * scale,
                     stroke,
+                    StrokeKind::Middle,
                 );
                 path(&[(16., 14.), (16., 16.)]);
             }
@@ -168,14 +174,15 @@ impl Icon {
 
 pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(38.), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let visuals = ui.style().interact(&response);
     let border = if response.has_focus() {
         ui.visuals().selection.stroke
     } else {
         visuals.bg_stroke
     };
-    ui.painter().rect(rect, 9., visuals.weak_bg_fill, border);
+    ui.painter()
+        .rect(rect, 9., visuals.weak_bg_fill, border, StrokeKind::Middle);
     icon.paint(
         ui.painter(),
         Rect::from_center_size(rect.center(), Vec2::splat(20.)),
@@ -196,9 +203,7 @@ pub(crate) fn mode_button(
     theme: &crate::theme::InsTheme,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(72., 56.), Sense::click());
-    response.widget_info(|| {
-        WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), active, label)
-    });
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), active, label));
     let center = egui::pos2(rect.center().x, rect.top() + 18.);
     let fill = if active {
         theme.brand_light

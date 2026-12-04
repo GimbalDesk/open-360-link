@@ -16,7 +16,7 @@ impl LocalPreference for AppIcon {
 
 impl AppIcon {
     pub fn thumbnail(self, ctx: &egui::Context) -> egui::TextureHandle {
-        let key = egui::Id::new(("settings-icon", self as u8));
+        let key = egui::Id::unique(("settings-icon", self as u8));
         if let Some(texture) = ctx.data(|data| data.get_temp(key)) {
             return texture;
         }
@@ -53,7 +53,7 @@ impl AppIcon {
 
     #[cfg(target_os = "macos")]
     pub fn apply(self, _ctx: &egui::Context) {
-        use objc2::ClassType;
+        use objc2::AnyThread;
         use objc2_app_kit::{NSApplication, NSImage};
         use objc2_foundation::{MainThreadMarker, NSData};
 

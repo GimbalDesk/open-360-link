@@ -54,14 +54,15 @@ impl Workspace {
             before.height as usize,
             before.fps,
         );
-        let result = self.ctx.run(
+        let mut result = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             },
-            |ctx| self.app.render_workspace(ctx, &InsTheme::new(self.light)),
+            |ui| self.app.render_workspace(ui, &InsTheme::new(self.light)),
         );
+        result.textures_delta.clear();
         self.changes += usize::from(before != self.app.state.format_preset);
         result
     }
@@ -77,7 +78,7 @@ impl Workspace {
                     s.clip_rect
                 );
                 assert!(
-                    self.ctx.screen_rect().contains_rect(rect),
+                    self.ctx.content_rect().contains_rect(rect),
                     "{label} outside window"
                 );
                 Some(rect)
@@ -423,6 +424,8 @@ fn live_preview_fits_the_frame_and_applies_wheel_zoom_to_the_camera() {
     let scroll = |unit, distance| Event::MouseWheel {
         unit,
         delta: vec2(0., distance),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
         modifiers: Modifiers::NONE,
     };
     view.frame(vec![Event::PointerMoved(preview.center())]);

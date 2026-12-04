@@ -1,6 +1,7 @@
 use crate::codec::UvcControlPacketHeader;
 use crate::ids::*;
 use crate::types::*;
+use nusb::MaybeFuture;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,9 +55,58 @@ pub trait UvcControlTransport: Send + Sync {
     }
 }
 
+// Keep the numeric bus used by the CLI, saved camera IDs and video-device matching.
+// nusb 0.2 exposes a platform-specific string ID instead of the former bus_number.
+#[cfg(target_os = "linux")]
+fn usb_bus_number(device: &nusb::DeviceInfo) -> Option<u8> {
+    Some(device.busnum())
+}
+
+#[cfg(target_os = "macos")]
+fn usb_bus_number(_: &nusb::DeviceInfo) -> Option<u8> {
+    // AVFoundation and existing macOS camera IDs identify devices by USB address on bus 0.
+    Some(0)
+}
+
+#[cfg(target_os = "windows")]
+fn usb_bus_number(device: &nusb::DeviceInfo) -> Option<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Devices::{
+        DeviceAndDriverInstallation::{
+            CM_Get_DevNode_PropertyW, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS,
+        },
+        Properties::{DEVPKEY_Device_BusNumber, DEVPROP_TYPE_UINT32},
+    };
+
+    let instance_id: Vec<u16> = device.instance_id().encode_wide().chain([0]).collect();
+    let mut devnode = 0;
+    if unsafe { CM_Locate_DevNodeW(&mut devnode, instance_id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) }
+        != CR_SUCCESS
+    {
+        return None;
+    }
+    let mut bus = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let mut property_type = 0;
+    let status = unsafe {
+        CM_Get_DevNode_PropertyW(
+            devnode,
+            &DEVPKEY_Device_BusNumber,
+            &mut property_type,
+            (&raw mut bus).cast(),
+            &mut size,
+            0,
+        )
+    };
+    (status == CR_SUCCESS && property_type == DEVPROP_TYPE_UINT32 && size == size_of::<u32>() as u32)
+        .then_some(bus as u8)
+}
+
 /// Enumerates all connected Insta360 Link family cameras across Linux, Windows, and macOS using `nusb`.
 pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError> {
-    let devices = nusb::list_devices().map_err(|e| TransportError::Usb(e.to_string()))?;
+    let devices = nusb::list_devices()
+        .wait()
+        .map_err(|e| TransportError::Usb(e.to_string()))?;
     let mut out = Vec::new();
     for dev in devices {
         let vid = dev.vendor_id();
@@ -69,12 +119,14 @@ pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError>
             .product_string()
             .map(|s| s.to_string())
             .unwrap_or_else(|| model.display_name().to_string());
-        let bus = dev.bus_number();
+        let Some(bus) = usb_bus_number(&dev) else {
+            continue;
+        };
         let addr = dev.device_address();
         let unique_id = format!("0x{:02x}{:02x}{:04x}{:04x}", bus, addr, vid, pid);
 
         let mut unit_ids = UvcUnitIds::default();
-        if let Ok(opened) = dev.open() {
+        if let Ok(opened) = dev.open().wait() {
             if let Ok(active_cfg) = opened.active_configuration() {
                 // Parse raw configuration descriptor bytes to find exact UVC unit IDs
                 let raw: &[u8] = active_cfg.descriptors().as_bytes();
@@ -371,16 +423,17 @@ impl NusbTransport {
 
     pub fn open_by_info(mut info: DiscoveredCamera) -> Result<Self, TransportError> {
         let dev_info = nusb::list_devices()
+            .wait()
             .map_err(|e| TransportError::Usb(e.to_string()))?
             .find(|d| {
                 d.vendor_id() == info.vendor_id
                     && d.product_id() == info.product_id
-                    && d.bus_number() == info.bus_number
+                    && usb_bus_number(d) == Some(info.bus_number)
                     && d.device_address() == info.device_address
             })
             .ok_or(TransportError::DeviceNotFound)?;
 
-        let device = dev_info.open().ok();
+        let device = dev_info.open().wait().ok();
         if let Some(ref dev) = device {
             if let Ok(cfg) = dev.active_configuration() {
                 let raw: &[u8] = cfg.descriptors().as_bytes();
@@ -393,7 +446,7 @@ impl NusbTransport {
         // live webcam video capture and UVC/XU control transfers operate simultaneously.
         let interface = device
             .as_ref()
-            .and_then(|d| d.claim_interface(info.unit_ids.control_interface).ok());
+            .and_then(|d| d.claim_interface(info.unit_ids.control_interface).wait().ok());
 
         #[cfg(target_os = "linux")]
         let linux_device = LinuxUsbDevice::from(&dev_info);
@@ -551,24 +604,25 @@ impl UvcControlTransport for NusbTransport {
             unit_id,
             self.info.unit_ids.control_interface,
         );
-        let control = nusb::transfer::Control {
+        let control = nusb::transfer::ControlOut {
             control_type: nusb::transfer::ControlType::Class,
             recipient: nusb::transfer::Recipient::Interface,
             request: hdr.b_request,
             value: hdr.w_value,
             index: hdr.w_index,
+            data: payload,
         };
         if let Some(iface) = &self.interface {
             iface
-                .control_out_blocking(control, payload, self.timeout)
-                .map(|_| ())
+                .control_out(control, self.timeout)
+                .wait()
                 .map_err(|e| TransportError::Usb(e.to_string()))
         } else {
             #[cfg(not(target_os = "windows"))]
             if let Some(dev) = &self.device {
                 return dev
-                    .control_out_blocking(control, payload, self.timeout)
-                    .map(|_| ())
+                    .control_out(control, self.timeout)
+                    .wait()
                     .map_err(|e| TransportError::Usb(e.to_string()));
             }
             Err(TransportError::Usb(
@@ -650,33 +704,29 @@ impl UvcControlTransport for NusbTransport {
             unit_id,
             self.info.unit_ids.control_interface,
         );
-        let mut buf = vec![0u8; actual_len];
-        let control = nusb::transfer::Control {
+        let control = nusb::transfer::ControlIn {
             control_type: nusb::transfer::ControlType::Class,
             recipient: nusb::transfer::Recipient::Interface,
             request: hdr.b_request,
             value: hdr.w_value,
             index: hdr.w_index,
+            length: u16::try_from(actual_len)
+                .map_err(|_| TransportError::Usb("UVC read length exceeds 65535 bytes".into()))?,
         };
-        let n = if let Some(iface) = &self.interface {
-            iface
-                .control_in_blocking(control, &mut buf, self.timeout)
-                .map_err(|e| TransportError::Usb(e.to_string()))?
-        } else {
-            #[cfg(not(target_os = "windows"))]
-            if let Some(dev) = &self.device {
-                let n = dev
-                    .control_in_blocking(control, &mut buf, self.timeout)
-                    .map_err(|e| TransportError::Usb(e.to_string()))?;
-                buf.truncate(n);
-                return Ok(buf);
-            }
-            return Err(TransportError::Usb(
-                "UVC control transfer failed".to_string(),
-            ));
-        };
-        buf.truncate(n);
-        Ok(buf)
+        if let Some(iface) = &self.interface {
+            return iface
+                .control_in(control, self.timeout)
+                .wait()
+                .map_err(|e| TransportError::Usb(e.to_string()));
+        }
+        #[cfg(not(target_os = "windows"))]
+        if let Some(dev) = &self.device {
+            return dev
+                .control_in(control, self.timeout)
+                .wait()
+                .map_err(|e| TransportError::Usb(e.to_string()));
+        }
+        Err(TransportError::Usb("UVC control transfer failed".to_string()))
     }
 }
 

@@ -23,7 +23,9 @@ mod settings;
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
+};
 use open_360_link_protocol::{
     CameraModel, DiscoveredCamera, Insta360CameraController,
     MockCameraTransport, VideoMode, VideoModeAuxData,
@@ -288,30 +290,39 @@ impl Insta360App {
         }
     }
 
-    fn render_preview_area(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &InsTheme) {
+    fn render_preview_area(&mut self, ui: &mut egui::Ui, theme: &InsTheme) {
         let available = ui.available_size();
         let texture = if self.state.preview_open {
-            self.video_engine.render_frame(ctx, &self.state)
+            self.video_engine.render_frame(ui.ctx(), &self.state)
         } else {
             None
         };
-        let aspect = texture.as_ref().map(|texture| {
-            let [width, height] = texture.size();
-            width as f32 / height.max(1) as f32
-        }).unwrap_or(16.0 / 9.0);
+        let aspect = texture
+            .as_ref()
+            .map(|texture| {
+                let [width, height] = texture.resolution();
+                width as f32 / height.max(1) as f32
+            })
+            .unwrap_or(16.0 / 9.0);
         let (stage, _) = ui.allocate_exact_size(available, egui::Sense::hover());
         let video_rect = workspace_controls::fit_frame(stage, aspect);
         let Some(texture) = texture else {
             self.empty_preview(ui, video_rect, theme);
             return;
         };
-        egui::Image::from_texture(&texture).rounding(8.).paint_at(ui, video_rect);
+        egui::Image::from_texture(&texture)
+            .corner_radius(8.)
+            .paint_at(ui, video_rect);
 
         // Mouse interaction response on video rect
         if !self.has_camera_controls() {
             return;
         }
-        let video_response = ui.interact(video_rect, ui.id().with("video_canvas"), egui::Sense::click_and_drag());
+        let video_response = ui.interact(
+            video_rect,
+            ui.scope_id().with("video_canvas"),
+            egui::Sense::click_and_drag(),
+        );
 
         if video_response.hovered() {
             let steps = ui.input(|input| self.state.zoom_wheel.steps(&input.events));
@@ -355,8 +366,9 @@ impl Insta360App {
 
                 ui.painter().rect_stroke(
                     box_rect,
-                    Rounding::same(4.0_f32),
+                    CornerRadius::same(4),
                     Stroke::new(2.0_f32, stroke_color),
+                    StrokeKind::Middle,
                 );
 
                 if video_response.clicked() {
@@ -423,7 +435,7 @@ impl Insta360App {
                 let handle_rect = Rect::from_center_size(p, Vec2::new(16.0_f32, 16.0_f32));
                 let handle_resp = ui.interact(
                     handle_rect,
-                    ui.id().with(("wb_corner", i)),
+                    ui.scope_id().with(("wb_corner", i)),
                     egui::Sense::drag(),
                 );
 
@@ -442,10 +454,19 @@ impl Insta360App {
                 Pos2::new(video_rect.center().x, video_rect.max.y - 32.0_f32),
                 Vec2::new(320.0_f32, 38.0_f32),
             );
-            ui.painter().rect_filled(pill_rect, Rounding::same(19.0_f32), Color32::from_rgba_unmultiplied(20, 26, 36, 230));
-            ui.painter().rect_stroke(pill_rect, Rounding::same(19.0_f32), Stroke::new(1.0_f32, theme.border01));
+            ui.painter().rect_filled(
+                pill_rect,
+                CornerRadius::same(19),
+                Color32::from_rgba_unmultiplied(20, 26, 36, 230),
+            );
+            ui.painter().rect_stroke(
+                pill_rect,
+                CornerRadius::same(19),
+                Stroke::new(1.0_f32, theme.border01),
+                StrokeKind::Middle,
+            );
 
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(pill_rect), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(pill_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     if ui.button("Rescan").clicked() {
                         self.state.whiteboard_corners = [
@@ -483,8 +504,17 @@ impl Insta360App {
                     Pos2::new(video_rect.min.x + norm_x_max * video_rect.width(), video_rect.min.y + norm_y_max * video_rect.height()),
                 );
 
-                ui.painter().rect_filled(z_rect, Rounding::same(4.0_f32), Color32::from_rgba_unmultiplied(239, 68, 68, 60));
-                ui.painter().rect_stroke(z_rect, Rounding::same(4.0_f32), Stroke::new(1.5_f32, Color32::from_rgb(239, 68, 68)));
+                ui.painter().rect_filled(
+                    z_rect,
+                    CornerRadius::same(4),
+                    Color32::from_rgba_unmultiplied(239, 68, 68, 60),
+                );
+                ui.painter().rect_stroke(
+                    z_rect,
+                    CornerRadius::same(4),
+                    Stroke::new(1.5_f32, Color32::from_rgb(239, 68, 68)),
+                    StrokeKind::Middle,
+                );
                 ui.painter().text(
                     z_rect.center(),
                     Align2::CENTER_CENTER,
@@ -499,10 +529,19 @@ impl Insta360App {
                 Pos2::new(video_rect.center().x, video_rect.min.y + 32.0_f32),
                 Vec2::new((video_rect.width() * 0.85_f32).min(540.0_f32), 44.0_f32),
             );
-            ui.painter().rect_filled(header_rect, Rounding::same(8.0_f32), Color32::from_rgba_unmultiplied(20, 26, 36, 235));
-            ui.painter().rect_stroke(header_rect, Rounding::same(8.0_f32), Stroke::new(1.0_f32, theme.border01));
+            ui.painter().rect_filled(
+                header_rect,
+                CornerRadius::same(8),
+                Color32::from_rgba_unmultiplied(20, 26, 36, 235),
+            );
+            ui.painter().rect_stroke(
+                header_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0_f32, theme.border01),
+                StrokeKind::Middle,
+            );
 
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header_rect), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new("Pause-Track Areas").strong().color(theme.text01));
                     ui.separator();
@@ -617,7 +656,7 @@ impl Insta360App {
 }
 
 impl eframe::App for Insta360App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_discovery(ctx);
         // Keep capture resolution and frame rate synced with selected format preset
         let (target_w, target_h) = self.state.format_preset.dimensions();
@@ -753,24 +792,27 @@ impl eframe::App for Insta360App {
                 }
             }
         }
+    }
 
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root_ui.ctx();
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.state.show_preferences = true;
         }
         let theme = self.state.appearance.palette(ctx);
 
         match self.state.ui_mode {
-            UiMode::MainWindow => self.render_workspace(ctx, &theme),
+            UiMode::MainWindow => self.render_workspace(root_ui, &theme),
             UiMode::Toolbar => {
                 // Compact Floating Toolbar Mode (Toolbar.qml)
-                self.render_toolbar_mode(ctx, &theme);
+                self.render_toolbar_mode(root_ui, &theme);
             }
         }
 
         if !self.state.show_preferences {
-            self.render_notice(ctx, &theme);
+            self.render_notice(root_ui.ctx(), &theme);
         }
-        self.render_modals(ctx, &theme);
+        self.render_modals(root_ui.ctx(), &theme);
     }
 }
 

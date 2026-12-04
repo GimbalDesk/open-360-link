@@ -7,7 +7,7 @@ A cross-platform webcam controller suite built in Rust. It runs on **Linux**, **
 | Preview format | Click the format below the preview. Choosing a ratio, resolution, or frame rate applies it immediately. The picker stays open for further changes. Press Escape or click outside to close it. |
 | macOS preview startup | With 16:9 selected, the app requests a supported landscape resolution and frame rate before starting capture. Select 9:16 for portrait. |
 | Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
-| App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. |
+| App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. On macOS, the icon you choose in **General** appears in the Dock and Command-Tab while the app runs. Finder displays Orbit Lens. |
 
 ### macOS time to first live frame
 
@@ -43,9 +43,9 @@ The Windows and Linux archives include the CLI and server. For those tools on ma
 
 The Linux binaries are built on Ubuntu 24.04. If your distribution has an older glibc than the binary requires, [build from source](#building-from-source).
 
-The macOS app has an ad-hoc signature. macOS may ask you to approve it on first launch because Apple hasn't notarized it. [Apple's Gatekeeper guidance](https://support.apple.com/en-us/102445)
+If macOS says **“Open 360 Link” Not Opened**, follow the [first-launch steps](#first-launch-on-macos).
 
-Before the first release, or to try a newer Mac preview, sign in to GitHub and download the `open-360-link-macos-arm64` or `open-360-link-macos-x86_64` artifact from a successful [preview build](https://github.com/GimbalDesk/open-360-link/actions/workflows/test.yaml). Unzip the artifact to find the disk image.
+To try a newer Mac preview, sign in to GitHub and download the `open-360-link-macos-arm64` or `open-360-link-macos-x86_64` artifact from a successful [preview build](https://github.com/GimbalDesk/open-360-link/actions/workflows/test.yaml). Unzip the artifact to find the disk image.
 
 **Homebrew on macOS.** When the tap publishes a bottle for your Mac, these commands install the prebuilt app, CLI, server, and FFmpeg and launch the app. [Available bottles](https://github.com/GimbalDesk/homebrew-tap/releases)
 
@@ -55,6 +55,23 @@ open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
 ```
 
 Connect your Link by USB and select **Manual**. Drag a point in the preview to reframe it, or use the arrows under **Framing**. Scroll over the image or use **+** and **−** to zoom. Pause the preview to release the video stream for another app.
+
+### First launch on macOS
+
+The Mac release is ad-hoc signed and hasn’t been notarized by Apple, so macOS can block the first launch. If you trust the copy you downloaded from the project’s GitHub Releases page, you can approve this app individually. [Open 360 Link releases](https://github.com/GimbalDesk/open-360-link/releases) · [Apple’s Gatekeeper guide](https://support.apple.com/en-us/102445)
+
+1. In **Finder → Applications**, double-click **Open 360 Link**. If the **“Open 360 Link” Not Opened** alert appears, click **Done** to keep the app.
+2. Open **System Settings → Privacy & Security** and scroll to **Security**. Beside the message that **Open 360 Link** was blocked, click **Open Anyway**.
+3. In the **Open “Open 360 Link”?** dialog, click **Open Anyway** (or **Open**, depending on your macOS version). Authenticate if prompted. macOS remembers this approval for subsequent launches.
+
+<details>
+<summary>Show the three macOS dialogs</summary>
+
+<p><img src="docs/macos/first-launch-blocked.webp" width="320" alt="First-launch alert with Done and Move to Bin buttons"></p>
+<p><img src="docs/macos/first-launch-settings.webp" width="680" alt="Privacy &amp; Security showing Open Anyway next to the blocked Open 360 Link app"></p>
+<p><img src="docs/macos/first-launch-confirm.webp" width="320" alt="Final confirmation dialog with Open Anyway between Move to Bin and Done"></p>
+
+</details>
 
 ### Save a position
 

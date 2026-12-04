@@ -246,6 +246,9 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
         }
     });
     ui.add_space(14.0);
+    #[cfg(target_os = "macos")]
+    heading(ui, "Dock icon", theme);
+    #[cfg(not(target_os = "macos"))]
     heading(ui, "App icon", theme);
     let width = ((ui.available_width() - 8.0) / 2.0).min(148.0);
     ui.horizontal_wrapped(|ui| {
@@ -268,9 +271,11 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
     });
     #[cfg(target_os = "macos")]
     ui.label(
-        RichText::new("Shown in the Dock while the app is running.")
-            .small()
-            .color(theme.text02),
+        RichText::new(
+            "Shown in the Dock and Command-Tab while the app runs. Finder uses Orbit Lens.",
+        )
+        .small()
+        .color(theme.text02),
     );
     ui.add_space(12.0);
     ui.separator();

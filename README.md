@@ -23,12 +23,14 @@ Apple hasn’t notarized Open 360 Link, so macOS may block the first launch. If 
 
 ### Package manager options
 
-**macOS — Homebrew.** The project tap currently builds the development version from `master` and installs the app, CLI, server, and FFmpeg. For the prebuilt release, use the DMG above. [GimbalDesk Homebrew tap](https://github.com/GimbalDesk/homebrew-tap)
+**macOS — Homebrew.** The tap installs the prebuilt app, CLI, and server for your Mac. On Apple Silicon it also installs FFmpeg. On Intel, install FFmpeg separately if you want to record MP4 video. [GimbalDesk Homebrew tap](https://github.com/GimbalDesk/homebrew-tap)
 
 ```sh
-brew install --HEAD gimbaldesk/tap/open-360-link
+brew install gimbaldesk/tap/open-360-link
 open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
 ```
+
+Run `brew upgrade gimbaldesk/tap/open-360-link` to update. To install a specific release, use its versioned formula, for example `brew install gimbaldesk/tap/open-360-link@1.0.0`.
 
 **Windows — Scoop or WinGet.** Install the controller from the ZIP above. To add FFmpeg, run `scoop install ffmpeg` or `winget install --id Gyan.FFmpeg --exact` in PowerShell.
 
@@ -73,7 +75,7 @@ Median time from process launch to the first visible camera frame on macOS 15.7.
 | GimbalDesk ([measured build](https://github.com/GimbalDesk/open-360-link/commit/615b49653916e4a45fe0e2321b6e2dff177e3079), Apple Silicon) | **9.62 MiB** | **4.31 MiB** `.dmg` |
 | Insta360 Link Controller 2.2.5 build 25 (Apple Silicon and Intel) | **1,191.3 MiB** | [736.7 MiB `.pkg`](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg) |
 
-Installed size is the sum of regular files inside each `.app`. The measured GimbalDesk disk image contains only the desktop app. The Homebrew package also installs the CLI, server, and FFmpeg.
+Installed size is the sum of regular files inside each `.app`. The measured GimbalDesk disk image contains only the desktop app. Homebrew also installs the CLI and server.
 
 ## Workspace Crates
 

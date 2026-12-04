@@ -1,0 +1,20 @@
+name: Update Homebrew after publication
+
+on:
+  release:
+    types:
+      - published
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Start the Homebrew tap update
+    if: github.repository == 'GimbalDesk/open-360-link' && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Send the published version to the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh workflow run macos.yaml --repo GimbalDesk/homebrew-tap --ref master -f "version=${RELEASE_TAG#v}"

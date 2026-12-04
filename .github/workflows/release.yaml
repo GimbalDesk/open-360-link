@@ -82,7 +82,7 @@ jobs:
         env:
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/find-built-release.py
+        run: bash scripts/ci/find-built-release.sh
 
   build:
     needs:

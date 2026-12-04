@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-output=$(mktemp)
-trap 'rm -f "$output"' EXIT
+scripts=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+output="$tmp/output"
 export GITHUB_OUTPUT="$output" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/master
 for version in 0.1.0 1.0.0 v1.0.0 12.30.405; do
   : > "$output"
@@ -38,3 +40,26 @@ for version in '' 1.0 01.0.0 1.00.0 1.0.01 1.0.0-rc.1 1.0.0+build; do
     exit 1
   fi
 done
+
+# A manual retry on a newer master must stage the original tagged commit.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git init -q -b master "$tmp/repo"
+cd "$tmp/repo"
+git config user.name "Release test"
+git config user.email "ci@example.invalid"
+git remote add origin .
+git commit -qm release --allow-empty
+original=$(git rev-parse HEAD)
+git tag -a v1.0.0 -m release
+git commit -qm next --allow-empty
+git update-ref refs/remotes/origin/master HEAD
+
+export TAG=v1.0.0
+: > "$output"
+bash "$scripts/resolve-release-source.sh"
+diff -u <(printf 'source_sha=%s\ncreate_tag=false\n' "$original") "$output"
+SOURCE_SHA="$original" bash "$scripts/ensure-release-tag.sh"
+if SOURCE_SHA=$(git rev-parse HEAD) bash "$scripts/ensure-release-tag.sh" 2>/dev/null; then
+  echo "Accepted a tag pointing to a different commit" >&2
+  exit 1
+fi

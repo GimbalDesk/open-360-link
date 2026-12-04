@@ -18,8 +18,8 @@ def manifest(checksums):
     return "".join(f"{digest}  {name}\n" for name, digest in checksums.items())
 
 
-def release(digests, *, draft=False, immutable=False, prerelease=False, release_id=42):
-    return {"databaseId": release_id, "tagName": TAG, "isDraft": draft, "isImmutable": immutable, "isPrerelease": prerelease,
+def release(digests, *, draft=False, prerelease=False, release_id=42):
+    return {"databaseId": release_id, "tagName": TAG, "isDraft": draft, "isPrerelease": prerelease,
             "assets": [{"name": name, "state": "uploaded", "digest": f"sha256:{digest}"}
                        for name, digest in digests.items()]}
 
@@ -61,8 +61,7 @@ class StageDraftTests(unittest.TestCase):
 
     def test_repeat_build_keeps_complete_draft_or_published_release(self):
         previous = {**CHECKSUMS, "arm.dmg": "a" * 64}
-        for state in (release(complete(previous), draft=True), release(complete(previous)),
-                      release(complete(previous), immutable=True)):
+        for state in (release(complete(previous), draft=True), release(complete(previous))):
             with self.subTest(state=state):
                 self.assertEqual(self.run_stage([state]), [])
 
@@ -74,19 +73,16 @@ class StageDraftTests(unittest.TestCase):
         all_files = complete(dict.fromkeys(names, "a" * 64))
         for state, expected in ((None, False), (release(all_files, draft=True), True),
                                 (release({}, draft=True), False),
-                                (release(all_files, immutable=True), True)):
+                                (release(all_files), True)):
             with self.subTest(state=state), patch.object(publisher, "release_info", return_value=state):
                 self.assertEqual(publisher.already_complete(REPO, TAG), expected)
-        for immutable in (False, True):
-            with self.subTest(immutable=immutable), patch.object(
-                publisher, "release_info", return_value=release({}, immutable=immutable)
-            ), self.assertRaisesRegex(SystemExit, "Published release .* missing"):
+        with patch.object(publisher, "release_info", return_value=release({})):
+            with self.assertRaisesRegex(SystemExit, "Published release .* missing"):
                 publisher.already_complete(REPO, TAG)
 
     def test_refuse_to_modify_incomplete_public_release_or_conflicting_draft(self):
         for state, error in (
             (release({}), "Published release .* missing"),
-            (release({}, immutable=True), "Published release .* missing"),
             (release({}, prerelease=True, draft=True), "Expected a stable release"),
             (release({"arm.dmg": "a" * 64}, draft=True), "already exists with different bytes"),
             (release({publisher.MANIFEST: "b" * 64}, draft=True), "checksum manifest inconsistent"),

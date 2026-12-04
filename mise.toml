@@ -25,6 +25,10 @@ run = "cargo build --release --workspace"
 description = "Run camera-free workspace tests"
 run = "cargo test --locked --workspace"
 
+[tasks.format-python]
+description = "Format Python files with Black"
+run = "python3 -m black ."
+
 [tasks.package-release]
 description = "Build and package release binaries for a target (usage: mise run package-release [target] [version])"
 run = "bash scripts/ci/package-release.sh"

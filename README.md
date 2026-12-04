@@ -58,20 +58,7 @@ Connect your Link by USB and select **Manual**. Drag a point in the preview to r
 
 ### First launch on macOS
 
-The Mac release is ad-hoc signed and hasn’t been notarized by Apple, so macOS can block the first launch. If you trust the copy you downloaded from the project’s GitHub Releases page, you can approve this app individually. [Open 360 Link releases](https://github.com/GimbalDesk/open-360-link/releases) · [Apple’s Gatekeeper guide](https://support.apple.com/en-us/102445)
-
-1. In **Finder → Applications**, double-click **Open 360 Link**. If the **“Open 360 Link” Not Opened** alert appears, click **Done** to keep the app.
-2. Open **System Settings → Privacy & Security** and scroll to **Security**. Beside the message that **Open 360 Link** was blocked, click **Open Anyway**.
-3. In the **Open “Open 360 Link”?** dialog, click **Open Anyway** (or **Open**, depending on your macOS version). Authenticate if prompted. macOS remembers this approval for subsequent launches.
-
-<details>
-<summary>Show the three macOS dialogs</summary>
-
-<p><img src="docs/macos/first-launch-blocked.webp" width="320" alt="First-launch alert with Done and Move to Bin buttons"></p>
-<p><img src="docs/macos/first-launch-settings.webp" width="680" alt="Privacy &amp; Security showing Open Anyway next to the blocked Open 360 Link app"></p>
-<p><img src="docs/macos/first-launch-confirm.webp" width="320" alt="Final confirmation dialog with Open Anyway between Move to Bin and Done"></p>
-
-</details>
+Apple hasn’t notarized Open 360 Link, so macOS may block the first launch. If you trust your download from the project’s GitHub Releases page, click **Done** in the alert. Go to **System Settings → Privacy & Security**, scroll to **Security**, click **Open Anyway** beside **Open 360 Link**, and confirm. [Apple’s Gatekeeper guide](https://support.apple.com/en-us/102445)
 
 ### Save a position
 

@@ -1,0 +1,58 @@
+name: Prepare shared Cargo sources
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit containing the Cargo workspace to build
+        required: true
+        type: string
+    outputs:
+      artifact:
+        description: Artifact containing the locked Cargo registry sources
+        value: ${{ jobs.prepare.outputs.artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: workflow
+          persist-credentials: false
+      - name: Restore locked crate archive
+        id: cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/cargo-sources.tar.gz
+          key: cargo-sources-v1-${{ hashFiles('source/Cargo.lock', 'source/**/Cargo.toml', 'workflow/scripts/ci/prepare-cargo-sources.sh') }}
+      - name: Download locked dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: source
+        run: bash ../workflow/scripts/ci/prepare-cargo-sources.sh
+      - name: Cache crate archive for subsequent runs
+        if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/cargo-sources.tar.gz
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Share crate archive with native builders
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cargo-sources-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cargo-sources.tar.gz
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

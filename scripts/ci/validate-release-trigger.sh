@@ -2,11 +2,7 @@
 set -euo pipefail
 
 case "$GITHUB_EVENT_NAME" in
-  pull_request)
-    package=$(cargo pkgid --locked -p open-360-link-cli)
-    RAW_VER=${package##*[@#]}
-    ;;
-  push|release)
+  push)
     if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
       echo "Choose a version tag such as v1.0.0 (got '$GITHUB_REF')." >&2
       exit 1

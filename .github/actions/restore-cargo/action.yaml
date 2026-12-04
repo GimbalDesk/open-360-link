@@ -1,0 +1,19 @@
+name: Restore locked Cargo sources
+description: Install the prepared registry in an isolated offline Cargo home
+inputs:
+  artifact:
+    description: Artifact ID from the Prepare shared Cargo sources workflow
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        artifact-ids: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/cargo-source-download
+        merge-multiple: true
+    - name: Configure offline Cargo
+      shell: bash
+      env:
+        ACTION_DIRECTORY: ${{ github.action_path }}
+      run: bash "$ACTION_DIRECTORY/restore.sh"

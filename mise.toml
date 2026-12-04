@@ -34,5 +34,5 @@ description = "Build and package release binaries for a target (usage: mise run 
 run = "bash scripts/ci/package-release.sh"
 
 [tasks.trigger-release]
-description = "Trigger a release from the origin repository's master branch (usage: mise run trigger-release 1.0.0)"
+description = "Stage a draft release using the origin repository's master workflow (usage: mise run trigger-release 1.0.0)"
 run = "bash scripts/ci/trigger-release.sh"

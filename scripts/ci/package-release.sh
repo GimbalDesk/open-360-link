@@ -70,5 +70,6 @@ fi
 echo "Verified $archive"
 
 if [[ "$TARGET" == *-apple-darwin ]]; then
-  "$python" scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/${STAGE_NAME}.dmg"
+  "$python" scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/${STAGE_NAME}.dmg" \
+    --prebuilt "$unpacked/open-360-link-gui" "$VERSION"
 fi

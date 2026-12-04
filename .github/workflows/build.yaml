@@ -1,0 +1,202 @@
+name: Build and verify controller downloads
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Exact source commit to build
+        required: true
+        type: string
+      version:
+        description: Numeric workspace version
+        required: true
+        type: string
+      full:
+        description: Package and verify all five platforms
+        required: true
+        type: boolean
+      preview:
+        description: Upload the macOS preview downloads
+        required: true
+        type: boolean
+      intel_fallback:
+        description: Cross-build the Apple Silicon download on Intel
+        default: false
+        type: boolean
+    outputs:
+      artifact_id:
+        description: Verified seven downloads and SHA256SUMS.txt for a full build
+        value: ${{ jobs.verify.outputs.artifact_id }}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    uses: ./.github/workflows/prepare-cargo.yaml
+    with:
+      ref: ${{ inputs.ref }}
+
+  build:
+    name: Build on ${{ matrix.os }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - macos-15
+          - macos-15-intel
+          - windows-2022
+        exclude:
+          - os: ${{ !inputs.full && 'ubuntu-24.04-arm' || 'none' }}
+    runs-on: ${{ matrix.os == 'macos-15' && inputs.intel_fallback && 'macos-15-intel' || matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      RELEASE_VERSION: ${{ inputs.version }}
+      MAC_LABEL: ${{ matrix.os == 'macos-15' && 'macos-arm64' || 'macos-x86_64' }}
+    steps:
+      - name: Check out the workflow helpers
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: workflow
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Check out the source to build
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+          path: source
+          persist-credentials: false
+
+      - name: Install Linux GUI system libraries
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/install-linux-gui-dependencies.sh
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Identify the native Rust target
+        id: host
+        run: echo "target=$(rustc --print host-tuple | tr -d '\r')" >> "$GITHUB_OUTPUT"
+
+      - name: Select the build target
+        env:
+          BUILD_TARGET: ${{ matrix.os == 'macos-15' && 'aarch64-apple-darwin' || steps.host.outputs.target }}
+        run: echo "TARGET=$BUILD_TARGET" >> "$GITHUB_ENV"
+
+      - name: Install the Apple Silicon standard library on Intel
+        if: matrix.os == 'macos-15' && runner.arch == 'X64'
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Restore shared Cargo sources
+        uses: ./workflow/.github/actions/restore-cargo
+        with:
+          artifact: ${{ needs.prepare.outputs.artifact }}
+
+      - name: Restore compiled dependencies for this target and toolchain
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: source
+          shared-key: release-${{ matrix.os }}-${{ env.TARGET }}
+          env-vars: ImageOS ImageVersion MACOSX_DEPLOYMENT_TARGET SDKROOT DEVELOPER_DIR
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+          cache-bin: false
+          # The prepare job already supplies these directories on every platform.
+          cache-directories: |
+            !${{ env.CARGO_HOME }}/registry
+            !${{ env.CARGO_HOME }}/git
+
+      - name: Run workspace tests with the packaging profile
+        if: env.TARGET == steps.host.outputs.target
+        run: cargo test --locked --release --workspace --target "$TARGET"
+
+      - name: Cross-compile and link the Apple Silicon tests on Intel
+        if: matrix.os == 'macos-15' && runner.arch == 'X64'
+        run: cargo test --locked --release --workspace --target "$TARGET" --no-run
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        if: runner.os == 'macOS' || (inputs.full && runner.os == 'Windows')
+        with:
+          python-version: "3.13"
+
+      - name: Install disk image packaging tools
+        if: runner.os == 'macOS'
+        run: python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
+
+      - name: Build and verify the release packages
+        if: inputs.full
+        run: bash scripts/ci/package-release.sh "$TARGET" "$RELEASE_VERSION"
+
+      - name: Upload this platform's release packages
+        if: inputs.full
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ matrix.os }}
+          path: source/dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+      - name: Build and verify the preview disk image
+        if: inputs.preview && !inputs.full && runner.os == 'macOS'
+        run: python3 scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/open-360-link-$MAC_LABEL.dmg"
+
+      - name: Reuse the release disk image for the preview
+        if: inputs.preview && inputs.full && runner.os == 'macOS'
+        run: ln "dist/open-360-link-v$RELEASE_VERSION-$MAC_LABEL.dmg" "dist/open-360-link-$MAC_LABEL.dmg"
+
+      - name: Upload the preview download
+        if: inputs.preview && runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: open-360-link-${{ env.MAC_LABEL }}
+          path: source/dist/open-360-link-${{ env.MAC_LABEL }}.dmg
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  verify:
+    name: Verify the full release download set
+    if: inputs.full
+    needs: build
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Collect downloads from all five platforms
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS.txt
+        working-directory: release-assets
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: bash ../scripts/ci/generate-release-checksums.sh "$RELEASE_VERSION"
+
+      - name: Upload the verified downloads and manifest together
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verified-release-v1-${{ inputs.ref }}
+          path: release-assets/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

@@ -25,5 +25,9 @@ if ! diff -u <(printf '%s\n' "${assets[@]}" | LC_ALL=C sort) <(find . -mindepth 
   echo 'Unexpected files in the release downloads.' >&2
   exit 1
 fi
-sha256sum -- "${assets[@]}" > SHA256SUMS.txt
-sha256sum -c SHA256SUMS.txt
+if [[ "${2:-}" == --verify ]]; then
+  diff -u SHA256SUMS.txt <(sha256sum -- "${assets[@]}")
+else
+  sha256sum -- "${assets[@]}" > SHA256SUMS.txt
+  sha256sum -c SHA256SUMS.txt
+fi

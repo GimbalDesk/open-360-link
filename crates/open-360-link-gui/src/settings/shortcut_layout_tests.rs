@@ -1,11 +1,18 @@
 use super::*;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput};
 
+struct PaintedLabel {
+    text: String,
+    bounds: Rect,
+    clip: Rect,
+    font_size: f32,
+}
+
 struct ControlsPage {
     ctx: Context,
     screen: Rect,
     state: CameraAppState,
-    labels: Vec<(String, Rect, Rect)>,
+    labels: Vec<PaintedLabel>,
 }
 
 impl ControlsPage {
@@ -44,20 +51,25 @@ impl ControlsPage {
             .shapes
             .into_iter()
             .filter_map(|s| match s.shape {
-                egui::Shape::Text(t) => Some((
-                    t.galley.text().to_owned(),
-                    t.visual_bounding_rect(),
-                    s.clip_rect,
-                )),
+                egui::Shape::Text(t) => Some(PaintedLabel {
+                    text: t.galley.text().to_owned(),
+                    bounds: t.visual_bounding_rect(),
+                    clip: s.clip_rect,
+                    font_size: t.galley.job.sections[0].format.font_id.size,
+                }),
                 _ => None,
             })
             .collect();
     }
 
     fn visible(&self, label: &str) -> Option<Rect> {
-        self.labels.iter().find_map(|(text, bounds, clip)| {
-            (text == label && clip.expand(1.0).contains_rect(*bounds)).then_some(*bounds)
-        })
+        self.painted(label).map(|item| item.bounds)
+    }
+
+    fn painted(&self, label: &str) -> Option<&PaintedLabel> {
+        self.labels
+            .iter()
+            .find(|item| item.text == label && item.clip.expand(1.0).contains_rect(item.bounds))
     }
 
     fn label(&self, label: &str) -> Rect {
@@ -90,81 +102,139 @@ impl ControlsPage {
         self.frame(Vec::new());
     }
 
-    fn focused(&self, label: &str) -> bool {
+    fn focused_rect(&self) -> Option<Rect> {
         self.ctx
             .memory(|m| m.focused())
             .and_then(|id| self.ctx.read_response(id))
-            .is_some_and(|r| r.rect.contains(self.label(label).center()))
+            .map(|r| r.rect)
+    }
+
+    fn tab_to(&mut self, label: &str) -> Rect {
+        for _ in 0..60 {
+            if let (Some(target), Some(text)) = (self.focused_rect(), self.visible(label)) {
+                if target.contains(text.center()) && target.height() <= text.height() + 40.0 {
+                    return target;
+                }
+            }
+            self.key(Key::Tab);
+            // Let the scroll area reveal this focus target before the next key press.
+            for _ in 0..15 {
+                self.frame(Vec::new());
+            }
+        }
+        panic!("keyboard could not reach {label}");
+    }
+
+    fn open_pan_controls(&mut self) {
+        self.click("Camera & window modes");
+        self.click("Pan, tilt & zoom");
     }
 }
 
 #[test]
-fn shortcut_bindings_align_and_fit_in_wide_and_compact_settings() {
+fn shortcuts_are_readable_in_a_column_close_to_the_actions() {
     for size in [vec2(1160.0, 720.0), vec2(440.0, 650.0)] {
-        let page = ControlsPage::new(size);
-        let mut right_edges = Vec::new();
-        for action in [
-            ShortcutAction::Tracking,
-            ShortcutAction::Whiteboard,
-            ShortcutAction::DeskView,
+        let mut page = ControlsPage::new(size);
+        for actions in [
+            [
+                ShortcutAction::Tracking,
+                ShortcutAction::Whiteboard,
+                ShortcutAction::DeskView,
+            ],
+            [
+                ShortcutAction::GimbalLeft,
+                ShortcutAction::GimbalRight,
+                ShortcutAction::GimbalReset,
+            ],
         ] {
-            let action_label = page.label(action.label());
-            let binding = page
-                .state
-                .shortcut_bindings
-                .get(action)
-                .unwrap()
-                .to_string();
-            let key = page.label(&binding);
+            let mut first_key_x = None;
+            let mut smallest_gap = f32::INFINITY;
+            for action in actions {
+                let name = page.label(action.label());
+                let binding = page
+                    .state
+                    .shortcut_bindings
+                    .get(action)
+                    .unwrap()
+                    .to_string();
+                let key = page
+                    .painted(&binding)
+                    .unwrap_or_else(|| panic!("clipped or missing {binding}"));
+                assert!(key.font_size >= egui::TextStyle::Body.resolve(&page.ctx.style()).size);
+                let gap = key.bounds.left() - name.right();
+                assert!(gap >= 8.0, "{name:?} too close to {binding} at {size}");
+                assert!((name.center().y - key.bounds.center().y).abs() < 3.0);
+                assert!(
+                    (key.bounds.left() - *first_key_x.get_or_insert(key.bounds.left())).abs() < 3.0,
+                    "inconsistent key column for {action:?} at {size}"
+                );
+                smallest_gap = smallest_gap.min(gap);
+            }
+            // The column should track each group's longest label as the window grows.
             assert!(
-                action_label.right() < key.left(),
-                "{action:?} overlaps its key at {size}"
+                smallest_gap < 72.0,
+                "binding column too distant at {size}: {smallest_gap}"
             );
-            assert!((action_label.center().y - key.center().y).abs() < 3.0);
-            right_edges.push(key.right());
+            assert!(page.visible("Clear").is_none());
+            if actions[0] == ShortcutAction::Tracking {
+                page.open_pan_controls();
+            }
         }
-        assert!(
-            right_edges
-                .iter()
-                .all(|edge| (edge - right_edges[0]).abs() < 3.0),
-            "ragged key column at {size}: {right_edges:?}"
-        );
+    }
+}
+
+#[test]
+fn pan_left_edit_controls_stay_spaced_and_keyboard_accessible() {
+    for size in [vec2(1160.0, 720.0), vec2(440.0, 650.0)] {
+        let mut page = ControlsPage::new(size);
+        let action = ShortcutAction::GimbalLeft;
+        let long_binding = serde_json::from_str::<shortcuts::Shortcut>(
+            r#"{"modifiers":{"ctrl":true,"alt":true,"shift":true,"cmd":true},"key":"PageDown"}"#,
+        )
+        .unwrap();
+        page.state
+            .shortcut_bindings
+            .assign(action, long_binding)
+            .unwrap();
+        page.open_pan_controls();
+        let name = page.label(action.label());
+        let custom = long_binding.to_string();
+        let key = page.label(&custom);
+        assert!(key.left() > name.right() || key.top() > name.bottom());
+        page.click(&custom);
+        assert_eq!(page.state.shortcut_capture, Some(action));
+        let row_id = page.ctx.memory(|m| m.focused()).unwrap();
+        let [clear, reset, cancel] = ["Clear", "Reset", "Cancel"].map(|label| {
+            let button = page.tab_to(label);
+            // Scrolling can move both targets when Tab reveals the next button.
+            let row = page.ctx.read_response(row_id).unwrap().rect;
+            button.translate(-row.left_bottom().to_vec2())
+        });
+        for button in [clear, reset, cancel] {
+            assert!(
+                button.width() >= 48.0 && button.height() >= 30.0,
+                "small target: {button:?}"
+            );
+            assert!(button.top() >= 6.0, "{button:?} crowds the binding row");
+        }
+        for (a, b) in [(clear, reset), (reset, cancel)] {
+            assert!(
+                b.left() - a.right() >= 8.0 || b.top() - a.bottom() >= 8.0,
+                "crowded buttons at {size}: {a:?}, {b:?}"
+            );
+        }
+        page.key(Key::Enter);
+        assert!(page.state.shortcut_capture.is_none());
+        assert_eq!(page.state.shortcut_bindings.get(action), Some(long_binding));
+        assert!(page.state.show_preferences);
+        assert!(page.visible("Clear").is_none());
+
+        page.state.shortcut_bindings.unassign(action);
+        page.frame(Vec::new());
+        page.click("Unassigned");
+        page.label("Reset");
         assert!(page.visible("Clear").is_none());
     }
-}
-
-#[test]
-fn keyboard_can_reach_row_actions_after_editing_a_binding() {
-    let mut page = ControlsPage::new(vec2(1160.0, 720.0));
-    let action = ShortcutAction::Tracking;
-    page.click(action.label());
-    assert_eq!(page.state.shortcut_capture, Some(action));
-    page.label("Clear");
-    page.label("Cancel");
-    let mut reached_clear = false;
-    let mut reached_cancel = false;
-    for _ in 0..30 {
-        reached_clear |= page.focused("Clear");
-        reached_cancel = page.focused("Cancel");
-        if reached_clear && reached_cancel {
-            break;
-        }
-        page.key(Key::Tab);
-    }
-    assert!(
-        reached_clear && reached_cancel,
-        "row actions must be reachable during capture"
-    );
-    page.key(Key::Enter);
-    assert!(page.state.shortcut_capture.is_none());
-    assert!(page.state.show_preferences);
-    assert!(page.visible("Clear").is_none());
-
-    page.state.shortcut_bindings.unassign(action);
-    page.frame(Vec::new());
-    page.click("Unassigned");
-    page.label("Reset");
-    assert!(page.visible("Clear").is_none());
 }
 
 #[test]
@@ -191,5 +261,17 @@ fn repeated_actions_stay_hidden_until_their_group_is_opened() {
         ]);
     }
     page.click(action.label());
+    assert_eq!(page.state.shortcut_capture, Some(action));
+}
+
+#[test]
+fn keyboard_only_navigation_reaches_and_reveals_the_last_saved_position() {
+    let mut page = ControlsPage::new(vec2(1160.0, 720.0));
+    let action = ShortcutAction::PresetPosition10;
+    page.tab_to("Saved positions");
+    page.key(Key::Enter);
+    assert!(page.visible(action.label()).is_none());
+    page.tab_to(action.label());
+    page.key(Key::Space);
     assert_eq!(page.state.shortcut_capture, Some(action));
 }

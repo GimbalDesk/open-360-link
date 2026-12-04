@@ -8,6 +8,14 @@ use crate::{shortcut_actions::ShortcutAction, shortcuts, state::CameraAppState, 
 
 use ShortcutAction::*;
 
+const LABEL_INSET: f32 = 24.0;
+const END_INSET: f32 = 12.0;
+const COLUMN_GAP: f32 = 16.0;
+const LABEL_SIZE: f32 = 15.0;
+const EDIT_BUTTON_WIDTH: f32 = 64.0;
+const EDIT_BUTTON_HEIGHT: f32 = 34.0;
+const EDIT_BUTTON_GAP: f32 = 12.0;
+
 const GROUPS: &[(&str, &[ShortcutAction])] = &[
     (
         "Camera & window modes",
@@ -55,7 +63,17 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
             let customized = ShortcutAction::ALL
                 .iter()
                 .any(|&a| state.shortcut_bindings.is_custom(a));
-            let reset = ui.add_enabled(customized, Button::new("Reset all").frame(false));
+            let reset = Button::new("Reset all")
+                .min_size(vec2(64.0, 32.0))
+                .frame(false)
+                // egui 0.29 registers a disabled button for Tab, then drops its focus.
+                .sense(if customized {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                });
+            let reset = ui.add_enabled(customized, reset);
+            reveal_focus(&reset);
             if reset
                 .on_hover_text("Restore every camera shortcut to its default")
                 .clicked()
@@ -71,11 +89,17 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
     #[cfg(target_os = "macos")]
     {
         let mut enabled = state.shortcut_bindings.background_enabled();
-        if ui
-            .checkbox(&mut enabled, "Allow shortcuts in the background")
-            .on_hover_text("Use camera shortcuts while another app is active.")
-            .changed()
-        {
+        let changed = ui
+            .scope(|ui| {
+                ui.spacing_mut().interact_size.y = 32.0;
+                let toggle = ui.checkbox(&mut enabled, "Allow shortcuts in the background");
+                reveal_focus(&toggle);
+                toggle
+                    .on_hover_text("Use camera shortcuts while another app is active.")
+                    .changed()
+            })
+            .inner;
+        if changed {
             let mut bindings = state.shortcut_bindings.clone();
             bindings.set_background_enabled(enabled);
             save_shortcuts(ui.ctx(), state, bindings, None);
@@ -107,8 +131,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
                     })
                     .count();
                 if disclosure(ui, label, index == 0, issues, theme) {
+                    let column = label_column(ui, actions.iter().map(|action| action.label()));
                     for &action in actions {
-                        ui.push_id(action, |ui| binding_row(ui, state, action, theme));
+                        ui.push_id(action, |ui| binding_row(ui, state, action, column, theme));
                     }
                     ui.add_space(4.0);
                 } else if state
@@ -158,15 +183,19 @@ fn disclosure(
     });
     let warning_width = warning.as_ref().map_or(0.0, |text| text.size().x + 8.0);
     let width = ui.available_width();
-    let title =
-        egui::WidgetText::from(RichText::new(label).size(14.0).strong().color(theme.text01))
-            .into_galley(
-                ui,
-                Some(egui::TextWrapMode::Wrap),
-                (width - 36.0 - warning_width).max(1.0),
-                egui::TextStyle::Button,
-            );
-    let (_, rect) = ui.allocate_space(vec2(width, (title.size().y + 8.0).max(35.0)));
+    let title = egui::WidgetText::from(
+        RichText::new(label)
+            .size(LABEL_SIZE)
+            .strong()
+            .color(theme.text01),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        (width - 36.0 - warning_width).max(1.0),
+        egui::TextStyle::Button,
+    );
+    let (_, rect) = ui.allocate_space(vec2(width, (title.size().y + 10.0).max(38.0)));
     let response = ui.interact(rect, id, Sense::click());
     if response.clicked() {
         state.toggle(ui);
@@ -210,6 +239,7 @@ fn disclosure(
 }
 
 fn row_background(ui: &Ui, response: &Response, theme: &InsTheme) {
+    reveal_focus(response);
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(response.rect, 5.0, theme.bg03);
     }
@@ -222,7 +252,42 @@ fn row_background(ui: &Ui, response: &Response, theme: &InsTheme) {
     }
 }
 
-fn binding_row(ui: &mut Ui, state: &mut CameraAppState, action: ShortcutAction, theme: &InsTheme) {
+fn reveal_focus(response: &Response) {
+    if response.gained_focus()
+        && !response
+            .ctx
+            .input(|input| input.pointer.any_down() || input.pointer.any_released())
+    {
+        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
+}
+
+fn label_column<'a>(ui: &Ui, labels: impl Iterator<Item = &'a str>) -> f32 {
+    let column_space = (ui.available_width() - LABEL_INSET - END_INSET - COLUMN_GAP).max(2.0);
+    labels
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(
+                    label.to_owned(),
+                    FontId::proportional(LABEL_SIZE),
+                    ui.visuals().text_color(),
+                )
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max)
+        .ceil()
+        // Reserve room for common bindings and wrap longer chords on compact screens.
+        .min((column_space - 108.0).max(column_space * 0.45))
+}
+
+fn binding_row(
+    ui: &mut Ui,
+    state: &mut CameraAppState,
+    action: ShortcutAction,
+    column: f32,
+    theme: &InsTheme,
+) {
     let active = state.shortcut_capture == Some(action);
     let binding = state.shortcut_bindings.get(action);
     let value = if active {
@@ -231,6 +296,7 @@ fn binding_row(ui: &mut Ui, state: &mut CameraAppState, action: ShortcutAction, 
         binding.map_or_else(|| "Unassigned".to_owned(), |key| key.to_string())
     };
     let width = ui.available_width();
+    let key_inset = LABEL_INSET + column + COLUMN_GAP;
     let key_color = if active {
         theme.brand_text
     } else {
@@ -238,27 +304,27 @@ fn binding_row(ui: &mut Ui, state: &mut CameraAppState, action: ShortcutAction, 
     };
     let key = ui.painter().layout(
         value.clone(),
-        FontId::proportional(12.0),
+        FontId::proportional(14.0),
         key_color,
-        (width * 0.48 - 18.0).max(1.0),
+        (width - key_inset - END_INSET - 18.0).max(1.0),
     );
-    let chip = key.size() + vec2(14.0, 5.0);
+    let chip = key.size() + vec2(18.0, 8.0);
     let label = ui.painter().layout(
         action.label().into(),
-        FontId::proportional(14.0),
+        FontId::proportional(LABEL_SIZE),
         theme.text02,
-        (width - chip.x - 42.0).max(1.0),
+        column,
     );
     let (rect, response) = ui.allocate_exact_size(
-        vec2(width, (label.size().y + 8.0).max(chip.y + 8.0).max(30.0)),
+        vec2(width, (label.size().y + 12.0).max(chip.y + 10.0).max(40.0)),
         Sense::click(),
     );
     let title = format!("Change shortcut for {}", action.label());
     response
         .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{title}, {value}")));
     row_background(ui, &response, theme);
-    let chip = Rect::from_center_size(
-        pos2(rect.right() - 10.0 - chip.x / 2.0, rect.center().y),
+    let chip = Rect::from_min_size(
+        pos2(rect.left() + key_inset, rect.center().y - chip.y / 2.0),
         chip,
     );
     let fill = if active {
@@ -276,7 +342,10 @@ fn binding_row(ui: &mut Ui, state: &mut CameraAppState, action: ShortcutAction, 
     ui.painter()
         .galley(chip.center() - key.size() / 2.0, key, key_color);
     ui.painter().galley(
-        pos2(rect.left() + 24.0, rect.center().y - label.size().y / 2.0),
+        pos2(
+            rect.left() + LABEL_INSET,
+            rect.center().y - label.size().y / 2.0,
+        ),
         label,
         theme.text02,
     );
@@ -287,35 +356,61 @@ fn binding_row(ui: &mut Ui, state: &mut CameraAppState, action: ShortcutAction, 
         response.request_focus();
     }
     if active {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(20.0);
-            if binding.is_some() && ui.button("Clear").clicked() {
-                let mut next = state.shortcut_bindings.clone();
-                next.unassign(action);
-                if save_shortcuts(ui.ctx(), state, next, Some(action)) {
-                    state.shortcut_capture = None;
-                }
-            }
-            if state.shortcut_bindings.is_custom(action) && ui.button("Reset").clicked() {
-                let mut next = state.shortcut_bindings.clone();
-                match next.reset_action(action) {
-                    Ok(()) => {
+        let custom = state.shortcut_bindings.is_custom(action);
+        let button_count = 1 + usize::from(binding.is_some()) + usize::from(custom);
+        let buttons_width =
+            button_count as f32 * EDIT_BUTTON_WIDTH + (button_count - 1) as f32 * EDIT_BUTTON_GAP;
+        let indent = if width - key_inset - END_INSET >= buttons_width {
+            key_inset
+        } else {
+            LABEL_INSET
+        };
+        Frame::none()
+            .inner_margin(egui::Margin {
+                left: indent,
+                right: END_INSET,
+                top: 8.0,
+                bottom: 12.0,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(EDIT_BUTTON_GAP, EDIT_BUTTON_GAP);
+                ui.spacing_mut().interact_size.y = EDIT_BUTTON_HEIGHT;
+                ui.horizontal_wrapped(|ui| {
+                    let button = |ui: &mut Ui, label| {
+                        let response = ui.add(
+                            Button::new(RichText::new(label).size(14.0))
+                                .min_size(vec2(EDIT_BUTTON_WIDTH, EDIT_BUTTON_HEIGHT)),
+                        );
+                        reveal_focus(&response);
+                        response.clicked()
+                    };
+                    if binding.is_some() && button(ui, "Clear") {
+                        let mut next = state.shortcut_bindings.clone();
+                        next.unassign(action);
                         if save_shortcuts(ui.ctx(), state, next, Some(action)) {
                             state.shortcut_capture = None;
                         }
                     }
-                    Err(message) => set_control_notice(ui.ctx(), Some(action), message),
-                }
-            }
-            if ui.button("Cancel").clicked() {
-                state.shortcut_capture = None;
-                clear_notice(ui.ctx());
-            }
-        });
+                    if custom && button(ui, "Reset") {
+                        let mut next = state.shortcut_bindings.clone();
+                        match next.reset_action(action) {
+                            Ok(()) => {
+                                if save_shortcuts(ui.ctx(), state, next, Some(action)) {
+                                    state.shortcut_capture = None;
+                                }
+                            }
+                            Err(message) => set_control_notice(ui.ctx(), Some(action), message),
+                        }
+                    }
+                    if button(ui, "Cancel") {
+                        state.shortcut_capture = None;
+                        clear_notice(ui.ctx());
+                    }
+                });
+            });
         if state.shortcut_capture.is_none() {
             response.request_focus();
         }
-        ui.add_space(3.0);
     }
     notice(ui, Some(action));
     if let Some(issue) = state
@@ -330,24 +425,37 @@ fn binding_row(ui: &mut Ui, state: &mut CameraAppState, action: ShortcutAction, 
 
 fn app_controls(ui: &mut Ui, theme: &InsTheme) {
     let settings = shortcuts::open_settings_label();
-    for (label, value) in [
+    let controls = [
         ("Pan and tilt", "Drag the preview"),
         ("Zoom", "Scroll over the preview"),
         ("Open Settings", &settings),
         ("Close Settings", "Esc"),
         ("Move keyboard focus", "Tab / Shift + Tab"),
         ("Activate a focused control", "Enter or Space"),
-    ] {
-        ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            ui.columns(2, |cols| {
-                cols[0].label(RichText::new(label).color(theme.text02));
-                cols[1].with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(4.0);
+    ];
+    let column = label_column(ui, controls.iter().map(|(label, _)| *label));
+    for (label, value) in controls {
+        Frame::none()
+            .inner_margin(egui::Margin {
+                left: LABEL_INSET,
+                right: END_INSET,
+                top: 7.0,
+                bottom: 7.0,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(column);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(label).size(LABEL_SIZE).color(theme.text02),
+                            )
+                            .wrap(),
+                        );
+                    });
                     ui.add(egui::Label::new(RichText::new(value).color(theme.text02)).wrap());
                 });
             });
-        });
-        ui.add_space(4.0);
     }
 }

@@ -448,6 +448,10 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
         .fixed_pos(screen.min)
         .order(egui::Order::Foreground)
         .movable(false)
+        .sense(Sense {
+            focusable: false,
+            ..Sense::click()
+        })
         .constrain(false)
         .default_size(screen.size())
         .show(ctx, |ui| {

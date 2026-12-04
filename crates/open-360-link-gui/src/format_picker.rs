@@ -1,7 +1,4 @@
-use egui::{
-    popup::{popup_above_or_below_widget, PopupCloseBehavior},
-    vec2, AboveOrBelow, Key, Response, RichText, Ui,
-};
+use egui::{vec2, Key, Popup, PopupCloseBehavior, RectAlign, Response, RichText, StrokeKind, Ui};
 use open_360_link_protocol::CameraModel;
 
 use crate::formats::{CaptureFormat, FormatCatalog};
@@ -18,14 +15,14 @@ impl Insta360App {
         };
         let requested = self.state.format_preset;
         let id = ui.make_persistent_id("preview.format");
-        let was_open = ui.memory(|m| m.is_popup_open(id));
+        let was_open = Popup::is_id_open(ui.ctx(), id);
         let button = format_button(ui, live.unwrap_or(requested), was_open);
         if button.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(id));
+            Popup::toggle_id(ui.ctx(), id);
         } else if was_open && !ui.is_enabled() {
-            ui.memory_mut(|m| m.close_popup());
+            Popup::close_id(ui.ctx(), id);
         }
-        if !ui.memory(|m| m.is_popup_open(id)) {
+        if !Popup::is_id_open(ui.ctx(), id) {
             return;
         }
 
@@ -46,7 +43,7 @@ impl Insta360App {
             match session {
                 Some(session) if session.source == source && session.hdr == hdr => session,
                 _ => {
-                    ui.memory_mut(|m| m.close_popup());
+                    Popup::close_id(ui.ctx(), id);
                     button.request_focus();
                     return;
                 }
@@ -54,16 +51,16 @@ impl Insta360App {
         };
         let popup_height = || ui.memory(|m| m.area_rect(id).map(|rect| rect.height()));
         let previous_height = popup_height();
-        let selected = popup_above_or_below_widget(
-            ui,
-            id,
-            &button,
-            AboveOrBelow::Above,
-            PopupCloseBehavior::CloseOnClickOutside,
-            |ui| {
+        let selected = Popup::from_response(&button)
+            .id(id)
+            .open_memory(None)
+            .align(RectAlign::TOP_START)
+            .align_alternatives(&[])
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
                 ui.set_width(320.);
                 // Give a newly loaded catalog room to measure its rows in one pass.
-                let space_above = button.rect.top() - ui.ctx().screen_rect().top();
+                let space_above = button.rect.top() - ui.ctx().content_rect().top();
                 ui.set_max_height(space_above);
                 if self.video_engine.format_catalog_pending() {
                     ui.label("Reading camera formats…");
@@ -78,9 +75,8 @@ impl Insta360App {
                     height,
                     &mut session,
                 )
-            },
-        )
-        .flatten();
+            })
+            .and_then(|response| response.inner);
 
         // A press that began while the popup was hidden still has an egui widget ID.
         // Ignore its release even if the row has appeared in the meantime.
@@ -127,9 +123,8 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
     };
     let label = format!("{compact} {}fps", current.fps);
     let (rect, response) = ui.allocate_exact_size(vec2(118., 30.), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), &label)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &label));
     let visuals = ui.style().interact(&response);
     let ink = visuals.fg_stroke.color;
     let border = if open || response.has_focus() {
@@ -137,7 +132,8 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
     } else {
         visuals.bg_stroke
     };
-    ui.painter().rect(rect, 6., visuals.weak_bg_fill, border);
+    ui.painter()
+        .rect(rect, 6., visuals.weak_bg_fill, border, StrokeKind::Middle);
     ui.painter().text(
         rect.left_center() + vec2(8., 0.),
         egui::Align2::LEFT_CENTER,
@@ -260,10 +256,10 @@ fn columns(
     selected
 }
 
-fn choice(ui: &mut Ui, selected: bool, label: impl Into<egui::WidgetText>) -> Response {
+fn choice<'a>(ui: &mut Ui, selected: bool, label: impl egui::IntoAtoms<'a>) -> Response {
     let response = ui.add_sized(
         vec2(ui.available_width(), 27.),
-        egui::SelectableLabel::new(selected, label),
+        egui::Button::selectable(selected, label),
     );
     if response.clicked() {
         response.request_focus();

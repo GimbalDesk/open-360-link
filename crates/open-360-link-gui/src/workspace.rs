@@ -1,4 +1,4 @@
-use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Ui, Vec2};
+use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, StrokeKind, Ui, Vec2};
 use open_360_link_protocol::{CameraModel, DiscoveredCamera, VideoMode};
 
 use crate::right_panel::render_right_settings_panel;
@@ -86,7 +86,7 @@ impl Insta360App {
                         if ui
                             .add_enabled(
                                 !self.state.is_recording && self.startup.can_start(),
-                                egui::SelectableLabel::new(selected, name),
+                                egui::Button::selectable(selected, name),
                             )
                             .on_disabled_hover_text(if self.state.is_recording {
                                 "Stop recording to switch cameras"
@@ -111,13 +111,13 @@ impl Insta360App {
                                 .clicked()
                             {
                                 self.switch_to_simulator(model);
-                                ui.close_menu();
+                                ui.close();
                             }
                         }
                     }
                     if ui.button("Refresh cameras").clicked() {
                         self.begin_discovery(ui.ctx());
-                        ui.close_menu();
+                        ui.close();
                     }
                 })
                 .response
@@ -126,11 +126,11 @@ impl Insta360App {
     }
 
     fn app_settings_footer(&mut self, ui: &mut Ui, theme: &InsTheme) {
-        egui::TopBottomPanel::bottom("workspace.preferences")
-            .exact_height(38.0)
-            .frame(Frame::none())
+        egui::Panel::bottom("workspace.preferences")
+            .exact_size(38.0)
+            .frame(Frame::NONE)
             .show_separator_line(false)
-            .show_inside(ui, |ui| {
+            .show(ui, |ui| {
                 ui.painter().hline(
                     ui.max_rect().x_range(),
                     ui.cursor().top(),
@@ -140,18 +140,18 @@ impl Insta360App {
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        ui.is_enabled(),
-                        "App settings",
-                    )
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "App settings")
                 });
                 if response.hovered() || response.has_focus() {
                     ui.painter().rect_filled(rect, 6.0, theme.bg03);
                 }
                 if response.has_focus() {
-                    ui.painter()
-                        .rect_stroke(rect, 6.0, ui.visuals().selection.stroke);
+                    ui.painter().rect_stroke(
+                        rect,
+                        6.0,
+                        ui.visuals().selection.stroke,
+                        StrokeKind::Middle,
+                    );
                 }
                 let icon = Rect::from_center_size(
                     rect.left_center() + Vec2::new(15.0, 0.0),
@@ -171,18 +171,18 @@ impl Insta360App {
             });
     }
 
-    pub(crate) fn render_workspace(&mut self, ctx: &egui::Context, theme: &InsTheme) {
-        let sidebar = (ctx.screen_rect().width() * 0.245).clamp(268., 326.);
-        egui::SidePanel::right("camera.controls")
-            .exact_width(sidebar)
+    pub(crate) fn render_workspace(&mut self, root_ui: &mut Ui, theme: &InsTheme) {
+        let sidebar = (root_ui.max_rect().width() * 0.245).clamp(268., 326.);
+        egui::Panel::right("camera.controls")
+            .exact_size(sidebar)
             .resizable(false)
             .show_separator_line(false)
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(theme.bg02)
-                    .inner_margin(Margin::symmetric(16., 18.)),
+                    .inner_margin(Margin::symmetric(16, 18)),
             )
-            .show(ctx, |ui| {
+            .show(root_ui, |ui| {
                 if self.state.show_preferences {
                     ui.disable();
                 }
@@ -208,7 +208,7 @@ impl Insta360App {
                             )
                             .clicked()
                         {
-                            self.begin_discovery(ctx);
+                            self.begin_discovery(ui.ctx());
                         }
                     }
                     return;
@@ -227,11 +227,11 @@ impl Insta360App {
             });
         egui::CentralPanel::default()
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(theme.bg01)
-                    .inner_margin(Margin::symmetric(20., 16.)),
+                    .inner_margin(Margin::symmetric(20, 16)),
             )
-            .show(ctx, |ui| {
+            .show(root_ui, |ui| {
                 if self.state.show_preferences {
                     ui.disable();
                 }
@@ -294,7 +294,7 @@ impl Insta360App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Compact, "Compact controls").clicked() {
-                            self.enter_compact_mode(ctx);
+                            self.enter_compact_mode(ui.ctx());
                         }
                         if matches!(status, CaptureStatus::Live { .. })
                             && self.has_camera_controls()
@@ -314,7 +314,7 @@ impl Insta360App {
                     Vec2::new(ui.available_width(), height),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        self.render_preview_area(ui, ctx, theme);
+                        self.render_preview_area(ui, theme);
                     },
                 );
                 ui.add_space(5.);
@@ -331,21 +331,21 @@ impl Insta360App {
             return;
         }
         ctx.request_repaint_after(timeout.saturating_sub(since.elapsed()));
-        egui::Area::new(egui::Id::new("workspace.notice"))
+        egui::Area::new(egui::Id::unique("workspace.notice"))
             .anchor(egui::Align2::CENTER_TOP, [0., 8.])
             .interactable(false)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                Frame::none()
+                Frame::NONE
                     .fill(theme.bg02)
                     .stroke(egui::Stroke::new(
                         1.0_f32,
                         if *error { theme.error } else { theme.border02 },
                     ))
-                    .rounding(8.)
-                    .inner_margin(Margin::symmetric(12., 8.))
+                    .corner_radius(8.)
+                    .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
-                        ui.set_max_width(ctx.screen_rect().width().min(480.) - 32.);
+                        ui.set_max_width(ctx.content_rect().width().min(480.) - 32.);
                         ui.label(RichText::new(message).color(theme.text01));
                     });
             });
@@ -440,7 +440,7 @@ impl Insta360App {
                     .min(if show_framing_hint { 186. } else { 154. }),
             ),
         );
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
             ui.vertical_centered(|ui| {
                 let (mark, _) = ui.allocate_exact_size(Vec2::splat(36.), Sense::hover());
                 Icon::Offline.paint(ui.painter(), mark, theme.text03);
@@ -604,7 +604,7 @@ impl Insta360App {
         };
         egui::ComboBox::from_id_salt("framing.mode")
             .width(if wide { 60. } else { 115. })
-            .height((ui.ctx().screen_rect().height() - 70.).clamp(170., 380.))
+            .height((ui.ctx().content_rect().height() - 70.).clamp(170., 380.))
             .selected_text(
                 if wide && !modes.contains(&current) {
                     "More"
@@ -635,7 +635,7 @@ impl Insta360App {
                 }
                 if current == VideoMode::DeskView && ui.button("Adjust desk angle").clicked() {
                     self.state.show_deskview_pitch_pop = true;
-                    ui.close_menu();
+                    ui.close();
                 }
             })
             .response
@@ -674,6 +674,7 @@ mod framing_menu_tests {
     #[test]
     fn original_link_has_no_empty_more_menu_and_keeps_desk_angle_accessible() {
         let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
         let mut app = Insta360App::disconnected(CameraAppState::default());
         let mut footer_has_more = |model, mode| {
             app.controller = Insta360CameraController::new(crate::transport::GuiTransport::Mock(
@@ -681,11 +682,12 @@ mod framing_menu_tests {
             ));
             app.state.ptz_presets.availability = crate::presets::PresetAvailability::Ready;
             app.state.video_mode = mode;
-            let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
                     app.preview_footer(ui, &InsTheme::new(false), &CaptureStatus::Idle, true);
                 });
             });
+            output.textures_delta.clear();
             output.shapes.iter().any(|entry| {
                 matches!(&entry.shape, egui::Shape::Text(text) if text.galley.text() == "More")
             })

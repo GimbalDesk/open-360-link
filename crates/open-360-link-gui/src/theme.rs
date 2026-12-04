@@ -1,5 +1,6 @@
 use egui::{
-    Align, Color32, Context, FontId, Layout, RichText, Rounding, Stroke, Style, Ui, Vec2, Visuals,
+    Align, Color32, Context, CornerRadius, FontData, FontDefinitions, FontId, FontTweak, Layout,
+    RichText, Stroke, Style, Ui, Vec2, Visuals,
 };
 
 /// Workspace surfaces, text and camera-control accents for both appearances.
@@ -81,16 +82,31 @@ impl Default for InsTheme {
 
 /// Install the offline typeface and both palettes once, before creating the first window.
 pub fn configure(ctx: &Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "Inter".into(),
-        egui::FontData::from_static(include_bytes!("../../../assets/fonts/Inter.ttf")),
-    );
-    fonts
-        .families
-        .get_mut(&egui::FontFamily::Proportional)
-        .unwrap()
-        .insert(0, "Inter".into());
+    let mut fonts = FontDefinitions::empty();
+    // Keep egui's proportional fallbacks for names, paths, and platform symbols.
+    let faces = [
+        (
+            "Inter",
+            FontData::from_static(include_bytes!("../../../assets/fonts/Inter.ttf")),
+        ),
+        (
+            "Ubuntu-Light",
+            FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT),
+        ),
+        (
+            "egui-icons",
+            FontData::from_static(epaint_default_fonts::EGUI_ICONS).tweak(FontTweak {
+                scale: 0.9,
+                ..Default::default()
+            }),
+        ),
+    ];
+    for (name, face) in faces {
+        fonts.font_data.insert(name.into(), face.into());
+        for family in fonts.families.values_mut() {
+            family.push(name.into());
+        }
+    }
     ctx.set_fonts(fonts);
     apply_ins_theme(ctx, true);
     apply_ins_theme(ctx, false);
@@ -119,38 +135,38 @@ pub fn apply_ins_theme(ctx: &Context, is_light_mode: bool) -> InsTheme {
     visuals.hyperlink_color = theme.brand_text;
     visuals.window_stroke = Stroke::new(1.0_f32, theme.border01);
 
-    let r6 = Rounding::same(6.0_f32);
-    let r8 = Rounding::same(8.0_f32);
+    let r6 = CornerRadius::same(6);
+    let r8 = CornerRadius::same(8);
 
     visuals.widgets.noninteractive.bg_fill = theme.bg02;
     visuals.widgets.noninteractive.weak_bg_fill = theme.bg02;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, theme.border01);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, theme.text01);
-    visuals.widgets.noninteractive.rounding = r8;
+    visuals.widgets.noninteractive.corner_radius = r8;
 
     visuals.widgets.inactive.bg_fill = theme.bg03;
     visuals.widgets.inactive.weak_bg_fill = theme.bg03;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme.border01);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, theme.text02);
-    visuals.widgets.inactive.rounding = r6;
+    visuals.widgets.inactive.corner_radius = r6;
 
     visuals.widgets.hovered.bg_fill = theme.bg05;
     visuals.widgets.hovered.weak_bg_fill = theme.bg05;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme.brand_green);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, theme.text01);
-    visuals.widgets.hovered.rounding = r6;
+    visuals.widgets.hovered.corner_radius = r6;
 
     visuals.widgets.active.bg_fill = theme.brand_light;
     visuals.widgets.active.weak_bg_fill = theme.brand_light;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, theme.brand_green_lighter);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, theme.brand_text);
-    visuals.widgets.active.rounding = r6;
+    visuals.widgets.active.corner_radius = r6;
 
     visuals.widgets.open.bg_fill = theme.bg04;
     visuals.widgets.open.weak_bg_fill = theme.bg04;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, theme.brand_green);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, theme.text01);
-    visuals.widgets.open.rounding = r6;
+    visuals.widgets.open.corner_radius = r6;
 
     style.spacing.item_spacing = Vec2::new(8.0_f32, 6.0_f32);
     style.spacing.button_padding = Vec2::new(8.0_f32, 5.0_f32);

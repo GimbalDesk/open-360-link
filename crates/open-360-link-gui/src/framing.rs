@@ -382,23 +382,24 @@ mod tests {
                     vec![Event::PointerMoved(press.lerp(release, 0.3))],
                     vec![Event::PointerMoved(release), button(release, false)],
                 ] {
-                    let _ = ctx.run(
+                    ctx.run_ui(
                         RawInput {
                             screen_rect: Some(rect.expand(32.)),
                             events,
                             ..Default::default()
                         },
-                        |ctx| {
-                            CentralPanel::default().show(ctx, |ui| {
+                        |root_ui| {
+                            CentralPanel::default().show(root_ui, |ui| {
                                 let response = ui.interact(
                                     rect,
-                                    ui.id().with("preview"),
+                                    ui.scope_id().with("preview"),
                                     Sense::click_and_drag(),
                                 );
                                 handle_drag(&response, rect, state, &camera);
                             });
                         },
-                    );
+                    )
+                    .drop_without_applying_deltas();
                 }
             };
             gesture(&mut state);

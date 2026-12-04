@@ -1,6 +1,6 @@
 use egui::{
-    pos2, vec2, Align, Button, FontId, Frame, Layout, Rect, Response, RichText, Sense, Stroke, Ui,
-    WidgetInfo, WidgetType,
+    pos2, vec2, Align, Button, FontId, Frame, Layout, Rect, Response, RichText, Role, Sense,
+    Stroke, Ui, WidgetInfo,
 };
 
 use super::{clear_notice, notice, save_shortcuts, set_control_notice};
@@ -52,7 +52,7 @@ const GROUPS: &[(&str, &[ShortcutAction])] = &[
 ];
 
 pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
-    let window_size = ui.ctx().screen_rect().size();
+    let window_size = ui.ctx().content_rect().size();
     let size_id = ui.make_persistent_id("previous-window-size");
     let previous_size = ui.data_mut(|data| {
         std::mem::replace(data.get_temp_mut_or(size_id, window_size), window_size)
@@ -72,7 +72,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
             let reset = Button::new("Reset all")
                 .min_size(vec2(64.0, 32.0))
                 .frame(false)
-                // egui 0.29 registers a disabled button for Tab, then drops its focus.
+                // Keep the disabled reset action out of keyboard navigation.
                 .sense(if customized {
                     Sense::click()
                 } else {
@@ -116,10 +116,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
     notice(ui, None);
     ui.add_space(10.0);
 
-    Frame::none()
+    Frame::NONE
         .fill(theme.bg02)
         .stroke(Stroke::new(1.0_f32, theme.border02))
-        .rounding(8.0)
+        .corner_radius(8.0)
         .inner_margin(2.0)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -217,7 +217,7 @@ fn disclosure(
             Some(text) => format!("{label}, {}", text.text()),
             None => label.to_owned(),
         };
-        WidgetInfo::selected(WidgetType::CollapsingHeader, true, open, name)
+        WidgetInfo::selected(Role::DisclosureTriangle, true, open, name)
     });
     row_background(ui, &response, theme);
     let center = pos2(rect.left() + 13.0, rect.center().y);
@@ -258,6 +258,7 @@ fn row_background(ui: &Ui, response: &Response, theme: &InsTheme) {
             response.rect.shrink(1.0),
             5.0,
             Stroke::new(1.5_f32, theme.brand_text),
+            egui::StrokeKind::Middle,
         );
     }
 }
@@ -330,8 +331,7 @@ fn binding_row(
         Sense::click(),
     );
     let title = format!("Change shortcut for {}", action.label());
-    response
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{title}, {value}")));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}, {value}")));
     row_background(ui, &response, theme);
     let chip = Rect::from_min_size(
         pos2(rect.left() + key_inset, rect.center().y - chip.y / 2.0),
@@ -347,8 +347,13 @@ fn binding_row(
     } else {
         theme.border01
     };
-    ui.painter()
-        .rect(chip, 4.0, fill, Stroke::new(1.0_f32, border));
+    ui.painter().rect(
+        chip,
+        4.0,
+        fill,
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Middle,
+    );
     ui.painter()
         .galley(chip.center() - key.size() / 2.0, key, key_color);
     ui.painter().galley(
@@ -375,49 +380,47 @@ fn binding_row(
         } else {
             LABEL_INSET
         };
-        Frame::none()
-            .inner_margin(egui::Margin {
-                left: indent,
-                right: END_INSET,
-                top: 8.0,
-                bottom: 12.0,
-            })
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(EDIT_BUTTON_GAP, EDIT_BUTTON_GAP);
-                ui.spacing_mut().interact_size.y = EDIT_BUTTON_HEIGHT;
-                ui.horizontal_wrapped(|ui| {
-                    let button = |ui: &mut Ui, label| {
-                        let response = ui.add(
-                            Button::new(RichText::new(label).size(14.0))
-                                .min_size(vec2(EDIT_BUTTON_WIDTH, EDIT_BUTTON_HEIGHT)),
-                        );
-                        reveal_focus(&response);
-                        response.clicked()
-                    };
-                    if binding.is_some() && button(ui, "Clear") {
-                        let mut next = state.shortcut_bindings.clone();
-                        next.unassign(action);
-                        if save_shortcuts(ui.ctx(), state, next, Some(action)) {
-                            state.shortcut_capture = None;
-                        }
-                    }
-                    if custom && button(ui, "Reset") {
-                        let mut next = state.shortcut_bindings.clone();
-                        match next.reset_action(action) {
-                            Ok(()) => {
-                                if save_shortcuts(ui.ctx(), state, next, Some(action)) {
-                                    state.shortcut_capture = None;
-                                }
-                            }
-                            Err(message) => set_control_notice(ui.ctx(), Some(action), message),
-                        }
-                    }
-                    if button(ui, "Cancel") {
+        ui.add_space(8.0);
+        let mut buttons = ui.available_rect_before_wrap();
+        buttons.min.x += indent;
+        buttons.max.x -= END_INSET;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(buttons), |ui| {
+            ui.spacing_mut().item_spacing = vec2(EDIT_BUTTON_GAP, EDIT_BUTTON_GAP);
+            ui.spacing_mut().interact_size.y = EDIT_BUTTON_HEIGHT;
+            ui.horizontal_wrapped(|ui| {
+                let button = |ui: &mut Ui, label| {
+                    let response = ui.add(
+                        Button::new(RichText::new(label).size(14.0))
+                            .min_size(vec2(EDIT_BUTTON_WIDTH, EDIT_BUTTON_HEIGHT)),
+                    );
+                    reveal_focus(&response);
+                    response.clicked()
+                };
+                if binding.is_some() && button(ui, "Clear") {
+                    let mut next = state.shortcut_bindings.clone();
+                    next.unassign(action);
+                    if save_shortcuts(ui.ctx(), state, next, Some(action)) {
                         state.shortcut_capture = None;
-                        clear_notice(ui.ctx());
                     }
-                });
+                }
+                if custom && button(ui, "Reset") {
+                    let mut next = state.shortcut_bindings.clone();
+                    match next.reset_action(action) {
+                        Ok(()) => {
+                            if save_shortcuts(ui.ctx(), state, next, Some(action)) {
+                                state.shortcut_capture = None;
+                            }
+                        }
+                        Err(message) => set_control_notice(ui.ctx(), Some(action), message),
+                    }
+                }
+                if button(ui, "Cancel") {
+                    state.shortcut_capture = None;
+                    clear_notice(ui.ctx());
+                }
             });
+        });
+        ui.add_space(12.0);
         if state.shortcut_capture.is_none() {
             response.request_focus();
         }
@@ -445,12 +448,12 @@ fn app_controls(ui: &mut Ui, theme: &InsTheme) {
     ];
     let column = label_column(ui, controls.iter().map(|(label, _)| *label));
     for (label, value) in controls {
-        Frame::none()
+        Frame::NONE
             .inner_margin(egui::Margin {
-                left: LABEL_INSET,
-                right: END_INSET,
-                top: 7.0,
-                bottom: 7.0,
+                left: LABEL_INSET as i8,
+                right: END_INSET as i8,
+                top: 7,
+                bottom: 7,
             })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = COLUMN_GAP;

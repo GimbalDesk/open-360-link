@@ -53,9 +53,8 @@ mod macos {
     use std::ptr;
     use std::time::{Duration, Instant};
 
-    use objc2::mutability::MainThreadOnly;
     use objc2::rc::Retained;
-    use objc2::{declare_class, msg_send_id, sel, ClassType, DeclaredClass};
+    use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
     use objc2_app_kit::{NSApplication, NSApplicationWillBecomeActiveNotification};
     use objc2_foundation::{MainThreadMarker, NSNotification, NSNotificationCenter, NSObject};
 
@@ -157,7 +156,7 @@ mod macos {
                 && !focused
                 && !suspended
                 && !MainThreadMarker::new()
-                    .is_some_and(|mtm| unsafe { NSApplication::sharedApplication(mtm).isActive() });
+                    .is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive());
             let changed = self.bindings != bindings;
             let retired = self
                 .listener
@@ -266,21 +265,15 @@ mod macos {
         repeat_at: Option<Instant>,
     }
 
-    declare_class!(
+    define_class!(
+        #[unsafe(super = NSObject)]
+        #[name = "Open360LinkHotKeyActivationObserver"]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = *mut Callback]
         struct ActivationObserver;
 
-        unsafe impl ClassType for ActivationObserver {
-            type Super = NSObject;
-            type Mutability = MainThreadOnly;
-            const NAME: &'static str = "Open360LinkHotKeyActivationObserver";
-        }
-
-        impl DeclaredClass for ActivationObserver {
-            type Ivars = *mut Callback;
-        }
-
-        unsafe impl ActivationObserver {
-            #[method(applicationWillBecomeActive:)]
+        impl ActivationObserver {
+            #[unsafe(method(applicationWillBecomeActive:))]
             fn application_will_become_active(&self, _: &NSNotification) {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
                     // Listener removes the observer before freeing the callback.
@@ -336,8 +329,8 @@ mod macos {
             }
             let activation_observer = background.then(|| unsafe {
                 // Release the system registrations before the first foreground key event.
-                let observer: Retained<ActivationObserver> = msg_send_id![
-                    super(mtm.alloc::<ActivationObserver>().set_ivars(callback)),
+                let observer: Retained<ActivationObserver> = msg_send![
+                    super(ActivationObserver::alloc(mtm).set_ivars(callback)),
                     init
                 ];
                 NSNotificationCenter::defaultCenter().addObserver_selector_name_object(

@@ -1,6 +1,6 @@
 use egui::{
-    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Rounding, ScrollArea,
-    Sense, Stroke, TextEdit, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use open_360_link_protocol::{
     AudioCaptureMode, CameraModel, ExposureCurve, FilterMode, Gesture, HostPtzInfo,
@@ -17,10 +17,10 @@ use crate::theme::{ins_section_header, InsTheme};
 use crate::video_engine::VideoPreviewEngine;
 
 fn section(ui: &mut Ui, theme: &InsTheme, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::none()
+    egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(
-            2.0,
-            ui.spacing().item_spacing.y.min(4.0),
+            2,
+            ui.spacing().item_spacing.y.min(4.0).round() as i8,
         ))
         .show(ui, body);
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
@@ -61,7 +61,7 @@ fn setting_toggle(
             resp.mark_changed();
         }
         resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, resp.enabled(), *value, label)
+            egui::WidgetInfo::selected(egui::Role::CheckBox, resp.enabled(), *value, label)
         });
         let color = if enabled { theme.text01 } else { theme.text03 };
         ui.painter().text(
@@ -86,7 +86,7 @@ fn setting_toggle(
             theme.text03
         };
         ui.painter()
-            .rect_stroke(track, 9.0, Stroke::new(1.0_f32, edge));
+            .rect_stroke(track, 9.0, Stroke::new(1.0_f32, edge), StrokeKind::Middle);
         let knob = Pos2::new(
             if *value {
                 track.right() - 9.0
@@ -101,6 +101,7 @@ fn setting_toggle(
                 rect.expand(2.0),
                 4.0,
                 Stroke::new(1.0_f32, theme.brand_text),
+                StrokeKind::Middle,
             );
         }
         let changed = resp.changed();
@@ -213,9 +214,9 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
         return;
     }
 
-    egui::Frame::none()
+    egui::Frame::NONE
         .fill(theme.bg03)
-        .rounding(8.0)
+        .corner_radius(8.0)
         .inner_margin(3.0)
         .show(ui, |ui| {
             let tabs = [
@@ -243,7 +244,7 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
                         } else {
                             Stroke::NONE
                         })
-                        .rounding(6.0);
+                        .corner_radius(6.0);
                     let response = column
                         .add_sized([column.available_width(), 32.0], button.selected(current));
                     if response.has_focus() {
@@ -251,6 +252,7 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
                             response.rect,
                             6.0,
                             Stroke::new(1.5_f32, theme.brand_text),
+                            StrokeKind::Middle,
                         );
                     }
                     if response.clicked() {
@@ -472,7 +474,7 @@ fn render_view_tab<T: UvcControlTransport>(
                         } else {
                             theme.text02
                         }))
-                        .rounding(6.0)
+                        .corner_radius(6.0)
                         .selected(current)
                         .fill(if current {
                             theme.brand_light
@@ -1272,11 +1274,7 @@ fn render_joystick_pad<T: UvcControlTransport>(
     let response =
         response.on_hover_text("Drag to pan and tilt, or focus the pad and use the arrow keys.");
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            true,
-            "Pan and tilt with arrow keys",
-        )
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Pan and tilt with arrow keys")
     });
     let scale = size / 128.0;
     let center = rect.center();
@@ -1389,7 +1387,7 @@ fn render_viewport_crop_box<T: UvcControlTransport>(
     let response =
         response.on_hover_text("Zoom in, then drag or use the arrow keys to move the crop.");
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Move crop with arrow keys")
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Move crop with arrow keys")
     });
     let key_step = arrow_step(ui, &response);
     if response.is_pointer_button_down_on() {
@@ -1403,7 +1401,7 @@ fn render_viewport_crop_box<T: UvcControlTransport>(
     } else {
         theme.border02
     };
-    painter.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, edge));
+    painter.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, edge), StrokeKind::Middle);
 
     if state.zoom_x <= 1.01 {
         painter.text(
@@ -1442,13 +1440,14 @@ fn render_viewport_crop_box<T: UvcControlTransport>(
 
         painter.rect_filled(
             crop_rect,
-            Rounding::same(4.0_f32),
+            CornerRadius::same(4),
             Color32::from_rgba_premultiplied(0, 208, 120, 25),
         );
         painter.rect_stroke(
             crop_rect,
-            Rounding::same(4.0_f32),
+            CornerRadius::same(4),
             Stroke::new(1.5_f32, theme.brand_green),
+            StrokeKind::Middle,
         );
     }
 }
@@ -1466,8 +1465,12 @@ fn render_zoom_rocker<T: UvcControlTransport>(
         Sense::hover(),
     );
     ui.painter().rect_filled(rect, 25.0, theme.bg03);
-    ui.painter()
-        .rect_stroke(rect, 25.0, Stroke::new(1.0_f32, theme.border02));
+    ui.painter().rect_stroke(
+        rect,
+        25.0,
+        Stroke::new(1.0_f32, theme.border02),
+        StrokeKind::Middle,
+    );
     let mut controls = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink(4.0))
@@ -1505,7 +1508,7 @@ fn render_zoom_rocker<T: UvcControlTransport>(
             .add_enabled(enabled, button)
             .on_hover_text(hint);
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), hint)
+            egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), hint)
         });
         if response.clicked() {
             state.set_manual_zoom(ctrl, next);
@@ -1533,27 +1536,27 @@ fn preset_card(
         Sense::click(),
     );
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, name)
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, name)
     });
     let image_rect = Rect::from_min_size(rect.min, Vec2::new(width, image_height));
     let painter = ui.painter();
     painter.rect_filled(rect, 7.0, theme.bg03);
     if let Some(texture) = texture {
-        let rounding = Rounding {
-            nw: 7.0,
-            ne: 7.0,
-            sw: 0.0,
-            se: 0.0,
+        let rounding = CornerRadius {
+            nw: 7,
+            ne: 7,
+            sw: 0,
+            se: 0,
         };
         egui::Image::new((texture, image_rect.size()))
-            .rounding(rounding)
+            .corner_radius(rounding)
             .paint_at(ui, image_rect);
     } else {
         let mut center = image_rect.center();
         if !compact {
             let mark = Rect::from_center_size(center - Vec2::new(0.0, 9.0), Vec2::new(26.0, 17.0));
             let stroke = Stroke::new(1.3_f32, theme.text03);
-            painter.rect_stroke(mark, 3.0, stroke);
+            painter.rect_stroke(mark, 3.0, stroke, StrokeKind::Middle);
             let tip = mark.center() + Vec2::new(-1.0, 2.5);
             painter.line_segment([tip - Vec2::new(3.0, 3.0), tip], stroke);
             painter.line_segment([tip, tip + Vec2::new(6.0, -6.0)], stroke);
@@ -1593,7 +1596,7 @@ fn preset_card(
     } else {
         Stroke::new(1.0_f32, theme.border02)
     };
-    painter.rect_stroke(rect, 7.0, edge);
+    painter.rect_stroke(rect, 7.0, edge, StrokeKind::Middle);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1613,14 +1616,16 @@ fn preset_card_menu(
     );
     menu.spacing_mut().button_padding = Vec2::ZERO;
     let button = egui::Button::new("...").frame(false).min_size(rect.size());
-    let response = egui::menu::menu_custom_button(&mut menu, button, contents).response;
+    let response = egui::containers::menu::MenuButton::from_button(button)
+        .ui(&mut menu, contents)
+        .0;
     let hint = format!("Options for {name}");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &hint));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &hint));
     response.on_hover_text(hint);
 }
 
 fn preset_name_id(slot: usize) -> egui::Id {
-    egui::Id::new(("preset.name", slot))
+    egui::Id::unique(("preset.name", slot))
 }
 
 fn rename_position(
@@ -1631,7 +1636,7 @@ fn rename_position(
 ) -> Option<(usize, PresetAction)> {
     ui.horizontal(|ui| {
         if let Some(texture) = presets.thumbnail(slot, ui.ctx()) {
-            ui.add(egui::Image::new((texture.id(), Vec2::new(48.0, 27.0))).rounding(4.0));
+            ui.add(egui::Image::new((texture.id(), Vec2::new(48.0, 27.0))).corner_radius(4.0));
         }
         ui.heading(
             RichText::new(format!("Rename preset {}", slot + 1))
@@ -1644,7 +1649,7 @@ fn rename_position(
         TextEdit::singleline(name)
             .id(preset_name_id(slot))
             .desired_width(f32::INFINITY)
-            .margin(egui::Margin::symmetric(8.0, 6.0))
+            .margin(egui::Margin::symmetric(8, 6))
             .hint_text("Preset name")
             .char_limit(64),
     );
@@ -1691,7 +1696,7 @@ fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str)
     {
         presets.rename = Some((slot, name.to_owned()));
         presets.confirm_delete = None;
-        ui.close_menu();
+        ui.close();
         let id = preset_name_id(slot);
         ui.memory_mut(|memory| memory.request_focus(id));
         let mut edit = egui::text_edit::TextEditState::default();
@@ -1708,7 +1713,7 @@ fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str)
     {
         presets.confirm_delete = Some(slot);
         presets.rename = None;
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -1745,44 +1750,43 @@ fn render_ptz_presets<T: UvcControlTransport>(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding.x = 5.0;
-            let manage = egui::menu::menu_custom_button(
-                ui,
+            let (manage, _) = egui::containers::menu::MenuButton::from_button(
                 egui::Button::new("...")
                     .frame(false)
                     .min_size(Vec2::new(26.0, 30.0)),
-                |ui| {
-                    if ui.button("Refresh slots").clicked() {
-                        presets.retry(ctrl);
-                        ui.close_menu();
+            )
+            .ui(ui, |ui| {
+                if ui.button("Refresh slots").clicked() {
+                    presets.retry(ctrl);
+                    ui.close();
+                }
+                if first_free.is_some() {
+                    ui.separator();
+                }
+                for slot in 0..presets.slot_count() {
+                    if presets.occupied(slot) {
+                        let name = presets.name(slot);
+                        ui.menu_button(format!("{}. {name}", slot + 1), |ui| {
+                            position_menu(ui, presets, slot, &name)
+                        });
+                        continue;
                     }
-                    if first_free.is_some() {
-                        ui.separator();
+                    if ui
+                        .add_enabled(
+                            can_save,
+                            egui::Button::new(format!("Save to slot {}", slot + 1)),
+                        )
+                        .clicked()
+                    {
+                        action = Some((slot, PresetAction::Save(None)));
+                        ui.close();
                     }
-                    for slot in 0..presets.slot_count() {
-                        if presets.occupied(slot) {
-                            let name = presets.name(slot);
-                            ui.menu_button(format!("{}. {name}", slot + 1), |ui| {
-                                position_menu(ui, presets, slot, &name)
-                            });
-                            continue;
-                        }
-                        if ui
-                            .add_enabled(
-                                can_save,
-                                egui::Button::new(format!("Save to slot {}", slot + 1)),
-                            )
-                            .clicked()
-                        {
-                            action = Some((slot, PresetAction::Save(None)));
-                            ui.close_menu();
-                        }
-                    }
-                },
-            );
-            manage.response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Manage presets")
+                }
             });
-            manage.response.on_hover_text("Manage presets");
+            manage.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Manage presets")
+            });
+            manage.on_hover_text("Manage presets");
             if let Some(slot) = first_free {
                 if ui
                     .add_enabled(
@@ -1969,7 +1973,7 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
     );
     let response = response.on_hover_text("Left/right selects a point. Up/down adjusts exposure. Shift+left/right moves the point. Enter adds a midpoint.");
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Exposure curve editor")
+        egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Exposure curve editor")
     });
     let point_id = response.id.with("selected");
     let mut selected = ui
@@ -1978,11 +1982,12 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
         .min(state.spline_points.len() - 1);
     let painter = ui.painter();
 
-    painter.rect_filled(canvas_rect, Rounding::same(8.0_f32), theme.bg03);
+    painter.rect_filled(canvas_rect, CornerRadius::same(8), theme.bg03);
     painter.rect_stroke(
         canvas_rect,
-        Rounding::same(8.0_f32),
+        CornerRadius::same(8),
         Stroke::new(1.0_f32, theme.border02),
+        StrokeKind::Middle,
     );
 
     // 4×4 Grid lines

@@ -296,8 +296,7 @@ mod tests {
     fn press_option(app: &mut Insta360App, ctx: &Context, key: Key) {
         let modifiers = Modifiers::ALT;
         let input = RawInput {
-            modifiers,
-            events: vec![Event::Key {
+            events: vec![Event::ModifiersChanged(modifiers), Event::Key {
                 key,
                 physical_key: Some(key),
                 pressed: true,
@@ -306,9 +305,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        ctx.run_pass(input, |ctx| {
             app.dispatch_shortcuts(ctx, app.shortcuts_blocked(ctx))
-        });
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -378,7 +378,7 @@ mod tests {
         let mut app = camera(CameraModel::Link2, dir.path());
         // Both native callbacks and focused keys use this dispatch, even with no live preview.
         let ctx = Context::default();
-        let _ = ctx.run(
+        ctx.run_pass(
             RawInput {
                 focused: false,
                 ..Default::default()
@@ -386,7 +386,8 @@ mod tests {
             |ctx| {
                 app.dispatch_shortcut(ctx, ShortcutAction::GimbalRight);
             },
-        );
+        )
+        .drop_without_applying_deltas();
         assert_eq!(
             app.controller.get_pantilt_absolute().unwrap(),
             (4 * 3600, 0)
@@ -462,11 +463,12 @@ mod tests {
     fn shortcut_actions_switch_both_window_layouts_without_a_camera() {
         let mut app = Insta360App::disconnected(CameraAppState::default());
         let ctx = Context::default();
-        let _ = ctx.run(RawInput::default(), |ctx| {
+        ctx.run_pass(RawInput::default(), |ctx| {
             app.dispatch_shortcut(ctx, ShortcutAction::SwitchUiMode);
             assert_eq!(app.state.ui_mode, UiMode::Toolbar);
             app.dispatch_shortcut(ctx, ShortcutAction::SwitchUiMode);
             assert_eq!(app.state.ui_mode, UiMode::MainWindow);
-        });
+        })
+        .drop_without_applying_deltas();
     }
 }

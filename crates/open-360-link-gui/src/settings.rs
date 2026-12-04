@@ -2,7 +2,7 @@ mod controls;
 
 use egui::{
     pos2, vec2, Align, Align2, Button, Color32, Context, FontId, Frame, Id, Layout, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
+    Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,18 +30,12 @@ impl LocalPreference for Appearance {
 
 impl Appearance {
     pub fn palette(self, ctx: &Context) -> InsTheme {
-        let (preference, window_theme) = match self {
-            Self::System => (
-                egui::ThemePreference::System,
-                egui::SystemTheme::SystemDefault,
-            ),
-            Self::Light => (egui::ThemePreference::Light, egui::SystemTheme::Light),
-            Self::Dark => (egui::ThemePreference::Dark, egui::SystemTheme::Dark),
+        let preference = match self {
+            Self::System => egui::ThemePreference::System,
+            Self::Light => egui::ThemePreference::Light,
+            Self::Dark => egui::ThemePreference::Dark,
         };
-        if ctx.options(|options| options.theme_preference != preference) {
-            ctx.set_theme(preference);
-            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(window_theme));
-        }
+        ctx.set_theme(preference);
         InsTheme::new(ctx.theme() == egui::Theme::Light)
     }
 }
@@ -66,20 +60,20 @@ pub fn set_notice(ctx: &Context, message: String) {
 fn set_control_notice(ctx: &Context, action: Option<ShortcutAction>, message: String) {
     ctx.data_mut(|data| {
         data.insert_temp(
-            Id::new("settings-notice"),
+            Id::unique("settings-notice"),
             SettingsNotice { action, message },
         );
     });
 }
 
 fn clear_notice(ctx: &Context) {
-    ctx.data_mut(|data| data.remove::<SettingsNotice>(Id::new("settings-notice")));
+    ctx.data_mut(|data| data.remove::<SettingsNotice>(Id::unique("settings-notice")));
 }
 
 fn notice(ui: &mut Ui, action: Option<ShortcutAction>) {
     let notice = ui
         .ctx()
-        .data(|data| data.get_temp::<SettingsNotice>(Id::new("settings-notice")));
+        .data(|data| data.get_temp::<SettingsNotice>(Id::unique("settings-notice")));
     if let Some(notice) = notice.filter(|notice| notice.action == action) {
         ui.label(notice.message);
     }
@@ -120,7 +114,7 @@ fn choice(ui: &mut Ui, label: &str, active: bool, width: f32, theme: &InsTheme) 
             theme.border02
         },
     ))
-    .rounding(7.0)
+    .corner_radius(7.0)
     .min_size(vec2(width, 34.0));
     ui.add(button).clicked()
 }
@@ -140,7 +134,7 @@ fn navigation_row(ui: &mut Ui, label: &str, active: bool, compact: bool, theme: 
         ui.available_width()
     };
     let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, label));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
     if active || response.hovered() {
         let fill = if active {
             theme.brand_light
@@ -154,6 +148,7 @@ fn navigation_row(ui: &mut Ui, label: &str, active: bool, compact: bool, theme: 
             rect.shrink(1.0),
             6.0,
             Stroke::new(1.5_f32, theme.brand_text),
+            StrokeKind::Middle,
         );
     }
     let position = pos2(
@@ -173,7 +168,7 @@ fn icon_choice(
     theme: &InsTheme,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 88.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, name));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, active, name));
     let hovered = response.hovered() || response.has_focus();
     let fill = if active {
         theme.brand_light
@@ -199,6 +194,7 @@ fn icon_choice(
             },
             border,
         ),
+        StrokeKind::Middle,
     );
     let texture = icon.thumbnail(ui.ctx());
     let icon_rect =
@@ -283,6 +279,9 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
         }
     });
     ui.add_space(14.0);
+    #[cfg(target_os = "macos")]
+    heading(ui, "Dock icon", theme);
+    #[cfg(not(target_os = "macos"))]
     heading(ui, "App icon", theme);
     let width = ((ui.available_width() - 8.0) / 2.0).min(148.0);
     ui.horizontal_wrapped(|ui| {
@@ -305,9 +304,11 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
     });
     #[cfg(target_os = "macos")]
     ui.label(
-        RichText::new("Shown in the Dock while the app is running.")
-            .small()
-            .color(theme.text02),
+        RichText::new(
+            "Shown in the Dock and Command-Tab while the app runs. Finder uses Orbit Lens.",
+        )
+        .small()
+        .color(theme.text02),
     );
     ui.add_space(12.0);
     ui.separator();
@@ -423,7 +424,7 @@ fn section(ui: &mut Ui, state: &mut CameraAppState, connected: bool, theme: &Ins
 
 /// Returns true only for the explicit camera log action. Appearance has no capture or USB handle.
 pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &InsTheme) -> bool {
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let card = sheet(screen, state.preference_tab);
     let compact = card.width() < 640.0;
     let padding = if compact { 16.0 } else { 24.0 };
@@ -449,25 +450,19 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
         }
     }
     let mut logs = false;
-    egui::Area::new(Id::new("settings-sheet"))
+    egui::Area::new(Id::unique("settings-sheet"))
         .fixed_pos(screen.min)
         .order(egui::Order::Foreground)
         .movable(false)
-        .sense(Sense {
-            focusable: false,
-            ..Sense::click()
-        })
+        .sense(Sense::CLICK)
         .constrain(false)
         .default_size(screen.size())
         .show(ctx, |ui| {
             ui.set_min_size(screen.size());
             let backdrop = ui.interact(
                 screen,
-                ui.id().with("backdrop"),
-                Sense {
-                    focusable: false,
-                    ..Sense::click_and_drag()
-                },
+                ui.scope_id().with("backdrop"),
+                Sense::CLICK | Sense::DRAG,
             );
             if backdrop.clicked()
                 && backdrop
@@ -483,8 +478,13 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
                 14.0,
                 Color32::from_black_alpha(32),
             );
-            ui.painter()
-                .rect(card, 14.0, theme.bg02, Stroke::new(1.0_f32, theme.border02));
+            ui.painter().rect(
+                card,
+                14.0,
+                theme.bg02,
+                Stroke::new(1.0_f32, theme.border02),
+                StrokeKind::Middle,
+            );
 
             let header_bottom = card.top() + 62.0;
             let header = Rect::from_min_max(
@@ -504,7 +504,11 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
             );
             head.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add(Button::new("Done").min_size(vec2(60.0, 32.0)).rounding(8.0))
+                    .add(
+                        Button::new("Done")
+                            .min_size(vec2(60.0, 32.0))
+                            .corner_radius(8.0),
+                    )
                     .clicked()
                 {
                     close = true;
@@ -564,12 +568,12 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
                 // Bring keyboard focus and the active shortcut editor into view immediately.
                 .animated(state.preference_tab != PreferenceTab::Hotkeys)
                 .show(&mut content, |ui| {
-                    Frame::none()
+                    Frame::NONE
                         .inner_margin(egui::Margin {
-                            left: 2.0,
-                            right: 4.0,
-                            top: 2.0,
-                            bottom: 12.0,
+                            left: 2,
+                            right: 4,
+                            top: 2,
+                            bottom: 12,
                         })
                         .show(ui, |ui| {
                             logs = section(ui, state, connected, theme);
@@ -597,13 +601,18 @@ mod tests {
         crate::theme::configure(&ctx);
         let texture = ctx.load_texture(
             "camera",
-            egui::ColorImage::new([2, 1], Color32::BLUE),
+            egui::ColorImage::filled([2, 1], Color32::BLUE),
             Default::default(),
         );
         let id = texture.id();
         use egui::SystemTheme;
         for (os, save, expected, window_command) in [
-            (Theme::Dark, None, Theme::Dark, None),
+            (
+                Theme::Dark,
+                None,
+                Theme::Dark,
+                Some(SystemTheme::SystemDefault),
+            ),
             (Theme::Light, None, Theme::Light, None),
             (
                 Theme::Dark,
@@ -629,15 +638,16 @@ mod tests {
             if let Some(choice) = save {
                 choice.save_to(&file).unwrap();
             }
-            let frame = ctx.run(
+            let mut frame = ctx.run_ui(
                 RawInput {
                     system_theme: Some(os),
                     ..Default::default()
                 },
-                |ctx| {
+                |root_ui| {
+                    let ctx = root_ui.ctx();
                     Appearance::load_from(&file).palette(ctx);
                     assert_eq!(ctx.theme(), expected);
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::CentralPanel::default().show(root_ui, |ui| {
                         ui.image((id, vec2(200.0, 100.0)));
                     });
                 },
@@ -650,8 +660,10 @@ mod tests {
                     _ => None,
                 })
                 .collect();
+            let preview_was_freed = frame.textures_delta.free.contains(&id);
+            frame.textures_delta.clear();
             assert_eq!(commands.as_slice(), window_command.as_slice());
-            assert!(!frame.textures_delta.free.contains(&id));
+            assert!(!preview_was_freed);
             assert!(ctx.tessellate(frame.shapes, frame.pixels_per_point).iter().any(|primitive|
                 matches!(&primitive.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == id)
             ));
@@ -680,7 +692,7 @@ mod tests {
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1160.0, 720.0));
         let frame = |state: &mut CameraAppState, events: Vec<Event>| {
-            ctx.run(
+            let mut output = ctx.run_pass(
                 RawInput {
                     screen_rect: Some(screen),
                     events,
@@ -691,17 +703,19 @@ mod tests {
                     let theme = state.appearance.palette(ctx);
                     show(ctx, state, false, &theme);
                 },
-            )
-            .shapes
-            .into_iter()
-            .filter_map(|s| match s.shape {
-                egui::Shape::Text(t) => Some((
-                    t.galley.text().to_owned(),
-                    t.visual_bounding_rect().center(),
-                )),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        t.visual_bounding_rect().center(),
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
         frame(&mut state, vec![]);
         let action = ShortcutAction::Tracking;
@@ -790,25 +804,26 @@ mod tests {
                     modifiers: direction,
                 };
                 let input = RawInput {
-                    modifiers: direction,
-                    events: vec![key(true), key(false)],
+                    events: vec![Event::ModifiersChanged(direction), key(true), key(false)],
                     ..Default::default()
                 };
-                let _ = ctx.run(input, |ctx| {
+                ctx.run_ui(input, |root_ui| {
+                    let ctx = root_ui.ctx();
                     let theme = state.appearance.palette(ctx);
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::CentralPanel::default().show(root_ui, |ui| {
                         if state.show_preferences {
                             ui.disable();
                         }
                         let _ = ui.button("Camera control");
                     });
-                    show(ctx, &mut state, false, &theme);
-                    if let Some(id) = ctx.memory(|memory| memory.focused()) {
-                        let response = ctx.read_response(id).unwrap();
-                        assert_eq!(response.layer_id.id, Id::new("settings-sheet"));
+                    show(root_ui.ctx(), &mut state, false, &theme);
+                    if let Some(id) = root_ui.memory(|memory| memory.focused()) {
+                        let response = root_ui.ctx().read_response(id).unwrap();
+                        assert_eq!(response.layer_id.id, Id::unique("settings-sheet"));
                         visited.insert(id);
                     }
-                });
+                })
+                .drop_without_applying_deltas();
             }
         }
         assert!(visited.len() >= TABS.len() + 1);
@@ -829,22 +844,24 @@ mod tests {
             let outside = pos2(3.0, 3.0);
             let mut clicked_behind = false;
             let mut frame = |state: &mut CameraAppState, events: Vec<Event>| {
-                let output = ctx.run(
+                let mut output = ctx.run_ui(
                     RawInput {
                         screen_rect: Some(screen),
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
+                    |root_ui| {
+                        let ctx = root_ui.ctx();
                         let theme = state.appearance.palette(ctx);
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
                             clicked_behind |= ui
-                                .interact(screen, Id::new("camera-controls"), Sense::click())
+                                .interact(screen, Id::unique("camera-controls"), Sense::click())
                                 .clicked();
                         });
-                        assert!(!show(ctx, state, false, &theme));
+                        assert!(!show(root_ui.ctx(), state, false, &theme));
                     },
                 );
+                output.textures_delta.clear();
                 output
                     .shapes
                     .into_iter()

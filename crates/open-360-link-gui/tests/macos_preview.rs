@@ -11,6 +11,8 @@ fn preview_starts_in_the_selected_format_and_filters_transitional_frames() {
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
             "clang",
+            "-Werror=unused-parameter",
+            "-Werror=sign-compare",
             "-fobjc-arc",
             "-fblocks",
             "tests/macos/capture_startup.m",

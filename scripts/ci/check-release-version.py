@@ -1,9 +1,16 @@
 import os
+import subprocess
 import tomllib
 from pathlib import Path
 
 
 def read_toml(path):
+    source_sha = os.environ.get("SOURCE_SHA")
+    if source_sha:
+        contents = subprocess.check_output(
+            ["git", "show", f"{source_sha}:{path.as_posix()}"], text=True
+        )
+        return tomllib.loads(contents)
     return tomllib.loads(path.read_text())
 
 

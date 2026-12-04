@@ -95,11 +95,15 @@ typedef struct {
 
 static void record(void *context, const uint8_t *pixels, size_t width, size_t height,
                    size_t stride, uint32_t fps) {
+    assert(pixels && stride >= width * 4); // Packed BGRA, with optional row padding.
     Delivered *delivered = context;
     *delivered = (Delivered){ width, height, fps, delivered->count + 1 };
 }
 
-static bool keepRunning(void *context) { return false; }
+static bool keepRunning(void *context) {
+    (void)context;
+    return false;
+}
 
 typedef enum {
     SelectedFormat,
@@ -145,13 +149,18 @@ static void checkStartup(int width, int height, CMTime duration, Negotiation neg
         return;
     }
     assert(!error);
+    assert(width > 0 && height > 0);
     int retained = negotiation == SelectedFormat ? 1 : 0;
     assert(delivered.count == retained);
-    if (retained) assert(delivered.width == width && delivered.height == height && delivered.fps == nominalFPS);
+    if (retained) {
+        assert(delivered.width == (size_t)width && delivered.height == (size_t)height);
+        assert(delivered.fps == nominalFPS);
+    }
     deliverSample(camera, other); // stale buffer queued before negotiation settled
     assert(delivered.count == retained);
     deliverSample(camera, wanted);
-    assert(delivered.count == retained + 1 && delivered.width == width && delivered.height == height);
+    assert(delivered.count == retained + 1);
+    assert(delivered.width == (size_t)width && delivered.height == (size_t)height);
     assert(delivered.fps == (negotiation == OnlyLowerRate ? 25 : nominalFPS));
 }
 

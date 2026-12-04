@@ -1,5 +1,5 @@
 use super::*;
-use egui::{CentralPanel, RawInput, TextEdit};
+use egui::{RawInput, TextEdit};
 use ShortcutAction::*;
 
 fn key_event(key: Key, physical_key: Option<Key>, modifiers: Modifiers, pressed: bool) -> Event {
@@ -13,10 +13,11 @@ fn key_event(key: Key, physical_key: Option<Key>, modifiers: Modifiers, pressed:
 }
 
 fn run_input(ctx: &Context, input: RawInput, mut check: impl FnMut(&Context)) {
-    let _ = ctx.run(input, |ctx| {
+    ctx.run_pass(input, |ctx| {
         track_key_presses(ctx);
         check(ctx);
-    });
+    })
+    .drop_without_applying_deltas();
 }
 
 #[test]
@@ -274,6 +275,7 @@ fn keyboard_focused_widgets_keep_their_keys() {
     let bindings = ShortcutBindings::default();
     for (key, text_edit) in [(Key::ArrowUp, false), (Key::T, true)] {
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
         let mut text = String::new();
         run_input(
             &ctx,
@@ -282,7 +284,7 @@ fn keyboard_focused_widgets_keep_their_keys() {
                 ..Default::default()
             },
             |ctx| {
-                CentralPanel::default().show(ctx, |ui| {
+                ctx.root_ui(|ui| {
                     let response = if text_edit {
                         ui.add(TextEdit::singleline(&mut text))
                     } else {

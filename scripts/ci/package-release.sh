@@ -46,8 +46,14 @@ if [[ "$EXT" == zip ]]; then
   "$python" -m zipfile -e "$archive" "$stage/check"
   cmp assets/fonts/Inter-LICENSE.txt "$stage/check/$STAGE_NAME/Inter-LICENSE.txt"
 else
-  cp -r assets "$STAGE_DIR/"
-  tar -czf "$archive" -C "$stage" "$STAGE_NAME"
+  mkdir -p "$STAGE_DIR/assets/fonts"
+  cp assets/fonts/Inter-LICENSE.txt "$STAGE_DIR/assets/fonts/"
+  if [[ "$ASSET_SUFFIX" == macos-* ]]; then
+    cp assets/orbit-lens.icns "$STAGE_DIR/assets/"
+  else
+    cp assets/open-360-link.{desktop,svg} "$STAGE_DIR/assets/"
+  fi
+  COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" "$STAGE_NAME"
   tar -xzf "$archive" -C "$stage/check"
 fi
 unpacked="$stage/check/$STAGE_NAME"
@@ -70,5 +76,6 @@ fi
 echo "Verified $archive"
 
 if [[ "$TARGET" == *-apple-darwin ]]; then
-  "$python" scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/${STAGE_NAME}.dmg"
+  "$python" scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/${STAGE_NAME}.dmg" \
+    --prebuilt "$unpacked/open-360-link-gui" "$VERSION"
 fi

@@ -1,7 +1,7 @@
 # Controller development
 
 - Name YAML files with the `.yaml` extension. Write each item in a nonempty YAML sequence on its own `- item` line, including single-item sequences. Use `[]` for empty sequences.
-- Pin GitHub Actions to major-version tags such as `actions/checkout@v4`.
+- Pin GitHub Actions to major-version tags such as `actions/checkout@v7`.
 - Keep multiline shell and Python scripts in standalone files under `scripts/ci/`. Invoke them from single-line workflow steps and task definitions.
 - Format Python files with `mise run format-python` from the repository root. The task uses `uv` and the Python version in `.python-version`, which GitHub Actions also reads. Update Black's target when changing that version.
 - Keep the README focused on installation and camera controls. Put test results and outstanding hardware checks in the review handoff.
@@ -19,12 +19,12 @@ Run the focused case first with `cargo test --locked -p <crate> <test_name>` and
 
 Run the real application code in automated tests. Substitute external dependencies with fixtures such as synthetic frames, temporary files, and `MockCameraTransport`. Run the relevant ignored FFmpeg scenario by name with `-- --ignored` when changing capture or recording. Keep physical checks within the hardware access the user authorized.
 
-## Publishing a stable version
+## Staging and publishing a stable version
 
-Merge the workspace and lockfile version into `master`. Push a tag such as `v1.0.0` on that commit to start the [release workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/release.yaml). The workflow publishes the release with its verified downloads.
+1. Merge the workspace and lockfile version into `master`. A successful master CI run keeps the seven verified downloads and their checksum manifest together.
+2. Push the matching tag, for example `v1.0.1`, or run **Stage draft release** on `master` with the numeric version. For an existing tag, the manual run selects its original commit. For a new tag, the workflow tags the exact commit it tested. [Release workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/release.yaml)
+3. The workflow reuses a successful `master` build for that exact commit when its verified artifact is available. Otherwise it builds the five targets. It checks all seven downloads against the manifest and attaches them to a draft. A completed draft can be retried safely.
+4. Wait for the workflow to succeed. Open the draft, review its notes and downloads, then click **Publish release** when ready. [Releases](https://github.com/GimbalDesk/open-360-link/releases)
+5. Once the seven downloads and `SHA256SUMS.txt` are public, run the tap bottle workflow on tap `master` with the numeric version. [Tap bottle workflow](https://github.com/GimbalDesk/homebrew-tap/actions/workflows/macos.yaml)
 
-In the [GitHub Releases form](https://github.com/GimbalDesk/open-360-link/releases/new), choose the tag `v1.0.0`, target `master`, and enter `1.0.0` as the title. Publishing a stable release there starts the upload to that release and preserves its notes. The page is public while the packages build. If immutable releases are enabled, push the tag and let the workflow attach the assets before it publishes.
-
-Once `SHA256SUMS.txt` and all seven downloads are public, run the [tap bottle workflow](https://github.com/GimbalDesk/homebrew-tap/actions/workflows/macos.yaml) on tap `master` with the numeric version (`1.0.0`).
-
-Apple Silicon releases build and run their tests on a standard ARM64 Mac. If GitHub cannot allocate one, **Re-run failed jobs** retries on ARM64. For a sustained capacity outage, start a new run for the same tag with the Intel fallback selected. For example, `gh workflow run release.yaml --ref v1.0.0 -f version=1.0.0 -f intel_fallback=true` rebuilds all targets from that tag and cross-compiles the Apple Silicon package on Intel.
+Apple Silicon builds and runs its tests on a native ARM64 Mac. If GitHub cannot allocate one, **Re-run failed jobs** retries on ARM64. For a sustained capacity outage, run **Stage draft release** on `master` for the same version and enable the Intel fallback. This rebuilds the packages and cross-compiles the Apple Silicon app and tests on Intel.

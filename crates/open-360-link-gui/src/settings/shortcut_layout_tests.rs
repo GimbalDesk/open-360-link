@@ -35,7 +35,7 @@ impl ControlsPage {
     }
 
     fn frame(&mut self, events: Vec<Event>) {
-        let output = self.ctx.run(
+        let mut output = self.ctx.run_pass(
             RawInput {
                 screen_rect: Some(self.screen),
                 events,
@@ -47,6 +47,7 @@ impl ControlsPage {
                 show(ctx, &mut self.state, false, &palette);
             },
         );
+        output.textures_delta.clear();
         self.labels = output
             .shapes
             .into_iter()
@@ -96,6 +97,8 @@ impl ControlsPage {
             Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: vec2(0.0, delta_y),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
                 modifiers: Modifiers::NONE,
             },
         ]);
@@ -171,7 +174,9 @@ fn shortcuts_are_readable_in_a_column_close_to_the_actions() {
                 let key = page
                     .painted(&binding)
                     .unwrap_or_else(|| panic!("clipped or missing {binding}"));
-                assert!(key.font_size >= egui::TextStyle::Body.resolve(&page.ctx.style()).size);
+                assert!(
+                    key.font_size >= egui::TextStyle::Body.resolve(&page.ctx.global_style()).size
+                );
                 let gap = key.bounds.left() - name.right();
                 assert!(gap >= 8.0, "{name:?} too close to {binding} at {size}");
                 assert!((name.center().y - key.bounds.center().y).abs() < 3.0);

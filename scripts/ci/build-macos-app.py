@@ -81,7 +81,7 @@ def publish_app(staged, output):
         raise OSError(code, os.strerror(code), str(output))
 
 
-def build_disk_image(app, image):
+def build_disk_image(app, image, arch):
     try:
         from dmgbuild import build_dmg
     except ModuleNotFoundError as error:
@@ -94,8 +94,8 @@ def build_disk_image(app, image):
         str(image),
         "Open 360 Link",
         settings={
-            "format": "UDZO",
-            "compression_level": 9,
+            # LZMA is available on every Apple Silicon Mac. LZFSE also supports older Intel Macs.
+            "format": "ULMO" if arch == "arm64" else "ULFO",
             "files": [str(app)],
             "symlinks": {"Applications": "/Applications"},
             "window_rect": ((160, 140), (560, 280)),
@@ -159,6 +159,12 @@ def main():
     parser.add_argument(
         "--target", choices=MAC_ARCH, help="macOS Rust target (default: native)"
     )
+    parser.add_argument(
+        "--prebuilt",
+        nargs=2,
+        metavar=("EXECUTABLE", "VERSION"),
+        help="package the GUI and version already verified by the release build",
+    )
     args = parser.parse_args()
     output = args.output.expanduser().absolute()
     if sys.platform != "darwin" or output.suffix not in {".app", ".dmg"}:
@@ -169,8 +175,14 @@ def main():
     ):
         parser.error(f"Cannot replace this destination: {output}")
 
-    binary, version = build_gui(args.target)
-    if disk_image:
+    if args.prebuilt:
+        executable, version = args.prebuilt
+        binary = Path(executable)
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            parser.error(f"Cannot execute the prebuilt GUI: {binary}")
+    else:
+        binary, version = build_gui(args.target)
+    if disk_image or args.prebuilt:
         arch = MAC_ARCH[args.target] if args.target else platform.machine()
         subprocess.run(["lipo", binary, "-verify_arch", arch], check=True)
     revision = source_revision()
@@ -186,6 +198,7 @@ def main():
         (contents / "Resources").mkdir()
         shutil.copy2(binary, contents / "MacOS" / EXECUTABLE)
         shutil.copy2(ROOT / "assets/orbit-lens.icns", contents / "Resources")
+        # The Homebrew formula also installs the combined font notices by this name.
         shutil.copy2(ROOT / "assets/fonts/Inter-LICENSE.txt", contents / "Resources")
         metadata = {
             "CFBundleExecutable": EXECUTABLE,
@@ -206,7 +219,7 @@ def main():
         subprocess.run(["codesign", "--verify", "--strict", app], check=True)
         if disk_image:
             image = Path(stage) / "release.dmg"
-            build_disk_image(app, image)
+            build_disk_image(app, image, arch)
             image.replace(output)
         else:
             publish_app(app, output)

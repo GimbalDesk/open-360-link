@@ -1,20 +1,9 @@
-name: Build & Publish Release
+name: Stage draft release
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
-  release:
-    types:
-      - published
-  pull_request:
-    paths:
-      - .github/workflows/release.yaml
-      - .python-version
-      - scripts/ci/**
-      - Cargo.toml
-      - Cargo.lock
-      - crates/*/Cargo.toml
   workflow_dispatch:
     inputs:
       version:
@@ -30,182 +19,133 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event_name == 'pull_request' && github.run_id || inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+  group: release-${{ inputs.version && !startsWith(inputs.version, 'v') && format('v{0}', inputs.version) || inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   validate:
-    name: Validate GimbalDesk release
-    runs-on: ubuntu-latest
+    name: Identify the release source
+    runs-on: ubuntu-24.04
     if: >-
       github.repository == 'GimbalDesk/open-360-link' &&
-      (github.event_name == 'pull_request' ||
-       (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag')) ||
-       (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
-       (github.event_name == 'release' && !github.event.release.prerelease))
+      ((github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag')) ||
+       (github.event_name == 'push' && github.event.created && !github.event.deleted))
     outputs:
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
-      complete: ${{ steps.existing.outputs.complete }}
+      python_version: ${{ steps.python.outputs.python-version }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      create_tag: ${{ steps.source.outputs.create_tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v6
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        id: python
         with:
           python-version-file: .python-version
-      - name: Test release version parsing
-        run: bash scripts/ci/test-release-version.sh
-      - name: Test publication and retries
-        run: python3 -B scripts/ci/test-publish-release.py
       - name: Validate release trigger
         id: check
         env:
           RAW_VER: ${{ inputs.version }}
         run: bash scripts/ci/validate-release-trigger.sh
-
-      - name: Check committed release version
-        env:
-          RELEASE_VERSION: ${{ steps.check.outputs.version }}
-        run: python3 scripts/ci/check-release-version.py
-
-      - name: Check that the tagged source is on master
-        if: github.ref_type == 'tag'
-        run: git merge-base --is-ancestor HEAD origin/master
-
-      - name: Check for an already completed tag release
-        id: existing
-        if: github.ref_type == 'tag'
+      - name: Resolve the immutable source commit on master
+        id: source
         env:
           TAG: ${{ steps.check.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/publish-release.py --check-complete
+        run: bash scripts/ci/resolve-release-source.sh
+      - name: Verify the workspace and lockfile at the release commit
+        env:
+          RELEASE_VERSION: ${{ steps.check.outputs.version }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: python3 scripts/ci/check-release-version.py
 
-  build:
-    name: Build (${{ matrix.label }})
+  existing:
+    name: Check for a complete draft or a verified master build
     needs: validate
-    if: needs.validate.outputs.complete != 'true'
-    runs-on: ${{ matrix.label == 'macos-arm64' && inputs.intel_fallback && 'macos-15-intel' || matrix.os }}
-    env:
-      RUSTUP_TOOLCHAIN: stable
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: linux-x86_64
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - label: linux-arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - label: macos-arm64
-            os: macos-15
-            target: aarch64-apple-darwin
-          - label: macos-x86_64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-          - label: windows-x86_64
-            os: windows-2022
-            target: x86_64-pc-windows-msvc
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux GUI system libraries
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/install-linux-gui-dependencies.sh
-
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update --target "${{ matrix.target }}"
-
-      - name: Test release sources
-        if: matrix.label != 'macos-arm64' || runner.arch == 'ARM64'
-        run: cargo test --locked --workspace
-
-      - name: Cross-compile and link the Apple Silicon tests on Intel
-        if: matrix.label == 'macos-arm64' && runner.arch == 'X64'
-        run: cargo test --locked --release --workspace --target aarch64-apple-darwin --no-run
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - name: Install disk image packaging tools
-        if: runner.os == 'macOS'
-        run: python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
-
-      - name: Build and verify the release packages
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-        run: bash scripts/ci/package-release.sh "${{ matrix.target }}" "$RELEASE_VERSION"
-
-      - name: Upload release artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.label }}
-          path: dist/*
-          if-no-files-found: error
-
-  verify:
-    name: Verify the full release download set
-    needs:
-      - validate
-      - build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: release-*
-          path: release-assets
-          merge-multiple: true
-
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-assets
-        env:
-          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-        run: bash ../scripts/ci/generate-release-checksums.sh "$RELEASE_VERSION"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-checksums
-          path: release-assets/SHA256SUMS.txt
-          if-no-files-found: error
-
-  publish:
-    name: Publish GitHub Release
-    needs:
-      - validate
-      - verify
-    if: github.event_name != 'pull_request' && github.repository == 'GimbalDesk/open-360-link'
-    concurrency: publish-${{ needs.validate.outputs.tag }}
+    runs-on: ubuntu-24.04
     permissions:
+      actions: read
+      # GitHub requires push access to see draft releases.
       contents: write
-    runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.release.outputs.complete }}
+      artifact_id: ${{ steps.build.outputs.artifact_id }}
+      run_id: ${{ steps.build.outputs.run_id }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version-file: .python-version
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: release-*
-          path: release-assets
-          merge-multiple: true
-      - name: Verify downloads against the tested manifest
-        working-directory: release-assets
-        run: sha256sum -c SHA256SUMS.txt
-
-      - name: Verify the release tag points to the tested commit
+      - id: release
         env:
           TAG: ${{ needs.validate.outputs.tag }}
-        run: bash scripts/ci/ensure-release-tag.sh
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/publish-release.py --check-complete
+      - id: build
+        if: steps.release.outputs.complete == 'false' && !inputs.intel_fallback
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/find-built-release.sh
 
-      - name: Publish GitHub release
+  build:
+    needs:
+      - validate
+      - existing
+    if: needs.existing.outputs.complete == 'false' && !needs.existing.outputs.artifact_id
+    uses: ./.github/workflows/build.yaml
+    with:
+      ref: ${{ needs.validate.outputs.source_sha }}
+      python_version: ${{ needs.validate.outputs.python_version }}
+      version: ${{ needs.validate.outputs.version }}
+      full: true
+      preview: false
+      intel_fallback: ${{ inputs.intel_fallback || false }}
+
+  stage:
+    name: Verify downloads and stage draft for manual review
+    needs:
+      - validate
+      - existing
+      - build
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && needs.existing.result == 'success' &&
+      needs.existing.outputs.complete == 'false' &&
+      ((needs.existing.outputs.artifact_id != '' && needs.build.result == 'skipped') || needs.build.result == 'success')
+    concurrency: stage-${{ needs.validate.outputs.tag }}
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+      - name: Download the verified package set
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.existing.outputs.run_id || github.run_id }}
+          artifact-ids: ${{ needs.existing.outputs.artifact_id || needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: release-assets
+      - name: Recompute and compare the seven checksums
+        working-directory: release-assets
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: bash ../scripts/ci/generate-release-checksums.sh "$RELEASE_VERSION" --verify
+      - name: Verify the tag points to the exact build
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          CREATE_TAG: ${{ needs.validate.outputs.create_tag }}
+        run: bash scripts/ci/ensure-release-tag.sh
+      - name: Attach downloads and keep the release in draft
         env:
           TAG: ${{ needs.validate.outputs.tag }}
           GH_TOKEN: ${{ github.token }}

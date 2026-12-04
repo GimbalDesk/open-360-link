@@ -321,7 +321,7 @@ impl KeyIdentity {
 }
 
 pub(crate) fn track_key_presses(ctx: &Context) {
-    let id = Id::new(("camera-shortcut-keys-down", ctx.viewport_id()));
+    let id = Id::unique(("camera-shortcut-keys-down", ctx.viewport_id()));
     let mut keys_down = ctx
         .data_mut(|data| data.remove_temp::<HashSet<KeyIdentity>>(id))
         .unwrap_or_default();
@@ -330,7 +330,7 @@ pub(crate) fn track_key_presses(ctx: &Context) {
             keys_down.clear();
             return;
         }
-        // egui 0.29 counts repeats by logical key. Recompute before any widget consumes a key.
+        // egui counts repeats by logical key. Recompute before any widget consumes a key.
         for event in &mut input.events {
             match event {
                 Event::WindowFocused(_) => keys_down.clear(),
@@ -438,9 +438,9 @@ pub(crate) fn take_actions(
     bindings: &ShortcutBindings,
     blocked: bool,
 ) -> Vec<ShortcutAction> {
-    let id = Id::new(("camera-shortcut-repeats", ctx.viewport_id()));
-    let blocked = blocked || keyboard_editing(ctx) || ctx.memory(|memory| memory.any_popup_open());
-    let widget_focused = ctx.wants_keyboard_input();
+    let id = Id::unique(("camera-shortcut-repeats", ctx.viewport_id()));
+    let blocked = blocked || keyboard_editing(ctx) || ctx.any_popup_open();
+    let widget_focused = ctx.egui_wants_keyboard_input();
     let mut repeating = ctx
         .data_mut(|data| data.remove_temp::<HashMap<KeyIdentity, (Shortcut, ShortcutAction)>>(id))
         .unwrap_or_default();

@@ -17,6 +17,7 @@ impl ZoomWheel {
                 unit,
                 delta,
                 modifiers,
+                ..
             } = event
             {
                 if modifiers.any() {

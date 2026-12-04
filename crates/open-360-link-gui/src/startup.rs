@@ -410,12 +410,15 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        ctx.run(input, |ctx| {
+        let mut output = ctx.run_ui(input, |root_ui| {
+            let ctx = root_ui.ctx();
             app.poll_discovery(ctx);
             let theme = InsTheme::new(false);
-            app.render_workspace(ctx, &theme);
-            app.render_modals(ctx, &theme);
-        })
+            app.render_workspace(root_ui, &theme);
+            app.render_modals(root_ui.ctx(), &theme);
+        });
+        output.textures_delta.clear();
+        output
     }
 
     fn has_text(output: &FullOutput, text: &str) -> bool {
@@ -427,6 +430,7 @@ mod tests {
     #[test]
     fn slow_discovery_paints_settings_and_keeps_user_choices_when_the_camera_arrives() {
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
         let mut app = Insta360App::disconnected(CameraAppState::default());
         let camera = MockCameraTransport::new(CameraModel::Link2C);
         let monitored = camera.clone();
@@ -494,6 +498,7 @@ mod tests {
     #[test]
     fn timeout_can_retry_with_a_stuck_driver_and_a_late_result_cannot_replace_the_selection() {
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
         let mut app = Insta360App::disconnected(CameraAppState::default());
         let (finish_first, first_gate) = mpsc::channel();
         let camera = MockCameraTransport::new(CameraModel::Link);
@@ -573,6 +578,7 @@ mod tests {
     #[test]
     fn connected_refresh_keeps_the_live_source_and_resuming_a_released_camera_is_explicit() {
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
         for preview_open in [true, false] {
             let (mut app, camera, devices) = connected_fixture();
             let info = camera.camera_info().clone();
@@ -652,6 +658,7 @@ mod tests {
     #[test]
     fn switching_to_a_busy_camera_stops_old_motion_and_offers_retry() {
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
         let (mut app, old, _) = connected_fixture();
         let target = MockCameraTransport::new(CameraModel::Link2);
         let selected = target.camera_info().clone();

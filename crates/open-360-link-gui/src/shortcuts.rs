@@ -362,7 +362,15 @@ pub(crate) fn take_open_settings(ctx: &Context) -> bool {
 }
 
 pub(crate) fn take_captured_key(ctx: &Context) -> Option<Result<Shortcut, String>> {
-    let (logical, physical) = take_fresh_key(ctx, |_| true)?;
+    let (logical, physical) = take_fresh_key(ctx, |logical| {
+        // Keep the inline editor's Clear, Reset and Cancel buttons keyboard-accessible.
+        let modifiers = logical.modifiers.to_egui();
+        match logical.key {
+            Key::Tab => !modifiers.is_none() && modifiers != Modifiers::SHIFT,
+            Key::Enter | Key::Space => !modifiers.is_none(),
+            _ => true,
+        }
+    })?;
     if logical == OPEN_SETTINGS && logical != physical {
         Some(Err(format!(
             "{physical} is reserved for App settings ({logical} on this keyboard layout)."

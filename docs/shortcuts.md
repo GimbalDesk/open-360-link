@@ -28,13 +28,13 @@ All shortcut rows are editable, including when a camera is disconnected. Framing
 
 ## Change, disable, or restore a shortcut
 
-1. In **App settings → Controls**, click the current key or **Unassigned** next to an action.
-2. At **Press a shortcut…**, press the new combination. The app saves it immediately. If the combination is reserved or already assigned, the editor stays open so you can try another. Press **Esc** or click **Cancel** to leave that binding unchanged. Switching tabs or taking focus away from the app also cancels capture.
-3. Use **Clear** to disable a binding. Use **Reset** on that row to restore its default. If another action uses that default, clear or change the other binding first. **Reset shortcuts to defaults** restores all 26 assignments and keeps your background preference.
+1. In **App settings → Controls**, expand the group that contains the action. **Camera & window modes** starts open. The numbered shortcuts are under **Saved positions** and **Camera selection**.
+2. Select the action or its displayed key, then press the new combination. The app saves it immediately. If the combination is reserved or already assigned, the editor stays open so you can try another. **Esc** or **Cancel** ends editing. Switching settings tabs or taking focus away from the app also cancels capture.
+3. While editing a row, choose **Clear** to remove its binding or **Reset** to restore a customized binding. Use **Tab** to reach these buttons from the keyboard. If another action uses the default, clear or change that binding first. **Reset all** at the top restores all 26 assignments and keeps your background preference.
 
 Close Settings before trying the keys. Camera shortcuts pause in Settings, menus, camera dialogs, and the Smart Whiteboard preview, and while you edit text. Release and press a key again if you held it while closing one of these controls. With focused-window input, arrow shortcuts also yield to controls that have keyboard focus. The editor reserves the App settings shortcut wherever the comma appears on your keyboard layout. On macOS, the default zoom-in shortcut uses **Option** with the physical US **= / +** position or keypad **+**.
 
-On macOS, background shortcuts use system registration while another app is active. For background bindings, use Control, Option, or Command, or a function key from **F1** through **F20**. If registration fails, the affected row identifies the physical key, such as **Number row 1** or **Keypad 1**. Other physical keys for the same shortcut can still work in the background. The focused window handles shortcuts using the keyboard events it receives. In the background, holding a zoom shortcut repeats it every 100 ms while the app can process input.
+On macOS, background shortcuts use system registration while another app is active. For background bindings, use Control, Option, or Command, or a function key from **F1** through **F20**. If a group shows an issue count, expand it to see which physical key failed to register, such as **Number row 1** or **Keypad 1**. Other physical keys for the same shortcut can still work in the background. The focused window handles shortcuts using the keyboard events it receives. In the background, holding a zoom shortcut repeats it every 100 ms while the app can process input.
 
 ## Fixed controls and differences from Insta360 Link Controller
 

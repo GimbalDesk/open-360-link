@@ -1,3 +1,5 @@
+mod controls;
+
 use egui::{
     pos2, vec2, Align, Align2, Button, Color32, Context, FontId, Frame, Id, Layout, Rect, RichText,
     ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
@@ -364,106 +366,10 @@ fn save_shortcuts(
     }
 }
 
-fn controls(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
-    heading(ui, "Camera shortcuts", theme);
-    #[cfg(target_os = "macos")]
-    {
-        let mut enabled = state.shortcut_bindings.background_enabled();
-        if ui
-            .checkbox(&mut enabled, "Allow shortcuts in the background")
-            .changed()
-        {
-            let mut bindings = state.shortcut_bindings.clone();
-            bindings.set_background_enabled(enabled);
-            save_shortcuts(ui.ctx(), state, bindings, None);
-        }
-    }
-    if !cfg!(target_os = "macos") || !state.shortcut_bindings.background_enabled() {
-        ui.label(
-            RichText::new("Shortcuts work while Open 360 Link is focused.").color(theme.text02),
-        );
-    } else if !state.global_hotkeys.issues().is_empty() {
-        ui.label(
-            RichText::new("Registration failures fall back to focused-window input.")
-                .color(theme.text02),
-        );
-    }
-    if ui.button("Reset shortcuts to defaults").clicked() {
-        let mut bindings = state.shortcut_bindings.clone();
-        bindings.reset();
-        state.shortcut_capture = None;
-        save_shortcuts(ui.ctx(), state, bindings, None);
-    }
-    notice(ui, None);
-    ui.add_space(6.0);
-    for action in ShortcutAction::ALL.iter().copied() {
-        let active = state.shortcut_capture == Some(action);
-        let shortcut = state.shortcut_bindings.get(action);
-        ui.push_id(action, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(action.label());
-                if active {
-                    ui.label(RichText::new("Press a shortcut…").strong());
-                    if ui.button("Cancel").clicked() {
-                        state.shortcut_capture = None;
-                        clear_notice(ui.ctx());
-                    }
-                } else {
-                    let value =
-                        shortcut.map_or_else(|| "Unassigned".to_owned(), |key| key.to_string());
-                    let title = format!("Change shortcut for {}", action.label());
-                    if ui.button(&value).on_hover_text(title).clicked() {
-                        clear_notice(ui.ctx());
-                        state.shortcut_capture = Some(action);
-                    }
-                    if shortcut.is_some() && ui.button("Clear").clicked() {
-                        let mut bindings = state.shortcut_bindings.clone();
-                        bindings.unassign(action);
-                        state.shortcut_capture = None;
-                        save_shortcuts(ui.ctx(), state, bindings, Some(action));
-                    }
-                    if state.shortcut_bindings.is_custom(action) && ui.button("Reset").clicked() {
-                        let mut bindings = state.shortcut_bindings.clone();
-                        state.shortcut_capture = None;
-                        match bindings.reset_action(action) {
-                            Ok(()) => {
-                                save_shortcuts(ui.ctx(), state, bindings, Some(action));
-                            }
-                            Err(message) => set_control_notice(ui.ctx(), Some(action), message),
-                        }
-                    }
-                }
-            });
-            notice(ui, Some(action));
-            if let Some(issue) = state.global_hotkeys.issues().iter().find(|issue| {
-                state.shortcut_bindings.background_enabled() && issue.action == action
-            }) {
-                ui.label(RichText::new(issue.to_string()).small().color(theme.text02));
-            }
-        });
-    }
-    ui.add_space(10.0);
-    ui.separator();
-    heading(ui, "App controls", theme);
-    let settings = shortcuts::open_settings_label();
-    for (action, gesture) in [
-        ("Pan and tilt", "Drag the preview"),
-        ("Zoom", "Scroll over the preview"),
-        ("Open Settings", &settings),
-        ("Close Settings", "Esc"),
-        ("Move keyboard focus", "Tab / Shift + Tab"),
-        ("Activate a focused control", "Enter or Space"),
-    ] {
-        ui.label(RichText::new(action).strong());
-        ui.label(RichText::new(gesture).color(theme.text02));
-        ui.add_space(5.0);
-    }
-}
-
 fn section(ui: &mut Ui, state: &mut CameraAppState, connected: bool, theme: &InsTheme) -> bool {
     match state.preference_tab {
         PreferenceTab::General => general(ui, state, theme),
-        PreferenceTab::Hotkeys => controls(ui, state, theme),
+        PreferenceTab::Hotkeys => controls::show(ui, state, theme),
         PreferenceTab::GetLog => {
             heading(ui, "Camera logs", theme);
             ui.label("The camera restarts as a read-only USB drive. Copy the Log folder from the drive, then reconnect the camera to resume video.");
@@ -974,3 +880,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod shortcut_layout_tests;

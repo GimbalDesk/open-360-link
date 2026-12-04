@@ -23,12 +23,14 @@ Apple hasn’t notarized Open 360 Link, so macOS may block the first launch. If 
 
 ### Package manager options
 
-**macOS — Homebrew.** The tap provides the prebuilt stable release. Add `--HEAD` to build the current `master`. On Apple Silicon the tap installs FFmpeg. On Intel, install a compatible FFmpeg separately for recording. [GimbalDesk Homebrew tap](https://github.com/GimbalDesk/homebrew-tap)
+**macOS — Homebrew.** The tap installs the prebuilt stable app, CLI, and server. Add `--HEAD` to build the current `master`. On Apple Silicon the tap installs FFmpeg. On Intel, install a compatible FFmpeg separately for recording. [GimbalDesk Homebrew tap](https://github.com/GimbalDesk/homebrew-tap)
 
 ```sh
 brew install gimbaldesk/tap/open-360-link
 open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
 ```
+
+Run `brew upgrade gimbaldesk/tap/open-360-link` to update. To install a specific release, use its versioned formula, for example `brew install gimbaldesk/tap/open-360-link@1.0.0`.
 
 **Windows — Scoop or WinGet.** Install the controller from the ZIP above. To add FFmpeg, run `scoop install ffmpeg` or `winget install --id Gyan.FFmpeg --exact` in PowerShell.
 

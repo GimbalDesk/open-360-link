@@ -31,11 +31,16 @@ jobs:
     outputs:
       full: ${{ steps.plan.outputs.full }}
       version: ${{ steps.plan.outputs.version }}
+      python_version: ${{ steps.python.outputs.python-version }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 2
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        id: python
+        with:
+          python-version-file: .python-version
       - id: plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -53,6 +58,7 @@ jobs:
     uses: ./.github/workflows/build.yaml
     with:
       ref: ${{ github.sha }}
+      python_version: ${{ needs.plan.outputs.python_version }}
       version: ${{ needs.plan.outputs.version }}
       full: ${{ needs.plan.outputs.full == 'true' }}
       preview: true

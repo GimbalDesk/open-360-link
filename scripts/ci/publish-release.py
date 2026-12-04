@@ -8,15 +8,23 @@ import re
 import subprocess
 import sys
 
-
 MANIFEST = "SHA256SUMS.txt"
 
 
 def release_info(repo, tag):
     result = subprocess.run(
-        ["gh", "release", "view", tag, "--repo", repo, "--json",
-         "databaseId,tagName,isDraft,isPrerelease,assets"],
-        capture_output=True, text=True,
+        [
+            "gh",
+            "release",
+            "view",
+            tag,
+            "--repo",
+            repo,
+            "--json",
+            "databaseId,tagName,isDraft,isPrerelease,assets",
+        ],
+        capture_output=True,
+        text=True,
     )
     if result.returncode:
         if result.stderr.strip() == "release not found":
@@ -31,8 +39,10 @@ def check_release(release, tag, names):
     existing = {asset["name"] for asset in release["assets"]}
     missing = [name for name in names if name not in existing]
     if missing and not release["isDraft"]:
-        raise SystemExit(f"Published release {tag} is missing {', '.join(missing)}. "
-                         "Restore its downloads manually or prepare a new version.")
+        raise SystemExit(
+            f"Published release {tag} is missing {', '.join(missing)}. "
+            "Restore its downloads manually or prepare a new version."
+        )
     return missing
 
 
@@ -44,20 +54,29 @@ def missing_assets(release, tag, checksums):
         name = asset["name"]
         if name in expected_names:
             digest = asset.get("digest") or ""
-            if asset["state"] != "uploaded" or not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+            if asset["state"] != "uploaded" or not re.fullmatch(
+                "sha256:[0-9a-f]{64}", digest
+            ):
                 raise SystemExit(f"Cannot verify existing release asset: {name}")
             remote[name] = digest.removeprefix("sha256:")
 
     if MANIFEST in remote:
         # A duplicate build can produce different DMG bytes. Validate the existing
         # release set against its own manifest, including local bytes for any gaps.
-        manifest = "".join(f"{remote.get(name, digest)}  {name}\n" for name, digest in checksums.items())
+        manifest = "".join(
+            f"{remote.get(name, digest)}  {name}\n"
+            for name, digest in checksums.items()
+        )
         if hashlib.sha256(manifest.encode()).hexdigest() != remote[MANIFEST]:
-            raise SystemExit(f"{tag} has a checksum manifest inconsistent with the release assets")
+            raise SystemExit(
+                f"{tag} has a checksum manifest inconsistent with the release assets"
+            )
     else:
         for name, digest in remote.items():
             if digest != checksums[name]:
-                raise SystemExit(f"{name} already exists with different bytes. Retry the original upload job.")
+                raise SystemExit(
+                    f"{name} already exists with different bytes. Retry the original upload job."
+                )
     return missing
 
 
@@ -66,7 +85,12 @@ def already_complete(repo, tag):
     if release is None:
         return False
     names = subprocess.check_output(
-        ["bash", "scripts/ci/generate-release-checksums.sh", tag.removeprefix("v"), "--list"],
+        [
+            "bash",
+            "scripts/ci/generate-release-checksums.sh",
+            tag.removeprefix("v"),
+            "--list",
+        ],
         text=True,
     ).splitlines()
     if check_release(release, tag, [*names, MANIFEST]):
@@ -84,8 +108,22 @@ def stage_draft(repo, tag, directory):
         checksums[name] = digest
     release = release_info(repo, tag)
     if release is None:
-        subprocess.run(["gh", "release", "create", tag, "--repo", repo, "--verify-tag",
-                        "--draft", "--title", tag, "--generate-notes"], check=True)
+        subprocess.run(
+            [
+                "gh",
+                "release",
+                "create",
+                tag,
+                "--repo",
+                repo,
+                "--verify-tag",
+                "--draft",
+                "--title",
+                tag,
+                "--generate-notes",
+            ],
+            check=True,
+        )
         release = release_info(repo, tag)
     if release is None:
         raise SystemExit(f"Cannot find the new draft for {tag}")
@@ -94,10 +132,14 @@ def stage_draft(repo, tag, directory):
 
     def upload(names):
         paths = [directory / name for name in names]
-        subprocess.run(["gh", "release", "upload", tag, "--repo", repo, *paths], check=True)
+        subprocess.run(
+            ["gh", "release", "upload", tag, "--repo", repo, *paths], check=True
+        )
         current = release_info(repo, tag)
         if current is None or current["databaseId"] != release_id:
-            raise SystemExit(f"The GitHub release for {tag} disappeared or was replaced during upload")
+            raise SystemExit(
+                f"The GitHub release for {tag} disappeared or was replaced during upload"
+            )
         return current
 
     missing = missing_assets(release, tag, checksums)

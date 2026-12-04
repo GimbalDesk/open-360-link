@@ -33,13 +33,18 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
+      python_version: ${{ steps.python.outputs.python-version }}
       source_sha: ${{ steps.source.outputs.source_sha }}
       create_tag: ${{ steps.source.outputs.create_tag }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        id: python
+        with:
+          python-version-file: .python-version
       - name: Validate release trigger
         id: check
         env:
@@ -69,9 +74,12 @@ jobs:
       artifact_id: ${{ steps.build.outputs.artifact_id }}
       run_id: ${{ steps.build.outputs.run_id }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
       - id: release
         env:
           TAG: ${{ needs.validate.outputs.tag }}
@@ -92,6 +100,7 @@ jobs:
     uses: ./.github/workflows/build.yaml
     with:
       ref: ${{ needs.validate.outputs.source_sha }}
+      python_version: ${{ needs.validate.outputs.python_version }}
       version: ${{ needs.validate.outputs.version }}
       full: true
       preview: false
@@ -113,9 +122,12 @@ jobs:
       contents: write
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
       - name: Download the verified package set
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.existing.outputs.run_id || github.run_id }}

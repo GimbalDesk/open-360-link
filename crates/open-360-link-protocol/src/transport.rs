@@ -163,6 +163,7 @@ pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError>
 pub struct NusbTransport {
     info: DiscoveredCamera,
     serial_number: Option<String>,
+    #[cfg(not(target_os = "windows"))]
     device: Option<nusb::Device>,
     interface: Option<nusb::Interface>,
     #[cfg(target_os = "linux")]
@@ -478,6 +479,7 @@ impl NusbTransport {
         Ok(Self {
             info,
             serial_number: dev_info.serial_number().map(str::to_owned),
+            #[cfg(not(target_os = "windows"))]
             device,
             interface,
             #[cfg(target_os = "linux")]

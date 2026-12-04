@@ -97,6 +97,7 @@ jobs:
         shell: bash
     env:
       RUSTUP_TOOLCHAIN: stable
+      RUSTFLAGS: -Dunused
       CARGO_NET_OFFLINE: "true"
       RELEASE_VERSION: ${{ inputs.version }}
       MAC_LABEL: ${{ matrix.os == 'macos-15' && 'macos-arm64' || 'macos-x86_64' }}

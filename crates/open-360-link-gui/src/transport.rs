@@ -14,14 +14,6 @@ impl GuiTransport {
     pub fn is_mock(&self) -> bool {
         matches!(self, Self::Mock(_))
     }
-
-    #[cfg(test)]
-    pub fn command_log(&self) -> Option<Vec<(UvcRequest, u8, u8, Vec<u8>)>> {
-        match self {
-            Self::Usb(_) => None,
-            Self::Mock(mock) => Some(mock.command_log()),
-        }
-    }
 }
 
 impl UvcControlTransport for GuiTransport {

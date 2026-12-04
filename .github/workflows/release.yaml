@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yaml
+      - .python-version
       - scripts/ci/**
       - Cargo.toml
       - Cargo.lock
@@ -50,6 +51,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
       - name: Test release version parsing
         run: bash scripts/ci/test-release-version.sh
       - name: Test publication and retries
@@ -124,9 +128,8 @@ jobs:
         run: cargo test --locked --release --workspace --target aarch64-apple-darwin --no-run
 
       - uses: actions/setup-python@v6
-        if: runner.os != 'Linux'
         with:
-          python-version: "3.13"
+          python-version-file: .python-version
       - name: Install disk image packaging tools
         if: runner.os == 'macOS'
         run: python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
@@ -185,6 +188,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*

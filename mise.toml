@@ -27,7 +27,7 @@ run = "cargo test --locked --workspace"
 
 [tasks.format-python]
 description = "Format Python files with Black"
-run = "python3 -m black ."
+run = "uv run --no-project --with-requirements scripts/ci/requirements-black.txt python -m black ."
 
 [tasks.package-release]
 description = "Build and package release binaries for a target (usage: mise run package-release [target] [version])"

@@ -102,20 +102,21 @@ mise run gui
 
 ### Build the macOS app
 
-Install the Xcode Command Line Tools (`xcode-select --install`), Python 3 and a current stable Rust toolchain. Run these commands from the repository root.
+Install the Xcode Command Line Tools (`xcode-select --install`), `uv`, and a current stable Rust toolchain. Run these commands from the repository root. `uv` uses the Python 3.14 version specified in `.python-version`. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
-python3 scripts/ci/build-macos-app.py
+uv run --no-project python scripts/ci/build-macos-app.py
 open "dist/Open 360 Link.app"
 ```
 
 The script builds for the native architecture of your Mac and signs the bundle locally. You can move it to Applications. Live preview uses AVFoundation. For MP4 recording, install FFmpeg with `brew install ffmpeg` or make an FFmpeg build with `libx264` available on your PATH.
 
-To package the app in a drag-to-install disk image, run these commands in a Python 3.11+ virtual environment.
+To package the app in a drag-to-install disk image, create a virtual environment with `uv` and install the pinned packaging dependencies.
 
 ```sh
-python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
-python3 scripts/ci/build-macos-app.py --output "dist/Open 360 Link.dmg"
+uv venv
+uv pip install --python .venv/bin/python --require-hashes -r scripts/ci/dmg/requirements.txt
+.venv/bin/python scripts/ci/build-macos-app.py --output "dist/Open 360 Link.dmg"
 ```
 
 ### Build the command-line tools and GUI

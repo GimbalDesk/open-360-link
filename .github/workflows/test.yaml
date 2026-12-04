@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          python-version-file: .python-version
       - run: python3 -m pip install -r scripts/ci/requirements-black.txt
       - run: python3 -m black --check .
 
@@ -61,7 +61,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --no-self-update --target "${{ matrix.target }}"
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          python-version-file: .python-version
       - name: Install disk image packaging tools
         run: python3 -m pip install --require-hashes -r scripts/ci/dmg/requirements.txt
       - name: Build and verify the disk image

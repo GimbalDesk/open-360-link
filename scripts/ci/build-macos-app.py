@@ -95,7 +95,6 @@ def build_disk_image(app, image):
         "Open 360 Link",
         settings={
             "format": "UDZO",
-            "compression_level": 9,
             "files": [str(app)],
             "symlinks": {"Applications": "/Applications"},
             "window_rect": ((160, 140), (560, 280)),

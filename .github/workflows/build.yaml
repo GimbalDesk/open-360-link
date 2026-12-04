@@ -42,13 +42,13 @@ jobs:
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Restore locked Cargo sources
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: &registry_sources |
             ${{ runner.temp }}/cargo-prep/registry/cache
@@ -62,13 +62,13 @@ jobs:
         run: cargo +stable fetch --locked
       - name: Cache sources for subsequent runs
         if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: *registry_sources
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Share crate archives and sparse index with native builders
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cargo-sources-${{ github.run_attempt }}
           path: *registry_sources
@@ -102,7 +102,7 @@ jobs:
       MAC_LABEL: ${{ matrix.os == 'macos-15' && 'macos-arm64' || 'macos-x86_64' }}
     steps:
       - name: Check out the source to build
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -128,7 +128,7 @@ jobs:
         run: rustup target add aarch64-apple-darwin
 
       - name: Download shared Cargo sources
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           merge-multiple: true
@@ -159,7 +159,7 @@ jobs:
         if: matrix.os == 'macos-15' && runner.arch == 'X64'
         run: cargo test --locked --release --workspace --target "$TARGET" --no-run
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         if: inputs.full || runner.os == 'macOS'
         with:
           python-version: ${{ inputs.python_version }}
@@ -174,7 +174,7 @@ jobs:
 
       - name: Upload this platform's release packages
         if: inputs.full
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.os }}
           path: dist/*
@@ -193,7 +193,7 @@ jobs:
 
       - name: Upload the preview download
         if: inputs.preview && runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: open-360-link-${{ env.MAC_LABEL }}
           path: dist/open-360-link-${{ env.MAC_LABEL }}.dmg
@@ -209,14 +209,14 @@ jobs:
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/ci
 
       - name: Collect downloads from all five platforms
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: release-assets
@@ -230,7 +230,7 @@ jobs:
 
       - name: Upload the verified downloads and manifest together
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: verified-release-v1-${{ inputs.ref }}
           path: release-assets/*

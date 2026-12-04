@@ -112,7 +112,7 @@ mise run gui
 
 To try a newer Mac preview, sign in to GitHub and download the `open-360-link-macos-arm64` or `open-360-link-macos-x86_64` artifact from a successful [preview build](https://github.com/GimbalDesk/open-360-link/actions/workflows/test.yaml). Unzip the artifact to find the disk image.
 
-Install the Xcode Command Line Tools (`xcode-select --install`), `uv`, and a current stable Rust toolchain. Run these commands from the repository root. `uv` uses the Python 3.14 version specified in `.python-version`. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
+Install the Xcode Command Line Tools (`xcode-select --install`), `uv`, and a current stable Rust toolchain. Run these commands from the repository root. `uv` uses the Python version specified in `.python-version`. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
 uv run --no-project python scripts/ci/build-macos-app.py

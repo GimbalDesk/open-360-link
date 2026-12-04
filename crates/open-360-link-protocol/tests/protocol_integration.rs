@@ -1,6 +1,59 @@
 use open_360_link_protocol::*;
 
 #[test]
+fn overhead_mode_preserves_explicit_pitch_in_the_hardware_payload() {
+    struct HardwareFixture {
+        info: DiscoveredCamera,
+        expected_pitch: i16,
+    }
+
+    impl UvcControlTransport for HardwareFixture {
+        fn camera_info(&self) -> &DiscoveredCamera {
+            &self.info
+        }
+
+        fn set_cur(&self, unit: u8, selector: u8, data: &[u8]) -> Result<(), TransportError> {
+            assert_eq!(unit, self.info.unit_ids.extension_unit_id);
+            assert_eq!(selector, xu1_selectors::VIDEO_MODE);
+            assert_eq!(data.len(), 56);
+            assert_eq!(data[0], VideoMode::OverheadShot as u8);
+            assert_eq!(data[0x34..0x36], self.expected_pitch.to_le_bytes());
+            Ok(())
+        }
+
+        fn get_req(
+            &self,
+            _: UvcRequest,
+            _: u8,
+            _: u8,
+            _: usize,
+        ) -> Result<Vec<u8>, TransportError> {
+            panic!("Setting a framing mode should issue one write");
+        }
+    }
+
+    let mut info = MockCameraTransport::new(CameraModel::Link)
+        .camera_info()
+        .clone();
+    info.unique_id = "fixture-link".into();
+    for (pitch, expected_pitch) in [(0, -450), (-802, -802)] {
+        let camera = Insta360CameraController::new(HardwareFixture {
+            info: info.clone(),
+            expected_pitch,
+        });
+        camera
+            .set_video_mode_raw(
+                VideoMode::OverheadShot,
+                &VideoModeAuxData {
+                    pitch,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+}
+
+#[test]
 fn standard_exposure_readback_uses_shutter_denominators_and_rejects_short_transfers() {
     struct Readback {
         info: DiscoveredCamera,

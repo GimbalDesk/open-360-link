@@ -12,6 +12,55 @@ use crate::state::CameraAppState;
 
 const ARCSECONDS_PER_RADIAN: f64 = 3600.0 * 180.0 / std::f64::consts::PI;
 
+pub(crate) fn nudge_gimbal<T: UvcControlTransport>(
+    ctx: &egui::Context,
+    state: &mut CameraAppState,
+    camera: &Insta360CameraController<T>,
+    x: i8,
+    y: i8,
+) {
+    let cmd = (if x == 0 { 0 } else { 4 }, x, if y == 0 { 0 } else { 4 }, y);
+    let now = Instant::now();
+    if cmd == state.last_ptz_cmd
+        && state
+            .last_ptz_send_time
+            .is_some_and(|last| now - last < Duration::from_millis(80))
+    {
+        return;
+    }
+    state.ptz_presets.cancel_recall();
+    let stop_at = now + Duration::from_millis(120);
+    // A timed-out write may still have reached the camera.
+    state.nudge_stop_at = Some(stop_at);
+    state.last_ptz_send_time = Some(now);
+    match camera.set_pantilt_relative_ext(cmd.0, cmd.1, cmd.2, cmd.3) {
+        Ok(()) => state.last_ptz_cmd = cmd,
+        Err(error) => state.show_toast(format!("Could not move gimbal: {error}"), true),
+    }
+    ctx.request_repaint_after(stop_at.saturating_duration_since(Instant::now()));
+}
+
+pub(crate) fn reset_view<T: UvcControlTransport>(
+    state: &mut CameraAppState,
+    camera: &Insta360CameraController<T>,
+) {
+    if camera.capabilities().has_physical_gimbal {
+        state.ptz_presets.cancel_recall();
+        match camera.reset_gimbal() {
+            Ok(()) => {
+                state.pan_deg = 0.0;
+                state.tilt_deg = 0.0;
+                state.zoom_x = 1.0;
+            }
+            Err(error) => state.show_toast(format!("Could not reset view: {error}"), true),
+        }
+    } else {
+        state.host_ptz_x = 0.5;
+        state.host_ptz_y = 0.5;
+        state.set_manual_zoom(camera, 1.0);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Axis {
     min: i32,

@@ -544,9 +544,8 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     pub fn reset_gimbal(&self) -> Result<(), TransportError> {
         if self.is_hardware() {
             // `Webcam::CameraInsta::resetPTZ` (`0x100097ce4`): resets pan/tilt to (0, 0) and zoom to 100
-            let _ = self.set_pantilt_absolute(0, 0);
-            let _ = self.set_zoom(100);
-            return Ok(());
+            self.set_pantilt_absolute(0, 0)?;
+            return self.set_zoom(100);
         }
         self.transport.set_cur(
             self.unit_ids().extension_unit_id,
@@ -723,10 +722,10 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             buf[0x2a..0x2e].copy_from_slice(&3610i32.to_le_bytes());
             buf[0x2e..0x32].copy_from_slice(&3610i32.to_le_bytes());
             buf[0x32..0x34].copy_from_slice(&0u16.to_le_bytes());
-            let pitch_val = if mode == VideoMode::DeskView {
-                if aux.pitch != 0 { aux.pitch } else { -100 }
-            } else {
-                -450
+            let pitch_val = match mode {
+                VideoMode::DeskView | VideoMode::OverheadShot if aux.pitch != 0 => aux.pitch,
+                VideoMode::DeskView => -100,
+                _ => -450,
             };
             buf[0x34..0x36].copy_from_slice(&pitch_val.to_le_bytes());
             return self.transport.set_cur(

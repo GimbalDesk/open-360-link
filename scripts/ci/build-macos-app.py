@@ -197,6 +197,7 @@ def main():
         (contents / "Resources").mkdir()
         shutil.copy2(binary, contents / "MacOS" / EXECUTABLE)
         shutil.copy2(ROOT / "assets/orbit-lens.icns", contents / "Resources")
+        # The Homebrew formula also installs the combined font notices by this name.
         shutil.copy2(ROOT / "assets/fonts/Inter-LICENSE.txt", contents / "Resources")
         metadata = {
             "CFBundleExecutable": EXECUTABLE,

@@ -824,8 +824,8 @@ fn renaming_a_position_keeps_inspector_actions_inside_the_rail() {
     view.click("...", 2);
     view.click("Rename", 0);
     view.frame(Vec::new());
-    let long_name = "Wide position ".repeat(4);
-    view.frame(vec![Event::Text(long_name.clone())]);
+    let long_name = "Wide position Ҟ ".repeat(4);
+    view.frame(vec![Event::Paste(long_name.clone())]);
     view.click("Save", 0);
     assert_eq!(view.state.ptz_presets.name(1), long_name.trim());
 }

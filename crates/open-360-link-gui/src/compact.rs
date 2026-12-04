@@ -601,6 +601,7 @@ mod tests {
             };
             app.state.ptz_presets.availability = PresetAvailability::Ready;
             let ctx = Context::default();
+            crate::theme::configure(&ctx);
             let original_size = vec2(991.0, 611.0);
             ctx.run_ui(
                 RawInput {

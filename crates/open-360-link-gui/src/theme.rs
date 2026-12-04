@@ -1,6 +1,6 @@
 use egui::{
-    Align, Color32, Context, CornerRadius, FontId, Layout, RichText, Stroke, Style, Ui, Vec2,
-    Visuals,
+    Align, Color32, Context, CornerRadius, FontData, FontDefinitions, FontId, FontTweak, Layout,
+    RichText, Stroke, Style, Ui, Vec2, Visuals,
 };
 
 /// Workspace surfaces, text and camera-control accents for both appearances.
@@ -82,16 +82,31 @@ impl Default for InsTheme {
 
 /// Install the offline typeface and both palettes once, before creating the first window.
 pub fn configure(ctx: &Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "Inter".into(),
-        egui::FontData::from_static(include_bytes!("../../../assets/fonts/Inter.ttf")).into(),
-    );
-    fonts
-        .families
-        .get_mut(&egui::FontFamily::Proportional)
-        .unwrap()
-        .insert(0, "Inter".into());
+    let mut fonts = FontDefinitions::empty();
+    // Keep egui's proportional fallbacks for names, paths, and platform symbols.
+    let faces = [
+        (
+            "Inter",
+            FontData::from_static(include_bytes!("../../../assets/fonts/Inter.ttf")),
+        ),
+        (
+            "Ubuntu-Light",
+            FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT),
+        ),
+        (
+            "egui-icons",
+            FontData::from_static(epaint_default_fonts::EGUI_ICONS).tweak(FontTweak {
+                scale: 0.9,
+                ..Default::default()
+            }),
+        ),
+    ];
+    for (name, face) in faces {
+        fonts.font_data.insert(name.into(), face.into());
+        for family in fonts.families.values_mut() {
+            family.push(name.into());
+        }
+    }
     ctx.set_fonts(fonts);
     apply_ins_theme(ctx, true);
     apply_ins_theme(ctx, false);

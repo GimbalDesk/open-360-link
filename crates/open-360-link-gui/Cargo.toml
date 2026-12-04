@@ -14,6 +14,7 @@ path = "src/main.rs"
 open-360-link-protocol = { path = "../open-360-link-protocol" }
 eframe.workspace = true
 egui.workspace = true
+epaint_default_fonts = "0.38.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 serde.workspace = true
 serde_json.workspace = true

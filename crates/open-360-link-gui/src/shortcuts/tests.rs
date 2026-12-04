@@ -275,6 +275,7 @@ fn keyboard_focused_widgets_keep_their_keys() {
     let bindings = ShortcutBindings::default();
     for (key, text_edit) in [(Key::ArrowUp, false), (Key::T, true)] {
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
         let mut text = String::new();
         run_input(
             &ctx,

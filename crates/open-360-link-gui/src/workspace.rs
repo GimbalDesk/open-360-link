@@ -674,6 +674,7 @@ mod framing_menu_tests {
     #[test]
     fn original_link_has_no_empty_more_menu_and_keeps_desk_angle_accessible() {
         let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
         let mut app = Insta360App::disconnected(CameraAppState::default());
         let mut footer_has_more = |model, mode| {
             app.controller = Insta360CameraController::new(crate::transport::GuiTransport::Mock(

@@ -46,7 +46,13 @@ if [[ "$EXT" == zip ]]; then
   "$python" -m zipfile -e "$archive" "$stage/check"
   cmp assets/fonts/Inter-LICENSE.txt "$stage/check/$STAGE_NAME/Inter-LICENSE.txt"
 else
-  cp -r assets "$STAGE_DIR/"
+  mkdir -p "$STAGE_DIR/assets/fonts"
+  cp assets/fonts/Inter-LICENSE.txt "$STAGE_DIR/assets/fonts/"
+  if [[ "$ASSET_SUFFIX" == macos-* ]]; then
+    cp assets/orbit-lens.icns "$STAGE_DIR/assets/"
+  else
+    cp assets/open-360-link.{desktop,svg} "$STAGE_DIR/assets/"
+  fi
   tar -czf "$archive" -C "$stage" "$STAGE_NAME"
   tar -xzf "$archive" -C "$stage/check"
 fi

@@ -123,7 +123,7 @@ jobs:
         if: matrix.label == 'macos-arm64' && runner.arch == 'X64'
         run: cargo test --locked --release --workspace --target aarch64-apple-darwin --no-run
 
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/setup-python@v6
         if: runner.os != 'Linux'
         with:
           python-version: "3.13"

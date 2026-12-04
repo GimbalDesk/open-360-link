@@ -52,6 +52,12 @@ const GROUPS: &[(&str, &[ShortcutAction])] = &[
 ];
 
 pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
+    let window_size = ui.ctx().screen_rect().size();
+    let size_id = ui.make_persistent_id("previous-window-size");
+    let previous_size = ui.data_mut(|data| {
+        std::mem::replace(data.get_temp_mut_or(size_id, window_size), window_size)
+    });
+    let window_shrank = window_size.y < previous_size.y || window_size.x < previous_size.x;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Camera shortcuts")
@@ -133,7 +139,11 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
                 if disclosure(ui, label, index == 0, issues, theme) {
                     let column = label_column(ui, actions.iter().map(|action| action.label()));
                     for &action in actions {
-                        ui.push_id(action, |ui| binding_row(ui, state, action, column, theme));
+                        let row =
+                            ui.push_id(action, |ui| binding_row(ui, state, action, column, theme));
+                        if window_shrank && state.shortcut_capture == Some(action) {
+                            row.response.scroll_to_me(None);
+                        }
                     }
                     ui.add_space(4.0);
                 } else if state
@@ -258,7 +268,7 @@ fn reveal_focus(response: &Response) {
             .ctx
             .input(|input| input.pointer.any_down() || input.pointer.any_released())
     {
-        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+        response.scroll_to_me(None);
     }
 }
 

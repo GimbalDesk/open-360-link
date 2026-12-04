@@ -85,14 +85,19 @@ fn notice(ui: &mut Ui, action: Option<ShortcutAction>) {
     }
 }
 
-fn sheet(screen: Rect) -> Rect {
+fn sheet(screen: Rect, tab: PreferenceTab) -> Rect {
     let margin = if screen.width() < 600.0 || screen.height() < 460.0 {
         8.0
     } else {
         32.0
     };
     let available = (screen.size() - Vec2::splat(2.0 * margin)).max(Vec2::splat(1.0));
-    Rect::from_center_size(screen.center(), available.min(vec2(780.0, 570.0)))
+    let height = if tab == PreferenceTab::Hotkeys {
+        available.y
+    } else {
+        available.y.min(570.0)
+    };
+    Rect::from_center_size(screen.center(), vec2(available.x.min(780.0), height))
 }
 
 fn choice(ui: &mut Ui, label: &str, active: bool, width: f32, theme: &InsTheme) -> bool {
@@ -419,7 +424,7 @@ fn section(ui: &mut Ui, state: &mut CameraAppState, connected: bool, theme: &Ins
 /// Returns true only for the explicit camera log action. Appearance has no capture or USB handle.
 pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &InsTheme) -> bool {
     let screen = ctx.screen_rect();
-    let card = sheet(screen);
+    let card = sheet(screen, state.preference_tab);
     let compact = card.width() < 640.0;
     let padding = if compact { 16.0 } else { 24.0 };
     if !shortcuts::window_focused(ctx) && state.shortcut_capture.take().is_some() {
@@ -556,6 +561,8 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
             ScrollArea::vertical()
                 .id_salt(("settings-content", state.preference_tab as u8))
                 .auto_shrink([false, false])
+                // Bring keyboard focus and the active shortcut editor into view immediately.
+                .animated(state.preference_tab != PreferenceTab::Hotkeys)
                 .show(&mut content, |ui| {
                     Frame::none()
                         .inner_margin(egui::Margin {
@@ -817,7 +824,7 @@ mod tests {
                 ..Default::default()
             };
             let screen = Rect::from_min_size(Pos2::ZERO, size);
-            let panel = sheet(screen);
+            let panel = sheet(screen, state.preference_tab);
             assert!(screen.contains_rect(panel));
             let outside = pos2(3.0, 3.0);
             let mut clicked_behind = false;

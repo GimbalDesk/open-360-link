@@ -90,6 +90,17 @@ impl ControlsPage {
         self.frame(Vec::new());
     }
 
+    fn scroll(&mut self, at: Pos2, delta_y: f32) {
+        self.frame(vec![
+            Event::PointerMoved(at),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, delta_y),
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+
     fn key(&mut self, key: Key) {
         let event = |pressed| Event::Key {
             key,
@@ -251,14 +262,7 @@ fn repeated_actions_stay_hidden_until_their_group_is_opened() {
         if page.visible(action.label()).is_some() {
             break;
         }
-        page.frame(vec![
-            Event::PointerMoved(pos),
-            Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, -160.0),
-                modifiers: Modifiers::NONE,
-            },
-        ]);
+        page.scroll(pos, -160.0);
     }
     page.click(action.label());
     assert_eq!(page.state.shortcut_capture, Some(action));
@@ -274,4 +278,45 @@ fn keyboard_only_navigation_reaches_and_reveals_the_last_saved_position() {
     page.tab_to(action.label());
     page.key(Key::Space);
     assert_eq!(page.state.shortcut_capture, Some(action));
+}
+
+#[test]
+fn resizing_controls_reveals_more_shortcuts_and_keeps_the_edited_row_in_view() {
+    let short = vec2(1000.0, 600.0);
+    let mut page = ControlsPage::new(short);
+    page.click("Pan, tilt & zoom");
+    let header_width =
+        |page: &ControlsPage| page.label("Done").right() - page.label("Settings").left();
+    let original_width = header_width(&page);
+    let last = ShortcutAction::ZoomOut;
+    assert!(page.visible(last.label()).is_none());
+
+    let resize = |page: &mut ControlsPage, size| {
+        page.screen = Rect::from_min_size(Pos2::ZERO, size);
+        page.frame(Vec::new());
+        page.frame(Vec::new());
+    };
+    resize(&mut page, vec2(1212.0, 986.0));
+    assert!((header_width(&page) - original_width).abs() < 2.0);
+    page.label(ShortcutAction::Tracking.label());
+    page.label("App controls");
+    let binding = page.state.shortcut_bindings.get(last).unwrap().to_string();
+    page.label(&binding);
+
+    page.click(last.label());
+    resize(&mut page, short);
+    assert_eq!(page.state.shortcut_capture, Some(last));
+    page.label(last.label());
+    let pointer = page.label("Cancel").center();
+    // The automatic reveal must still let the user scroll away and back.
+    for delta in [600.0, -600.0] {
+        for _ in 0..4 {
+            page.scroll(pointer, delta);
+        }
+        assert_eq!(page.visible("Cancel").is_some(), delta < 0.0);
+        assert_eq!(page.state.shortcut_capture, Some(last));
+    }
+    page.click("Cancel");
+    assert!(page.state.shortcut_capture.is_none());
+    assert!(page.state.show_preferences);
 }

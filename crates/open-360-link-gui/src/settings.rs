@@ -1,3 +1,5 @@
+mod controls;
+
 use egui::{
     pos2, vec2, Align, Align2, Button, Color32, Context, FontId, Frame, Id, Layout, Rect, RichText,
     Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
@@ -7,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     app_icon::AppIcon,
     preference_file::LocalPreference,
+    shortcut_actions::ShortcutAction,
+    shortcuts::{self, ShortcutBindings},
     state::{CameraAppState, PreferenceTab},
     theme::InsTheme,
 };
@@ -43,18 +47,51 @@ const TABS: [(PreferenceTab, &str); 4] = [
     (PreferenceTab::About, "About"),
 ];
 
-pub fn set_notice(ctx: &Context, message: String) {
-    ctx.data_mut(|data| data.insert_temp(Id::unique("settings-notice"), message));
+#[derive(Clone)]
+struct SettingsNotice {
+    action: Option<ShortcutAction>,
+    message: String,
 }
 
-fn sheet(screen: Rect) -> Rect {
+pub fn set_notice(ctx: &Context, message: String) {
+    set_control_notice(ctx, None, message);
+}
+
+fn set_control_notice(ctx: &Context, action: Option<ShortcutAction>, message: String) {
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            Id::unique("settings-notice"),
+            SettingsNotice { action, message },
+        );
+    });
+}
+
+fn clear_notice(ctx: &Context) {
+    ctx.data_mut(|data| data.remove::<SettingsNotice>(Id::unique("settings-notice")));
+}
+
+fn notice(ui: &mut Ui, action: Option<ShortcutAction>) {
+    let notice = ui
+        .ctx()
+        .data(|data| data.get_temp::<SettingsNotice>(Id::unique("settings-notice")));
+    if let Some(notice) = notice.filter(|notice| notice.action == action) {
+        ui.label(notice.message);
+    }
+}
+
+fn sheet(screen: Rect, tab: PreferenceTab) -> Rect {
     let margin = if screen.width() < 600.0 || screen.height() < 460.0 {
         8.0
     } else {
         32.0
     };
     let available = (screen.size() - Vec2::splat(2.0 * margin)).max(Vec2::splat(1.0));
-    Rect::from_center_size(screen.center(), available.min(vec2(780.0, 570.0)))
+    let height = if tab == PreferenceTab::Hotkeys {
+        available.y
+    } else {
+        available.y.min(570.0)
+    };
+    Rect::from_center_size(screen.center(), vec2(available.x.min(780.0), height))
 }
 
 fn choice(ui: &mut Ui, label: &str, active: bool, width: f32, theme: &InsTheme) -> bool {
@@ -312,35 +349,33 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
     }
 }
 
-fn section(
+fn save_shortcuts(
     ctx: &Context,
-    ui: &mut Ui,
     state: &mut CameraAppState,
-    connected: bool,
-    theme: &InsTheme,
+    bindings: ShortcutBindings,
+    action: Option<ShortcutAction>,
 ) -> bool {
+    match bindings.save() {
+        Ok(()) => {
+            state.shortcut_bindings = bindings;
+            clear_notice(ctx);
+            true
+        }
+        Err(error) => {
+            set_control_notice(
+                ctx,
+                action,
+                format!("Could not save keyboard shortcuts: {error}"),
+            );
+            false
+        }
+    }
+}
+
+fn section(ui: &mut Ui, state: &mut CameraAppState, connected: bool, theme: &InsTheme) -> bool {
     match state.preference_tab {
         PreferenceTab::General => general(ui, state, theme),
-        PreferenceTab::Hotkeys => {
-            heading(ui, "Controls", theme);
-            let settings_shortcut = if cfg!(target_os = "macos") {
-                "Command + ,"
-            } else {
-                "Ctrl + ,"
-            };
-            for (action, gesture) in [
-                ("Pan and tilt", "Drag the preview"),
-                ("Zoom", "Scroll over the preview"),
-                ("Open Settings", settings_shortcut),
-                ("Close Settings", "Esc"),
-                ("Move keyboard focus", "Tab / Shift + Tab"),
-                ("Activate a focused control", "Enter or Space"),
-            ] {
-                ui.label(RichText::new(action).strong());
-                ui.label(RichText::new(gesture).color(theme.text02));
-                ui.add_space(5.0);
-            }
-        }
+        PreferenceTab::Hotkeys => controls::show(ui, state, theme),
         PreferenceTab::GetLog => {
             heading(ui, "Camera logs", theme);
             ui.label("The camera restarts as a read-only USB drive. Copy the Log folder from the drive, then reconnect the camera to resume video.");
@@ -380,9 +415,9 @@ fn section(
             }
         }
     }
-    if let Some(message) = ctx.data(|d| d.get_temp::<String>(Id::unique("settings-notice"))) {
+    if state.preference_tab != PreferenceTab::Hotkeys {
         ui.add_space(8.0);
-        ui.label(message);
+        notice(ui, None);
     }
     false
 }
@@ -390,16 +425,36 @@ fn section(
 /// Returns true only for the explicit camera log action. Appearance has no capture or USB handle.
 pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &InsTheme) -> bool {
     let screen = ctx.content_rect();
-    let card = sheet(screen);
+    let card = sheet(screen, state.preference_tab);
     let compact = card.width() < 640.0;
     let padding = if compact { 16.0 } else { 24.0 };
-    let mut close =
-        ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if !shortcuts::window_focused(ctx) && state.shortcut_capture.take().is_some() {
+        clear_notice(ctx);
+    }
+    let mut close = shortcuts::take_escape(ctx);
+    if let Some(action) = state.shortcut_capture {
+        if close {
+            state.shortcut_capture = None;
+            clear_notice(ctx);
+            close = false;
+        } else if let Some(captured) = shortcuts::take_captured_key(ctx) {
+            let mut bindings = state.shortcut_bindings.clone();
+            match captured.and_then(|shortcut| bindings.assign(action, shortcut)) {
+                Ok(()) => {
+                    if save_shortcuts(ctx, state, bindings, Some(action)) {
+                        state.shortcut_capture = None;
+                    }
+                }
+                Err(message) => set_control_notice(ctx, Some(action), message),
+            }
+        }
+    }
     let mut logs = false;
     egui::Area::new(Id::unique("settings-sheet"))
         .fixed_pos(screen.min)
         .order(egui::Order::Foreground)
         .movable(false)
+        .sense(Sense::CLICK)
         .constrain(false)
         .default_size(screen.size())
         .show(ctx, |ui| {
@@ -489,7 +544,8 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
                 for (tab, label) in TABS {
                     if navigation_row(ui, label, state.preference_tab == tab, compact, theme) {
                         state.preference_tab = tab;
-                        ctx.data_mut(|data| data.remove::<String>(Id::unique("settings-notice")));
+                        state.shortcut_capture = None;
+                        clear_notice(ctx);
                     }
                 }
             };
@@ -509,6 +565,8 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
             ScrollArea::vertical()
                 .id_salt(("settings-content", state.preference_tab as u8))
                 .auto_shrink([false, false])
+                // Bring keyboard focus and the active shortcut editor into view immediately.
+                .animated(state.preference_tab != PreferenceTab::Hotkeys)
                 .show(&mut content, |ui| {
                     Frame::NONE
                         .inner_margin(egui::Margin {
@@ -518,13 +576,14 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
                             bottom: 12,
                         })
                         .show(ui, |ui| {
-                            logs = section(ctx, ui, state, connected, theme);
+                            logs = section(ui, state, connected, theme);
                         });
                 });
         });
     if close {
         state.show_preferences = false;
-        ctx.data_mut(|data| data.remove::<String>(Id::unique("settings-notice")));
+        state.shortcut_capture = None;
+        clear_notice(ctx);
     }
     logs
 }
@@ -623,6 +682,110 @@ mod tests {
     }
 
     #[test]
+    fn controls_show_assignments_and_capture_conflicts_without_closing_settings() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut state = CameraAppState {
+            show_preferences: true,
+            preference_tab: PreferenceTab::Hotkeys,
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1160.0, 720.0));
+        let frame = |state: &mut CameraAppState, events: Vec<Event>| {
+            let mut output = ctx.run_pass(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    shortcuts::track_key_presses(ctx);
+                    let theme = state.appearance.palette(ctx);
+                    show(ctx, state, false, &theme);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        t.visual_bounding_rect().center(),
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        frame(&mut state, vec![]);
+        let action = ShortcutAction::Tracking;
+        let factory = state.shortcut_bindings.get(action).unwrap().to_string();
+        let labels = frame(&mut state, vec![]);
+        let target = labels.iter().find(|(text, _)| text == &factory).unwrap().1;
+        let click = |pressed| Event::PointerButton {
+            pos: target,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut state, vec![Event::PointerMoved(target), click(true)]);
+        frame(&mut state, vec![click(false)]);
+        assert_eq!(state.shortcut_capture, Some(action));
+        let labels = frame(
+            &mut state,
+            vec![Event::Key {
+                key: Key::W,
+                physical_key: Some(Key::W),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::ALT,
+            }],
+        );
+        assert!(labels
+            .iter()
+            .any(|(text, _)| text.contains("assigned to Whiteboard")));
+        assert_eq!(
+            state.shortcut_bindings.get(action).unwrap().to_string(),
+            factory
+        );
+        assert_eq!(state.shortcut_capture, Some(action));
+
+        let labels = frame(
+            &mut state,
+            vec![
+                Event::Key {
+                    key: Key::W,
+                    physical_key: Some(Key::W),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Key {
+                    key: Key::Comma,
+                    physical_key: Some(Key::W),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+            ],
+        );
+        assert!(labels.iter().any(|(text, _)| {
+            text.contains(" + W")
+                && text.contains(&shortcuts::open_settings_label())
+                && text.contains("reserved for App settings")
+        }));
+        assert_eq!(
+            state.shortcut_bindings.get(action).unwrap().to_string(),
+            factory
+        );
+        assert_eq!(state.shortcut_capture, Some(action));
+
+        frame(&mut state, vec![key_event(Key::Escape)]);
+        assert!(state.show_preferences);
+        assert!(state.shortcut_capture.is_none());
+    }
+
+    #[test]
     fn tab_navigation_stays_in_the_open_sheet() {
         let ctx = Context::default();
         crate::theme::configure(&ctx);
@@ -676,7 +839,7 @@ mod tests {
                 ..Default::default()
             };
             let screen = Rect::from_min_size(Pos2::ZERO, size);
-            let panel = sheet(screen);
+            let panel = sheet(screen, state.preference_tab);
             assert!(screen.contains_rect(panel));
             let outside = pos2(3.0, 3.0);
             let mut clicked_behind = false;
@@ -745,3 +908,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod shortcut_layout_tests;

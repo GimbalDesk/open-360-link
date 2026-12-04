@@ -44,10 +44,11 @@ Connect your Link by USB and select **Manual**. Drag a point in the preview to r
 | macOS preview startup | With 16:9 selected, the app requests a supported landscape resolution and frame rate before starting capture. Select 9:16 for portrait. |
 | Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
 | App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. On macOS, the icon you choose in **General** appears in the Dock and Command-Tab while the app runs. Finder displays Orbit Lens. |
+| Keyboard shortcuts | Change camera shortcuts in **App settings → Controls**. See the [defaults and setup guide](docs/shortcuts.md). |
 
 ### Save a position
 
-In **Framing → Presets**, click **Add preset** to save the current shot. Click a saved card to recall it. Use its menu to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
+In **Framing → Presets**, click **Add preset** to save the current shot. Click a saved card to recall it. Use its menu to rename or delete it. The original Link stores up to ten positions on this computer for each camera. Link 2 uses the camera’s preset slots.
 
 ### Save image settings
 

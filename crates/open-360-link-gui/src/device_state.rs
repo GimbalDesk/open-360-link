@@ -15,6 +15,10 @@ pub(crate) fn read<T: UvcControlTransport>(
     });
     let ptz_version_and_angles = ctrl.get_ptz_version_and_angles().ok();
     let video_mode = ctrl.get_video_mode().ok();
+    let caps = ctrl.capabilities();
+    let default_track_mode = (caps.support_auto_track && caps.support_auto_framing)
+        .then(|| ctrl.get_default_track_mode().ok())
+        .flatten();
     let brightness = ctrl.get_brightness().ok();
     let contrast = ctrl.get_contrast().ok();
     let saturation = ctrl.get_saturation().ok();
@@ -49,6 +53,7 @@ pub(crate) fn read<T: UvcControlTransport>(
         if let Some((mode, _)) = video_mode {
             state.video_mode = mode;
         }
+        state.default_track_mode = default_track_mode.unwrap_or(0);
         if let Some(b) = brightness {
             state.brightness = b.clamp(0, 100);
         }

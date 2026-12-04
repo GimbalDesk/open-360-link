@@ -175,6 +175,10 @@ impl Default for ImageProfiles {
 }
 
 impl ImageProfiles {
+    pub(crate) fn is_editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub(crate) fn new(path: PathBuf) -> Self {
         Self {
             path,

@@ -399,39 +399,61 @@ fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
             .iter()
             .filter(|(label, _)| label.starts_with("Save to slot "))
             .count(),
-        6
+        10
     );
-    view.controller.set_pantilt_absolute(-64_800, 28_800).unwrap();
-    view.controller.set_zoom(235).unwrap();
-    view.click("Save to slot 1", 0);
-    let ctrl = &view.controller;
-    let first = &mut view.state.ptz_presets;
-    first
-        .apply(ctrl, 0, PresetAction::Rename("Whiteboard".into()))
+    view.controller
+        .set_pantilt_absolute(-64_800, 28_800)
         .unwrap();
+    view.controller.set_zoom(235).unwrap();
+    view.click("Save to slot 10", 0);
+    view.click("...", 1);
+    view.click("Rename", 0);
+    view.frame(Vec::new());
+    view.frame(vec![Event::Text("Whiteboard".into())]);
+    view.key(Key::Enter);
+
+    let ctrl = &view.controller;
     ctrl.set_pantilt_absolute(0, 0).unwrap();
     ctrl.set_zoom(100).unwrap();
     // A competing save passed its empty-slot check before the first window wrote.
     assert!(second
-        .apply_local(ctrl, 0, PresetAction::Save(None))
+        .apply_local(ctrl, 9, PresetAction::Save(None))
         .unwrap_err()
         .contains("changed in another window"));
-    first
+    second
         .apply(
             ctrl,
             1,
             PresetAction::Save(Some(ColorImage::filled(THUMBNAIL_SIZE, Color32::BLUE))),
         )
         .unwrap();
-    first
+    second
         .apply(ctrl, 1, PresetAction::Rename("Desk".into()))
         .unwrap();
+    assert!(second.apply(ctrl, 10, PresetAction::Save(None)).is_err());
+
     let mut restarted = PtzPresets::new(dir.store());
     restarted.connect(ctrl, true, "");
-    assert_eq!(restarted.name(0), "Whiteboard");
-    assert_eq!(restarted.saved_zoom(0), Some(235));
-    assert!(restarted.thumbnail(1, &Context::default()).is_some());
-    restarted.apply(ctrl, 0, PresetAction::Recall).unwrap();
+    assert_eq!(restarted.occupied_slots().collect::<Vec<_>>(), [1, 9]);
+    assert_eq!(restarted.name(9), "Whiteboard");
+    assert_eq!(restarted.saved_zoom(9), Some(235));
+    assert!(restarted.thumbnail(1, &view.ctx).is_some());
+    for slot in (0..9).filter(|&slot| slot != 1) {
+        restarted
+            .apply(ctrl, slot, PresetAction::Save(None))
+            .unwrap();
+    }
+    view.state.ptz_presets = restarted;
+    view.width = 248.0;
+    view.height = 360.0;
+    assert!(view
+        .frame(Vec::new())
+        .iter()
+        .any(|(label, _)| label == "10 of 10 saved"));
+    view.click("Whiteboard", 0);
+
+    let ctrl = &view.controller;
+    let restarted = &mut view.state.ptz_presets;
     let due = restarted.readback_at().unwrap();
     assert_eq!(
         restarted.poll_recall(ctrl, due).unwrap(),
@@ -439,13 +461,10 @@ fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
     );
     restarted.apply(ctrl, 1, PresetAction::Recall).unwrap();
     let due = restarted.readback_at().unwrap();
-    assert_eq!(
-        restarted.poll_recall(ctrl, due).unwrap(),
-        Some((0, 0, 100))
-    );
-    restarted.apply(ctrl, 0, PresetAction::Delete).unwrap();
+    assert_eq!(restarted.poll_recall(ctrl, due).unwrap(), Some((0, 0, 100)));
+    restarted.apply(ctrl, 9, PresetAction::Delete).unwrap();
     restarted.retry(ctrl);
-    assert!(!restarted.occupied(0));
+    assert!(!restarted.occupied(9));
     assert_eq!(restarted.name(1), "Desk");
     assert!(ctrl
         .transport()
@@ -472,7 +491,57 @@ fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
     let identified = Insta360CameraController::new(device);
     restarted.connect(&identified, true, "");
     assert!(restarted.can_rename());
-    assert_eq!(restarted.slot_count(), 6);
+    assert_eq!(restarted.slot_count(), 10);
+}
+
+#[test]
+fn legacy_six_slot_file_keeps_positions_and_hardware_metadata_when_extended() {
+    let dir = TestDir::new();
+    let ctrl = Insta360CameraController::new(TestCamera::new(
+        MockCameraTransport::new(CameraModel::Link),
+        "mock-legacy-link",
+    ));
+    let thumbnail_rgb = [0, 0, 255].repeat(THUMBNAIL_SIZE[0] * THUMBNAIL_SIZE[1]);
+    let legacy = serde_json::json!({
+        "local:mock-legacy-link": [
+            null, null, null, null, null,
+            {
+                "name": "Whiteboard",
+                "thumbnail_rgb": thumbnail_rgb,
+                "zoom": 180,
+                "axes": [-36_000, 18_000],
+            },
+        ],
+        "mock-link2": [
+            { "name": "Desk", "thumbnail_rgb": null, "zoom": null, "axes": null },
+            null, null, null, null, null,
+        ],
+    });
+    fs::write(dir.store(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let mut presets = PtzPresets::new(dir.store());
+    presets.connect(&ctrl, true, "");
+    assert_eq!(presets.occupied_slots().collect::<Vec<_>>(), [5]);
+    assert_eq!(presets.name(5), "Whiteboard");
+    assert!(presets.thumbnail(5, &Context::default()).is_some());
+
+    presets.apply(&ctrl, 9, PresetAction::Save(None)).unwrap();
+    let expanded: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.store()).unwrap()).unwrap();
+    assert_eq!(expanded["mock-link2"], legacy["mock-link2"]);
+    assert_eq!(
+        &expanded["local:mock-legacy-link"].as_array().unwrap()[..6],
+        legacy["local:mock-legacy-link"].as_array().unwrap()
+    );
+
+    let mut reopened = PtzPresets::new(dir.store());
+    reopened.connect(&ctrl, true, "");
+    assert_eq!(reopened.occupied_slots().collect::<Vec<_>>(), [5, 9]);
+    reopened.apply(&ctrl, 5, PresetAction::Recall).unwrap();
+    let due = reopened.readback_at().unwrap();
+    assert_eq!(
+        reopened.poll_recall(&ctrl, due).unwrap(),
+        Some((-36_000, 18_000, 180))
+    );
 }
 
 impl ViewTest {

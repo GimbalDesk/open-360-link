@@ -11,6 +11,7 @@ use open_360_link_protocol::{
 };
 
 use crate::{
+    framing,
     presets::PresetAvailability,
     state::{ToolbarPopup, UiMode},
     theme::InsTheme,
@@ -51,7 +52,7 @@ impl Insta360App {
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
     }
 
-    fn leave_compact_mode(&mut self, ctx: &Context) {
+    pub(super) fn leave_compact_mode(&mut self, ctx: &Context) {
         self.state.ui_mode = UiMode::MainWindow;
         self.state.toolbar_popup = ToolbarPopup::None;
         let restore = ctx.data_mut(|d| {
@@ -230,16 +231,7 @@ impl Insta360App {
             let button = direction_button(ui, x, y, label);
             if x == 0 && y == 0 {
                 if button.clicked() {
-                    self.state.ptz_presets.cancel_recall();
-                    match self.controller.reset_gimbal() {
-                        Ok(()) => {
-                            self.state.pan_deg = 0.0;
-                            self.state.tilt_deg = 0.0;
-                        }
-                        Err(e) => self
-                            .state
-                            .show_toast(format!("Could not center gimbal: {e}"), true),
-                    }
+                    framing::reset_view(&mut self.state, &self.controller);
                 }
                 continue;
             }
@@ -259,22 +251,7 @@ impl Insta360App {
                 && (!button.clicked_by(egui::PointerButton::Primary)
                     || ui.input(|input| input.pointer.primary_pressed()));
             if (held && (due || cmd != self.state.last_ptz_cmd)) || click_without_hold {
-                self.state.ptz_presets.cancel_recall();
-                match self
-                    .controller
-                    .set_pantilt_relative_ext(cmd.0, cmd.1, cmd.2, cmd.3)
-                {
-                    Ok(()) => {
-                        let stop_after = Duration::from_millis(120);
-                        self.state.last_ptz_cmd = cmd;
-                        self.state.last_ptz_send_time = Some(now);
-                        self.state.nudge_stop_at = Some(now + stop_after);
-                        ui.ctx().request_repaint_after(stop_after);
-                    }
-                    Err(e) => self
-                        .state
-                        .show_toast(format!("Could not move gimbal: {e}"), true),
-                }
+                framing::nudge_gimbal(ui.ctx(), &mut self.state, &self.controller, x, y);
             }
         }
     }

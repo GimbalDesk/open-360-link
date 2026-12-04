@@ -28,7 +28,7 @@ winit = "0.30.13"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSNotification", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.101.0", features = ["Win32_Graphics_Gdi", "Win32_Media_DirectShow", "Win32_Media_MediaFoundation", "Win32_System_Com"] }

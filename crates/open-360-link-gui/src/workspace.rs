@@ -48,6 +48,15 @@ impl Insta360App {
             )
     }
 
+    pub(super) fn select_camera(&mut self, ctx: &egui::Context, camera: DiscoveredCamera) {
+        if !self.state.is_recording
+            && self.startup.can_start()
+            && !matches!(&self.selected_device, DeviceSelection::Usb(selected) if selected.unique_id == camera.unique_id)
+        {
+            self.discover_camera(ctx, Some(camera));
+        }
+    }
+
     fn camera_header(&mut self, ui: &mut Ui, theme: &InsTheme) {
         ui.horizontal(|ui| {
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(28.), Sense::hover());
@@ -85,9 +94,8 @@ impl Insta360App {
                                 "Waiting for camera discovery"
                             })
                             .clicked()
-                            && !selected
                         {
-                            self.discover_camera(ui.ctx(), Some(cam));
+                            self.select_camera(ui.ctx(), cam);
                         }
                     }
                     if simulators_visible() {

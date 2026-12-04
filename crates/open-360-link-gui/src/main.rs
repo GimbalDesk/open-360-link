@@ -4,9 +4,12 @@ mod device_state;
 mod format_picker;
 mod formats;
 mod framing;
+mod global_hotkeys;
 mod image_profiles;
 mod presets;
 mod right_panel;
+mod shortcut_actions;
+mod shortcuts;
 mod startup;
 mod state;
 mod store_lock;
@@ -33,7 +36,7 @@ use open_360_link_protocol::{
 
 use crate::app_icon::AppIcon;
 use crate::preference_file::LocalPreference;
-use crate::state::{CameraAppState, UiMode};
+use crate::state::{CameraAppState, RightSidebarTab, ToolbarPopup, UiMode};
 use crate::theme::InsTheme;
 use crate::transport::{DeviceSelection, GuiTransport};
 use crate::video_engine::VideoPreviewEngine;
@@ -198,11 +201,7 @@ impl Insta360App {
     }
 
     fn sync_recalled_preset(&mut self, ctx: &egui::Context) {
-        if self.state.video_mode != VideoMode::Normal
-            || self.state.ready_auto_track
-            || self.state.last_ptz_cmd != (0, 0, 0, 0)
-            || self.state.pending_ptz_restore.is_some()
-        {
+        if !self.state.can_recall_position() {
             self.state.ptz_presets.cancel_recall();
             return;
         }
@@ -252,9 +251,14 @@ impl Insta360App {
             //    `GetTrackObjLists` detects a person — doing so aborts firmware person detection!
             // 3. Start the 200ms `ready_auto_track` polling loop (`SetCheckTrack(true)`).
             if prev_mode != VideoMode::Normal && prev_mode != VideoMode::AutoTracking {
-                let _ = self
+                if let Err(error) = self
                     .controller
-                    .set_video_mode_raw(VideoMode::Normal, &VideoModeAuxData::default());
+                    .set_video_mode_raw(VideoMode::Normal, &VideoModeAuxData::default())
+                {
+                    self.state
+                        .show_toast(format!("Could not enable AI Tracking: {error}"), true);
+                    return;
+                }
             }
             self.state.video_mode = VideoMode::AutoTracking;
             self.state.ready_auto_track = true;
@@ -266,17 +270,18 @@ impl Insta360App {
             return;
         }
 
-        self.state.ready_auto_track = false;
-        if mode_to_set == VideoMode::Normal {
-            self.state.tracked_targets.clear();
-        }
-        self.state.video_mode = mode_to_set;
-
         let mut aux = VideoModeAuxData::default();
         if mode_to_set == VideoMode::DeskView {
             aux.pitch = self.state.deskview_pitch;
         }
-        let _ = self.controller.set_video_mode_raw(mode_to_set, &aux);
+        if let Err(error) = self.controller.set_video_mode_raw(mode_to_set, &aux) {
+            self.state
+                .show_toast(format!("Could not change framing mode: {error}"), true);
+            return;
+        }
+        self.state.ready_auto_track = false;
+        self.state.tracked_targets.clear();
+        self.state.video_mode = mode_to_set;
         self.state.last_hw_sync = Some(Instant::now() + Duration::from_millis(700));
         if (prev_mode == VideoMode::DeskView || prev_mode == VideoMode::OverheadShot)
             && mode_to_set == VideoMode::Normal
@@ -653,9 +658,60 @@ impl Insta360App {
             self.state.show_deskview_pitch_pop = open && !done;
         }
     }
+
+    fn shortcuts_blocked(&self, ctx: &egui::Context) -> bool {
+        let state = &self.state;
+        let sidebar_visible = state.ui_mode == UiMode::MainWindow;
+        state.show_preferences
+            || state.show_factory_reset_pop
+            || state.show_deskview_pitch_pop
+            || state.show_pause_track_overlay
+            || (sidebar_visible
+                && state.preview_open
+                && state.video_mode == VideoMode::SmartWhiteBoard)
+            || state.toolbar_popup != ToolbarPopup::None
+            || state.shortcut_capture.is_some()
+            || (sidebar_visible
+                && match state.right_tab {
+                    RightSidebarTab::View => {
+                        state.ptz_presets.rename.is_some()
+                            || state.ptz_presets.confirm_delete.is_some()
+                    }
+                    RightSidebarTab::Effects => state.image_profiles.is_editing(),
+                    RightSidebarTab::More => false,
+                })
+            || ctx.any_popup_open()
+            || shortcuts::keyboard_editing(ctx)
+    }
+
+    fn dispatch_shortcuts(&mut self, ctx: &egui::Context, was_blocked: bool) {
+        let blocked = was_blocked || self.shortcuts_blocked(ctx);
+        for action in shortcuts::take_actions(ctx, &self.state.shortcut_bindings, blocked) {
+            self.dispatch_shortcut(ctx, action);
+        }
+    }
+
+    fn update_background_shortcuts(&mut self, ctx: &egui::Context) {
+        let blocked = self.shortcuts_blocked(ctx);
+        // A minimized or occluded window only runs App::logic. eframe updates raw
+        // focus there, but leaves the last visible frame's keyboard events intact.
+        let focused = ctx.input(|input| input.raw.focused);
+        let bindings = &self.state.shortcut_bindings;
+        let global = &mut self.state.global_hotkeys;
+        global.update(ctx, bindings.background_enabled(), focused, blocked, bindings.iter());
+        if !focused && !blocked {
+            for action in global.take_actions() {
+                self.dispatch_shortcut(ctx, action);
+            }
+        }
+    }
 }
 
 impl eframe::App for Insta360App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.clear_camera_interaction().finish(&self.controller);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_discovery(ctx);
         // Keep capture resolution and frame rate synced with selected format preset
@@ -697,14 +753,20 @@ impl eframe::App for Insta360App {
 
         // 2. Auto-stop short PTZ directional nudges (`CameraInsta::addPanTilt` 100-120ms timer)
         if let Some(stop_at) = self.state.nudge_stop_at {
-            if Instant::now() >= stop_at {
-                let _ = self.controller.stop_pantilt_relative();
+            let now = Instant::now();
+            if now >= stop_at {
+                if let Err(error) = self.controller.stop_pantilt_relative() {
+                    self.state
+                        .show_toast(format!("Could not stop gimbal: {error}"), true);
+                }
                 self.state.nudge_stop_at = None;
                 self.state.last_ptz_cmd = (0, 0, 0, 0);
                 if let Ok((pan_arc, tilt_arc)) = self.controller.get_pantilt_absolute() {
                     self.state.pan_deg = (pan_arc as f32 / 3600.0_f32).clamp(-130.0_f32, 130.0_f32);
                     self.state.tilt_deg = (tilt_arc as f32 / 3600.0_f32).clamp(-90.0_f32, 90.0_f32);
                 }
+            } else {
+                ctx.request_repaint_after(stop_at - now);
             }
         }
 
@@ -751,6 +813,16 @@ impl eframe::App for Insta360App {
                     }
                 }
             }
+            if let Some(last_poll) = self
+                .state
+                .last_track_poll
+                .filter(|_| self.state.ready_auto_track)
+            {
+                ctx.request_repaint_after(
+                    (last_poll + Duration::from_millis(200))
+                        .saturating_duration_since(Instant::now()),
+                );
+            }
         }
 
         if self.has_camera_controls() {
@@ -792,11 +864,14 @@ impl eframe::App for Insta360App {
                 }
             }
         }
+        self.update_background_shortcuts(ctx);
     }
 
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx();
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+        shortcuts::track_key_presses(ctx);
+        let was_blocked = self.shortcuts_blocked(ctx);
+        if !was_blocked && shortcuts::take_open_settings(ctx) {
             self.state.show_preferences = true;
         }
         let theme = self.state.appearance.palette(ctx);
@@ -813,6 +888,7 @@ impl eframe::App for Insta360App {
             self.render_notice(root_ui.ctx(), &theme);
         }
         self.render_modals(root_ui.ctx(), &theme);
+        self.dispatch_shortcuts(root_ui.ctx(), was_blocked);
     }
 }
 

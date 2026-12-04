@@ -8,6 +8,7 @@ use open_360_link_protocol::{
 };
 
 use crate::formats::CaptureFormat;
+use crate::framing;
 use crate::presets::{PresetAction, PresetAvailability, PtzPresets};
 use crate::state::{
     CameraAppState, RightSidebarTab, ISO_LIST, SHUTTER_DENOM_LIST,
@@ -309,10 +310,7 @@ fn render_view_tab<T: UvcControlTransport>(
     compact: bool,
     theme: &InsTheme,
 ) {
-    let can_move = state.video_mode == open_360_link_protocol::VideoMode::Normal
-        && !state.ready_auto_track
-        && state.last_ptz_cmd == (0, 0, 0, 0)
-        && state.pending_ptz_restore.is_none();
+    let can_move = state.can_recall_position();
     section(ui, theme, |ui| {
         if let Some((slot, action)) =
             render_ptz_presets(ui, &mut state.ptz_presets, ctrl, can_move, compact, theme)
@@ -361,14 +359,7 @@ fn render_view_tab<T: UvcControlTransport>(
             "Center framing and return to 1x zoom",
             theme,
         ) {
-            state.pan_deg = 0.0_f32;
-            state.tilt_deg = 0.0_f32;
-            state.host_ptz_x = 0.5_f32;
-            state.host_ptz_y = 0.5_f32;
-            if gimbal {
-                let _ = ctrl.reset_gimbal();
-            }
-            state.set_manual_zoom(ctrl, 1.0);
+            framing::reset_view(state, ctrl);
         }
 
         if !compact {
@@ -1361,18 +1352,13 @@ fn render_joystick_pad<T: UvcControlTransport>(
             key_step
         };
         if step != Vec2::ZERO {
-            let cmd = (
-                if step.x == 0.0 { 0 } else { 4 },
-                step.x as i8,
-                if step.y == 0.0 { 0 } else { 4 },
-                step.y as i8,
+            framing::nudge_gimbal(
+                ui.ctx(),
+                state,
+                ctrl,
+                step.x.clamp(-1.0, 1.0) as i8,
+                step.y.clamp(-1.0, 1.0) as i8,
             );
-            state.ptz_presets.cancel_recall();
-            let _ = ctrl.set_pantilt_relative_ext(cmd.0, cmd.1, cmd.2, cmd.3);
-            state.last_ptz_cmd = cmd;
-            let duration = std::time::Duration::from_millis(120);
-            state.nudge_stop_at = Some(std::time::Instant::now() + duration);
-            ui.ctx().request_repaint_after(duration);
         }
     }
     let grip = if drag || response.has_focus() {
@@ -1840,9 +1826,7 @@ fn render_ptz_presets<T: UvcControlTransport>(
         ui.label("Camera serial unavailable. Names and thumbnails cannot be saved.");
     }
 
-    let occupied: Vec<_> = (0..presets.slot_count())
-        .filter(|&slot| presets.occupied(slot))
-        .collect();
+    let occupied: Vec<_> = presets.occupied_slots().collect();
     let columns = if compact && occupied.len() > 2 {
         if ui.available_width() >= 272.0 {
             4

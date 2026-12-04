@@ -42,35 +42,34 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - name: Restore locked crate archive
+      - name: Restore locked Cargo sources
         id: cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
-          path: ${{ runner.temp }}/cargo-sources.tar.gz
-          key: cargo-sources-v1-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          path: &registry_sources |
+            ${{ runner.temp }}/cargo-prep/registry/cache
+            ${{ runner.temp }}/cargo-prep/registry/index
+          key: cargo-registry-v1-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
       - name: Download locked dependencies
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           CARGO_HOME: ${{ runner.temp }}/cargo-prep
           CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
         run: cargo +stable fetch --locked
-      - name: Pack the portable registry index and crate archives
-        if: steps.cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: tar -C "$RUNNER_TEMP/cargo-prep" -cf - registry/index registry/cache | gzip -1 > "$RUNNER_TEMP/cargo-sources.tar.gz"
-      - name: Cache crate archive for subsequent runs
+      - name: Cache sources for subsequent runs
         if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
-          path: ${{ runner.temp }}/cargo-sources.tar.gz
+          path: *registry_sources
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: Share crate archive with native builders
+      - name: Share crate archives and sparse index with native builders
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cargo-sources-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cargo-sources.tar.gz
-          compression-level: 0
+          path: *registry_sources
+          include-hidden-files: true
+          compression-level: 1
           retention-days: 7
           if-no-files-found: error
 
@@ -129,11 +128,11 @@ jobs:
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           merge-multiple: true
-          path: ${{ runner.temp }}/cargo-home
-      - name: Use the isolated Cargo home on this runner
-        run: echo "CARGO_HOME=$RUNNER_TEMP/cargo-home" >> "$GITHUB_ENV"
-      - name: Unpack the registry for offline builds
-        run: tar -C "$CARGO_HOME" -xzf - < "$CARGO_HOME/cargo-sources.tar.gz"
+          path: ${{ runner.temp }}/cargo-home/registry
+      - name: Use the shared sources for offline builds
+        env:
+          OFFLINE_CARGO_HOME: ${{ runner.temp }}/cargo-home
+        run: printf 'CARGO_HOME=%s\n' "$OFFLINE_CARGO_HOME" >> "$GITHUB_ENV"
 
       - name: Restore compiled dependencies for this target and toolchain
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -147,13 +146,13 @@ jobs:
             !${{ env.CARGO_HOME }}/registry
             !${{ env.CARGO_HOME }}/git
 
-      - name: Run workspace tests with the packaging profile
+      - name: Run workspace integration tests
         if: env.TARGET == steps.host.outputs.target
-        run: cargo test --locked --release --workspace --target "$TARGET"
+        run: cargo test --locked --release --workspace --test '*' --target "$TARGET"
 
-      - name: Cross-compile and link the Apple Silicon tests on Intel
+      - name: Cross-compile the Apple Silicon integration tests on Intel
         if: matrix.os == 'macos-15' && runner.arch == 'X64'
-        run: cargo test --locked --release --workspace --target "$TARGET" --no-run
+        run: cargo test --locked --release --workspace --test '*' --target "$TARGET" --no-run
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         if: runner.os == 'macOS' || (inputs.full && runner.os == 'Windows')

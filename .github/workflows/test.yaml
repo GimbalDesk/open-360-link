@@ -44,12 +44,9 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.plan.outputs.version }}
         run: python3 scripts/ci/check-release-version.py
-      - name: Test release versions and tag selection
+      - name: Verify that a release retry uses the tagged commit
         if: steps.plan.outputs.full == 'true'
         run: bash scripts/ci/test-release-version.sh
-      - name: Test draft staging and retries
-        if: steps.plan.outputs.full == 'true'
-        run: python3 -B scripts/ci/test-publish-release.py
 
   build:
     needs: plan

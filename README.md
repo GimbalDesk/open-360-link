@@ -70,7 +70,7 @@ Median time from process launch to the first visible camera frame on macOS 15.7.
 
 | Controller | Installed app bundle | Installer download |
 | --- | ---: | --- |
-| GimbalDesk ([measured build](https://github.com/GimbalDesk/open-360-link/commit/19c5a6509dff62b3f056e597b7aa00efdd0598fd), Apple Silicon) | **13.7 MiB** | **6.4 MiB** `.dmg` |
+| GimbalDesk ([measured build](https://github.com/GimbalDesk/open-360-link/commit/f3e88da527171d86b85d678e29b29c9f30bbf415), Apple Silicon) | **13.9 MiB** | **6.4 MiB** `.dmg` |
 | Insta360 Link Controller 2.2.5 build 25 (Apple Silicon and Intel) | **1,191.3 MiB** | [736.7 MiB `.pkg`](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg) |
 
 Installed size is the sum of regular files inside each `.app`. The measured GimbalDesk disk image contains only the desktop app. The Homebrew package also installs the CLI, server, and FFmpeg.

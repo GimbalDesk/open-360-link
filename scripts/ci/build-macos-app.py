@@ -81,7 +81,7 @@ def publish_app(staged, output):
         raise OSError(code, os.strerror(code), str(output))
 
 
-def build_disk_image(app, image):
+def build_disk_image(app, image, arch):
     try:
         from dmgbuild import build_dmg
     except ModuleNotFoundError as error:
@@ -94,7 +94,8 @@ def build_disk_image(app, image):
         str(image),
         "Open 360 Link",
         settings={
-            "format": "UDZO",
+            # LZMA is available on every Apple Silicon Mac. LZFSE also supports older Intel Macs.
+            "format": "ULMO" if arch == "arm64" else "ULFO",
             "files": [str(app)],
             "symlinks": {"Applications": "/Applications"},
             "window_rect": ((160, 140), (560, 280)),
@@ -218,7 +219,7 @@ def main():
         subprocess.run(["codesign", "--verify", "--strict", app], check=True)
         if disk_image:
             image = Path(stage) / "release.dmg"
-            build_disk_image(app, image)
+            build_disk_image(app, image, arch)
             image.replace(output)
         else:
             publish_app(app, output)

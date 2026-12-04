@@ -53,7 +53,7 @@ else
   else
     cp assets/open-360-link.{desktop,svg} "$STAGE_DIR/assets/"
   fi
-  tar -czf "$archive" -C "$stage" "$STAGE_NAME"
+  COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" "$STAGE_NAME"
   tar -xzf "$archive" -C "$stage/check"
 fi
 unpacked="$stage/check/$STAGE_NAME"

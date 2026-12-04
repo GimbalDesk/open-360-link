@@ -8,16 +8,48 @@ use egui::{ColorImage, TextureHandle};
 use open_360_link_protocol::{
     CameraModel, Insta360CameraController, PresetFlag, TransportError, UvcControlTransport,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::state::PersistedAppSettings;
 
-const SLOT_COUNT: usize = 6;
+const HARDWARE_SLOT_COUNT: usize = 6;
+const LOCAL_SLOT_COUNT: usize = 10;
 const CONFIRM_INTERVAL: Duration = Duration::from_millis(250);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
 pub const THUMBNAIL_SIZE: [usize; 2] = [96, 54];
-type DevicePresets = [Option<PresetMetadata>; SLOT_COUNT];
 type MetadataStore = BTreeMap<String, DevicePresets>;
+type PresetSlots = [Option<PresetMetadata>; LOCAL_SLOT_COUNT];
+
+#[derive(Default, Deserialize, PartialEq, Serialize)]
+#[serde(transparent)]
+struct DevicePresets {
+    #[serde(
+        deserialize_with = "deserialize_slots",
+        serialize_with = "serialize_slots"
+    )]
+    slots: PresetSlots,
+}
+
+fn deserialize_slots<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PresetSlots, D::Error> {
+    let slots = Vec::<Option<PresetMetadata>>::deserialize(deserializer)?;
+    if !matches!(slots.len(), HARDWARE_SLOT_COUNT | LOCAL_SLOT_COUNT) {
+        return Err(serde::de::Error::invalid_length(
+            slots.len(),
+            &"6 or 10 preset slots",
+        ));
+    }
+    let mut slots = slots.into_iter();
+    Ok(std::array::from_fn(|_| slots.next().flatten()))
+}
+
+fn serialize_slots<S: Serializer>(slots: &PresetSlots, serializer: S) -> Result<S::Ok, S::Error> {
+    // Keep hardware and unexpanded local entries in the original six-slot format.
+    if slots[HARDWARE_SLOT_COUNT..].iter().all(Option::is_none) {
+        slots[..HARDWARE_SLOT_COUNT].serialize(serializer)
+    } else {
+        slots.serialize(serializer)
+    }
+}
 
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 struct PresetMetadata {
@@ -110,7 +142,7 @@ pub struct PtzPresets {
     recall: Option<PendingRecall>,
     device_key: Option<String>,
     local_positions: bool,
-    textures: [Option<TextureHandle>; SLOT_COUNT],
+    textures: [Option<TextureHandle>; LOCAL_SLOT_COUNT],
     path: PathBuf,
     devices: Option<MetadataStore>,
     queued_edits: Vec<(String, usize, MetadataEdit)>,
@@ -149,7 +181,7 @@ impl Default for PtzPresets {
 }
 
 impl PtzPresets {
-    fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self {
             availability: PresetAvailability::Disconnected,
             flags: None,
@@ -348,21 +380,26 @@ impl PtzPresets {
 
     pub fn slot_count(&self) -> usize {
         if self.local_positions {
-            return SLOT_COUNT;
+            return LOCAL_SLOT_COUNT;
         }
         // Use the reported capacity before the protocol codec's six-slot minimum.
-        self.flags
-            .map_or(0, |flags| usize::from(flags.raw[2]).min(SLOT_COUNT))
+        self.flags.map_or(0, |flags| {
+            usize::from(flags.raw[2]).min(HARDWARE_SLOT_COUNT)
+        })
     }
 
     pub fn occupied(&self, slot: usize) -> bool {
         if self.local_positions {
-            return slot < SLOT_COUNT && self.metadata(slot).is_some();
+            return self.metadata(slot).is_some();
         }
         slot < self.slot_count()
             && self
                 .flags
                 .is_some_and(|flags| flags.slot_mask & (1 << slot) != 0)
+    }
+
+    pub fn occupied_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.slot_count()).filter(|&slot| self.occupied(slot))
     }
 
     pub fn active(&self, slot: usize) -> bool {
@@ -445,7 +482,12 @@ impl PtzPresets {
     }
 
     fn metadata(&self, slot: usize) -> Option<&PresetMetadata> {
-        self.devices.as_ref()?.get(self.device_key.as_ref()?)?[slot].as_ref()
+        self.devices
+            .as_ref()?
+            .get(self.device_key.as_ref()?)?
+            .slots
+            .get(slot)?
+            .as_ref()
     }
 
     pub fn saved_zoom(&self, slot: usize) -> Option<u16> {
@@ -635,7 +677,7 @@ impl PtzPresets {
             PresetAction::Delete => MetadataEdit::Delete(self.metadata(slot).cloned()),
         };
         let result = self.edit_storage(|devices| {
-            let entry = &mut devices.entry(key.clone()).or_default()[slot];
+            let entry = &mut devices.entry(key.clone()).or_default().slots[slot];
             if entry.as_ref() != self.metadata(slot) {
                 return Err(io::Error::other(
                     "This position changed in another window. Refresh and try again.",
@@ -661,7 +703,7 @@ impl PtzPresets {
     fn queue_edit(&mut self, slot: usize, edit: MetadataEdit) {
         if let Some(key) = &self.device_key {
             if let Some(devices) = &mut self.devices {
-                edit.apply_to(&mut devices.entry(key.clone()).or_default()[slot]);
+                edit.apply_to(&mut devices.entry(key.clone()).or_default().slots[slot]);
             }
             self.textures[slot] = None;
             self.queued_edits.push((key.clone(), slot, edit));
@@ -672,7 +714,7 @@ impl PtzPresets {
         let result = if !self.queued_edits.is_empty() {
             self.edit_storage(|devices| {
                 for (key, slot, edit) in &self.queued_edits {
-                    edit.apply_to(&mut devices.entry(key.clone()).or_default()[*slot]);
+                    edit.apply_to(&mut devices.entry(key.clone()).or_default().slots[*slot]);
                 }
                 Ok(())
             })
@@ -730,6 +772,18 @@ impl PtzPresets {
         drop(file);
         fs::rename(&tmp, &self.path)?;
         Ok(devices)
+    }
+}
+
+impl crate::state::CameraAppState {
+    pub(crate) fn can_recall_position(&self) -> bool {
+        self.video_mode == open_360_link_protocol::VideoMode::Normal
+            && !self.ready_auto_track
+            && !self.joystick_dragging
+            && self.preview_drag.is_none()
+            && self.last_ptz_cmd == (0, 0, 0, 0)
+            && self.nudge_stop_at.is_none()
+            && self.pending_ptz_restore.is_none()
     }
 }
 

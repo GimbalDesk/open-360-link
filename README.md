@@ -8,6 +8,7 @@ A cross-platform webcam controller suite built in Rust. It runs on **Linux**, **
 | macOS preview startup | With 16:9 selected, the app requests a supported landscape resolution and frame rate before starting capture. Select 9:16 for portrait. |
 | Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
 | App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. |
+| Keyboard shortcuts | Change camera shortcuts in **App settings → Controls**. See the [defaults and setup guide](docs/shortcuts.md). |
 
 ### macOS time to first live frame
 
@@ -58,7 +59,7 @@ Connect your Link by USB and select **Manual**. Drag a point in the preview to r
 
 ### Save a position
 
-In **Framing → Presets**, click **Add preset** to save the current shot. Click a saved card to recall it. Use its menu to rename or delete it. The original Link stores up to six positions on this computer for each camera. Link 2 uses the camera’s preset slots.
+In **Framing → Presets**, click **Add preset** to save the current shot. Click a saved card to recall it. Use its menu to rename or delete it. The original Link stores up to ten positions on this computer for each camera. Link 2 uses the camera’s preset slots.
 
 ### Save image settings
 

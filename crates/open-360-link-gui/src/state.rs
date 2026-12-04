@@ -1,4 +1,5 @@
 use crate::formats::CaptureFormat;
+use crate::preference_file::LocalPreference;
 use egui::Pos2;
 pub use open_360_link_protocol::*;
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,9 @@ pub struct CameraAppState {
     pub toolbar_popup: ToolbarPopup,
     pub show_preferences: bool,
     pub preference_tab: PreferenceTab,
+    pub(crate) shortcut_bindings: crate::shortcuts::ShortcutBindings,
+    pub(crate) shortcut_capture: Option<crate::shortcut_actions::ShortcutAction>,
+    pub(crate) global_hotkeys: crate::global_hotkeys::GlobalHotkeys,
     pub show_factory_reset_pop: bool,
     pub show_pause_track_overlay: bool,
     pub show_deskview_pitch_pop: bool,
@@ -245,6 +249,9 @@ impl Default for CameraAppState {
             toolbar_popup: ToolbarPopup::None,
             show_preferences: false,
             preference_tab: PreferenceTab::General,
+            shortcut_bindings: Default::default(),
+            shortcut_capture: None,
+            global_hotkeys: Default::default(),
             show_factory_reset_pop: false,
             show_pause_track_overlay: false,
             show_deskview_pitch_pop: false,
@@ -389,7 +396,10 @@ impl CameraAppState {
     }
 
     pub fn load() -> Self {
-        let mut state = Self::default();
+        let mut state = Self {
+            shortcut_bindings: crate::shortcuts::ShortcutBindings::load(),
+            ..Self::default()
+        };
         if let Some(saved) = PersistedAppSettings::load() {
             state.apply_persisted(&saved);
             state.last_saved_settings = Some(saved);

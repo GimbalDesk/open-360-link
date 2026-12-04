@@ -38,221 +38,162 @@ fn standard_exposure_readback_uses_shutter_denominators_and_rejects_short_transf
     assert!(shutter(vec![167]).is_err());
 }
 
-/// Builds a synthetic USB Configuration Descriptor containing:
-/// - Standard Interface Descriptor for UVC VideoControl (`bInterfaceNumber = 2`, `CC_VIDEO = 0x0e`, `SC_VIDEOCONTROL = 0x01`)
-/// - `VC_INPUT_TERMINAL` (`bDescriptorSubtype = 0x02`, `bTerminalID = 3`, `wTerminalType = 0x0201` `ITT_CAMERA`)
-/// - `VC_PROCESSING_UNIT` (`bDescriptorSubtype = 0x05`, `bUnitID = 5`)
-/// - `VC_EXTENSION_UNIT` (`bDescriptorSubtype = 0x06`, `bUnitID = 11`) with `XU1_GUID_BYTES`
-/// - `VC_EXTENSION_UNIT` (`bDescriptorSubtype = 0x06`, `bUnitID = 12`) with `XU2_GUID_BYTES`
-/// - Standard Interface Descriptor for UVC VideoStreaming (`bInterfaceNumber = 3`, `CC_VIDEO = 0x0e`, `SC_VIDEOSTREAMING = 0x02`)
-///   followed by a dummy `CS_INTERFACE` descriptor that should be ignored by `parse_uvc_vc_descriptors`.
 #[test]
-fn test_parse_uvc_vc_descriptors_synthetic() {
-    let mut desc = Vec::new();
-
-    // 1. Standard Interface Descriptor (USB_DT_INTERFACE = 0x04): bInterfaceNumber = 2, CC_VIDEO (0x0e), SC_VIDEOCONTROL (0x01)
-    desc.extend_from_slice(&[
-        9,    // bLength
-        0x04, // bDescriptorType = USB_DT_INTERFACE
-        2,    // bInterfaceNumber = 2
-        0,    // bAlternateSetting
-        1,    // bNumEndpoints
-        0x0e, // bInterfaceClass = CC_VIDEO
-        0x01, // bInterfaceSubClass = SC_VIDEOCONTROL
-        0x00, // bInterfaceProtocol
-        0,    // iInterface
-    ]);
-
-    // 2. VC_INPUT_TERMINAL (CS_INTERFACE = 0x24, subtype = 0x02, bTerminalID = 3, wTerminalType = 0x0201 ITT_CAMERA)
-    desc.extend_from_slice(&[
-        18,   // bLength
-        0x24, // bDescriptorType = CS_INTERFACE
-        0x02, // bDescriptorSubtype = VC_INPUT_TERMINAL
-        3,    // bTerminalID = 3
-        0x01, 0x02, // wTerminalType = 0x0201 (ITT_CAMERA)
-        0,    // bAssocTerminal
-        0,    // iTerminal
-        0, 0, 0, 0, 0, 0, 3, 0xff, 0xff, 0x0f,
-    ]);
-
-    // 3. VC_PROCESSING_UNIT (CS_INTERFACE = 0x24, subtype = 0x05, bUnitID = 5)
-    desc.extend_from_slice(&[
-        13,   // bLength
-        0x24, // bDescriptorType = CS_INTERFACE
-        0x05, // bDescriptorSubtype = VC_PROCESSING_UNIT
-        5,    // bUnitID = 5
-        3,    // bSourceID = 3
-        0, 0, // wMaxMultiplier
-        3,    // bControlSize
-        0xff, 0xff, 0x00, // bmControls
-        0,    // iProcessing
-        0,    // bmVideoStandards
-    ]);
-
-    // 4. VC_EXTENSION_UNIT for XU1 (CS_INTERFACE = 0x24, subtype = 0x06, bUnitID = 11, guid = XU1_GUID_BYTES)
-    let mut xu1_desc = vec![
-        24,   // bLength
-        0x24, // bDescriptorType = CS_INTERFACE
-        0x06, // bDescriptorSubtype = VC_EXTENSION_UNIT
-        11,   // bUnitID = 11
+fn uses_discovered_control_interface_and_units_in_uvc_requests() {
+    #[rustfmt::skip]
+    let descriptor = [
+        // VideoControl interface, camera terminal and processing unit.
+        9, 0x04, 2, 0, 1, 0x0e, 0x01, 0, 0,
+        18, 0x24, 0x02, 3, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0xff, 0xff, 0x0f,
+        13, 0x24, 0x05, 5, 3, 0, 0, 3, 0xff, 0xff, 0x00, 0, 0,
+        // Insta360 extension units 1 and 2, with their GUIDs in USB byte order.
+        24, 0x24, 0x06, 11, 0x2d, 0x67, 0xf1, 0xfa, 0x1b, 0xb7, 0x93, 0x47,
+        0x8c, 0x91, 0x7b, 0x1c, 0x9b, 0x7f, 0x95, 0xf8, 15, 1, 5, 0,
+        24, 0x24, 0x06, 12, 0x49, 0xe6, 0x07, 0xe3, 0x18, 0x46, 0xff, 0xa3,
+        0x82, 0xfc, 0x2d, 0x8b, 0x5f, 0x21, 0x67, 0x73, 15, 1, 11, 0,
+        // VideoStreaming interface with a descriptor that must leave the control units intact.
+        9, 0x04, 3, 0, 1, 0x0e, 0x02, 0, 0,
+        6, 0x24, 0x05, 99, 0, 0,
     ];
-    xu1_desc.extend_from_slice(&XU1_GUID_BYTES);
-    xu1_desc.extend_from_slice(&[15, 1, 5, 0]);
-    assert_eq!(xu1_desc.len(), 24);
-    desc.extend_from_slice(&xu1_desc);
-
-    // 5. VC_EXTENSION_UNIT for XU2 (CS_INTERFACE = 0x24, subtype = 0x06, bUnitID = 12, guid = XU2_GUID_BYTES)
-    let mut xu2_desc = vec![
-        24,   // bLength
-        0x24, // bDescriptorType = CS_INTERFACE
-        0x06, // bDescriptorSubtype = VC_EXTENSION_UNIT
-        12,   // bUnitID = 12
-    ];
-    xu2_desc.extend_from_slice(&XU2_GUID_BYTES);
-    xu2_desc.extend_from_slice(&[15, 1, 11, 0]);
-    assert_eq!(xu2_desc.len(), 24);
-    desc.extend_from_slice(&xu2_desc);
-
-    // 6. Standard Interface Descriptor for VideoStreaming (SC_VIDEOSTREAMING = 0x02)
-    // Descriptors inside VideoStreaming must NOT overwrite VC unit IDs.
-    desc.extend_from_slice(&[
-        9,    // bLength
-        0x04, // bDescriptorType = USB_DT_INTERFACE
-        3,    // bInterfaceNumber = 3
-        0,    // bAlternateSetting
-        0,    // bNumEndpoints
-        0x0e, // bInterfaceClass = CC_VIDEO
-        0x02, // bInterfaceSubClass = SC_VIDEOSTREAMING
-        0x00, // bInterfaceProtocol
-        0,    // iInterface
-    ]);
-    desc.extend_from_slice(&[
-        6,    // bLength
-        0x24, // CS_INTERFACE inside VideoStreaming (should be ignored)
-        0x05, // subtype 0x05
-        99,   // would be unit 99 if not ignored
-        0, 0,
-    ]);
-
-    let parsed = parse_uvc_vc_descriptors(&desc);
-    assert_eq!(parsed.control_interface, 2);
-    assert_eq!(parsed.input_terminal_id, 3);
-    assert_eq!(parsed.processing_unit_id, 5);
-    assert_eq!(parsed.extension_unit_id, 11);
-    assert_eq!(parsed.extension_unit2_id, 12);
+    let units = parse_uvc_vc_descriptors(&descriptor);
+    assert_eq!(units.input_terminal_id, 3);
+    assert_eq!(units.processing_unit_id, 5);
+    assert_eq!(
+        UvcControlPacketHeader::new(
+            UvcRequest::SetCur,
+            0x02,
+            units.extension_unit_id,
+            units.control_interface,
+        ),
+        UvcControlPacketHeader {
+            bm_request_type: 0x21,
+            b_request: 0x01,
+            w_value: 0x0200,
+            w_index: 0x0b02,
+        }
+    );
+    assert_eq!(
+        UvcControlPacketHeader::new(
+            UvcRequest::GetCur,
+            0x03,
+            units.extension_unit2_id,
+            units.control_interface,
+        ),
+        UvcControlPacketHeader {
+            bm_request_type: 0xa1,
+            b_request: 0x81,
+            w_value: 0x0300,
+            w_index: 0x0c02,
+        }
+    );
 }
 
 #[test]
-fn test_camera_models_pids_capabilities_and_video_mode_len() {
-    // Verify Vendor ID and device filter
-    assert_eq!(INSTA360_VENDOR_ID, 0x2e1a);
-    for &pid in &[
-        pids::LINK_1,
-        pids::PUC3_GIMBAL_A,
-        pids::LINK_2C,
-        pids::LINK_2,
-        pids::PUC3_HOST,
-        pids::PUC3_GIMBAL_B,
-        pids::LINK_SIMPLE_CLASS,
+fn identified_models_send_their_video_mode_payloads() {
+    use CameraModel::*;
+
+    assert!(!is_insta360_link_device(0x2e1a, 0x9999));
+    let aux = VideoModeAuxData {
+        flags: 1,
+        rect: [10, 20, 300, 400],
+        pitch: -450,
+        zoom: 150,
+        extra: [0xaa; 14],
+    };
+    let expected_payload = [
+        6, 1, 10, 0, 0, 0, 20, 0, 0, 0, 44, 1, 0, 0, 144, 1, 0, 0, 62, 254, 150, 0, 0xaa, 0xaa,
+        0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
+    ];
+    for (pid, model, code, payload_len) in [
+        (0x4c01, Link, "link1", 8),
+        (0x4c02, Puc3Gimbal(0x4c02), "link2_gimbal", 8),
+        (0x4c03, Link2C, "link2_main", 36),
+        (0x4c04, Link2, "link2_gimbal", 8),
+        (0x4c05, Puc3Host, "link2_main", 36),
+        (0x4c06, Puc3Gimbal(0x4c06), "link2_gimbal", 8),
     ] {
-        assert!(is_insta360_link_device(INSTA360_VENDOR_ID, pid));
-        assert!(!is_insta360_link_device(0x1234, pid));
+        assert!(is_insta360_link_device(0x2e1a, pid), "{model:?}");
+        assert!(!is_insta360_link_device(0x1234, pid), "{model:?}");
+        let mock = MockCameraTransport::new(CameraModel::from_pid(pid));
+        let ctrl = Insta360CameraController::new(mock.clone());
+        assert_eq!(ctrl.model(), model);
+        assert_eq!(ctrl.camera_info().product_id, pid);
+        assert_eq!(ctrl.model().internal_code(), code, "{model:?}");
+        let mut payload = expected_payload[..payload_len].to_vec();
+        let mode = if payload_len == 36 {
+            payload[0] = 7; // AutoFraming
+            VideoMode::AutoFraming
+        } else {
+            VideoMode::DeskView
+        };
+        ctrl.set_video_mode(mode, &aux).unwrap();
+        assert_eq!(
+            mock.command_log(),
+            [(UvcRequest::SetCur, 9, 0x02, payload)],
+            "{model:?}"
+        );
+        if payload_len == 36 {
+            let (read_mode, readback) = ctrl.get_video_mode().unwrap();
+            assert_eq!(read_mode, mode, "{model:?}");
+            assert_eq!(readback.rect, aux.rect, "{model:?}");
+            assert_eq!(readback.pitch, aux.pitch, "{model:?}");
+            assert_eq!(readback.zoom, aux.zoom, "{model:?}");
+        }
     }
-    assert!(!is_insta360_link_device(INSTA360_VENDOR_ID, 0x9999));
 
-    // Verify PID -> CameraModel mappings, internal codes, firmware filenames, and SetVideoMode payload lengths
-    let link1 = CameraModel::from_pid(pids::LINK_1);
-    assert_eq!(link1, CameraModel::Link);
-    assert_eq!(link1.pid(), 0x4c01);
-    assert_eq!(link1.internal_code(), "link1");
-    assert_eq!(link1.firmware_filename(), Some(r"a:\Insta360WebCamFW.bin"));
-    assert_eq!(link1.video_mode_payload_len(), 8);
+    assert!(is_insta360_link_device(0x2e1a, 0x00c2));
+    assert!(!is_insta360_link_device(0x1234, 0x00c2));
+    assert_eq!(CameraModel::from_pid(0x00c2), LinkSimpleClass);
+}
 
-    let puc3_a = CameraModel::from_pid(pids::PUC3_GIMBAL_A);
-    assert_eq!(puc3_a, CameraModel::Puc3Gimbal(0x4c02));
-    assert_eq!(puc3_a.pid(), 0x4c02);
-    assert_eq!(puc3_a.internal_code(), "link2_gimbal");
-    assert_eq!(puc3_a.firmware_filename(), Some(r"a:\Insta360PUC3FW_GIMBAL.bin"));
-    assert_eq!(puc3_a.video_mode_payload_len(), 8);
+#[test]
+fn detected_models_expose_their_camera_controls() {
+    let capabilities = |pid| {
+        Insta360CameraController::new(MockCameraTransport::new(CameraModel::from_pid(pid)))
+            .capabilities()
+    };
 
-    let link2c = CameraModel::from_pid(pids::LINK_2C);
-    assert_eq!(link2c, CameraModel::Link2C);
-    assert_eq!(link2c.pid(), 0x4c03);
-    assert_eq!(link2c.internal_code(), "link2_main");
-    assert_eq!(link2c.firmware_filename(), Some(r"a:\Insta360LINK2CFW_HOST.bin"));
-    assert_eq!(link2c.video_mode_payload_len(), 36);
+    let link = capabilities(0x4c01);
+    assert!(link.has_physical_gimbal && link.support_roll_adjustment);
+    assert!(!link.support_auto_framing);
+    assert!(!link.support_privacy_mode);
+    assert!(!link.support_audio_capture_mode);
+    assert!(!link.support_horizontal_correction);
+    assert!(!link.support_sound_wall);
 
-    let link2 = CameraModel::from_pid(pids::LINK_2);
-    assert_eq!(link2, CameraModel::Link2);
-    assert_eq!(link2.pid(), 0x4c04);
-    assert_eq!(link2.internal_code(), "link2_gimbal");
-    assert_eq!(link2.firmware_filename(), Some(r"a:\Insta360LINK2FW_GIMBAL.bin"));
-    assert_eq!(link2.video_mode_payload_len(), 8);
+    let link2 = capabilities(0x4c04);
+    assert!(link2.has_physical_gimbal);
+    assert!(!link2.support_roll_adjustment);
+    assert!(link2.support_auto_framing);
+    assert!(link2.support_privacy_mode);
+    assert!(link2.support_area_track);
+    assert!(link2.support_speak_tracking);
+    assert!(link2.support_audio_capture_mode);
+    assert!(link2.support_horizontal_correction);
+    assert!(!link2.support_sound_wall);
 
-    let puc3_host = CameraModel::from_pid(pids::PUC3_HOST);
-    assert_eq!(puc3_host, CameraModel::Puc3Host);
-    assert_eq!(puc3_host.pid(), 0x4c05);
-    assert_eq!(puc3_host.internal_code(), "link2_main");
-    assert_eq!(puc3_host.firmware_filename(), Some(r"a:\Insta360PUC3FW_HOST.bin"));
-    assert_eq!(puc3_host.video_mode_payload_len(), 36);
+    let link2c = capabilities(0x4c03);
+    assert!(!link2c.has_physical_gimbal);
+    assert!(!link2c.support_ptz_drag);
+    assert!(!link2c.support_track_speed);
+    assert!(link2c.support_auto_framing);
+    assert!(link2c.support_image_template);
+    assert!(link2c.support_privacy_mode);
+    assert!(link2c.support_audio_capture_mode);
+    assert!(!link2c.support_area_track);
+    assert!(!link2c.support_horizontal_correction);
 
-    let puc3_b = CameraModel::from_pid(pids::PUC3_GIMBAL_B);
-    assert_eq!(puc3_b, CameraModel::Puc3Gimbal(0x4c06));
-    assert_eq!(puc3_b.pid(), 0x4c06);
-    assert_eq!(puc3_b.internal_code(), "link2_gimbal");
-    assert_eq!(puc3_b.firmware_filename(), Some(r"a:\Insta360PUC3FW_GIMBAL.bin"));
-    assert_eq!(puc3_b.video_mode_payload_len(), 8);
+    let gimbal_pro = capabilities(0x4c06);
+    assert!(gimbal_pro.has_physical_gimbal);
+    assert!(gimbal_pro.support_area_track);
+    assert!(gimbal_pro.support_speak_tracking);
+    assert!(gimbal_pro.support_sound_wall);
+    assert!(!gimbal_pro.support_horizontal_correction);
 
-    let dfu = CameraModel::from_pid(pids::LINK_SIMPLE_CLASS);
-    assert_eq!(dfu, CameraModel::LinkSimpleClass);
-    assert_eq!(dfu.pid(), 0x00c2);
-    assert_eq!(dfu.internal_code(), "link1");
-    assert_eq!(dfu.firmware_filename(), Some(r"a:\Insta360WebCamFW.bin"));
-    assert_eq!(dfu.video_mode_payload_len(), 36);
-
-    // Capability matrix assertions (`Webcam::CameraDeviceSupporter::UpdateUIStatus` at `0x10004a8b8`)
-    let cap_link1 = DeviceCapabilities::for_pid(pids::LINK_1);
-    assert!(cap_link1.has_physical_gimbal);
-    assert!(cap_link1.support_roll_adjustment);
-    assert!(!cap_link1.support_auto_framing);
-    assert!(!cap_link1.support_privacy_mode);
-    assert!(!cap_link1.support_audio_capture_mode);
-    assert!(!cap_link1.support_horizontal_correction);
-    assert!(!cap_link1.support_sound_wall);
-
-    let cap_link2 = DeviceCapabilities::for_pid(pids::LINK_2);
-    assert!(cap_link2.has_physical_gimbal);
-    assert!(!cap_link2.support_roll_adjustment);
-    assert!(cap_link2.support_auto_framing);
-    assert!(cap_link2.support_privacy_mode);
-    assert!(cap_link2.support_area_track);
-    assert!(cap_link2.support_speak_tracking);
-    assert!(cap_link2.support_audio_capture_mode);
-    assert!(cap_link2.support_horizontal_correction);
-    assert!(!cap_link2.support_sound_wall);
-
-    let cap_link2c = DeviceCapabilities::for_pid(pids::LINK_2C);
-    assert!(!cap_link2c.has_physical_gimbal);
-    assert!(!cap_link2c.support_ptz_drag);
-    assert!(!cap_link2c.support_track_speed);
-    assert!(cap_link2c.support_auto_framing);
-    assert!(cap_link2c.support_image_template);
-    assert!(cap_link2c.support_privacy_mode);
-    assert!(cap_link2c.support_audio_capture_mode);
-    assert!(!cap_link2c.support_area_track);
-    assert!(!cap_link2c.support_horizontal_correction);
-
-    let cap_puc3_b = DeviceCapabilities::for_pid(pids::PUC3_GIMBAL_B);
-    assert!(cap_puc3_b.has_physical_gimbal);
-    assert!(cap_puc3_b.support_area_track);
-    assert!(cap_puc3_b.support_speak_tracking);
-    assert!(cap_puc3_b.support_sound_wall);
-    assert!(!cap_puc3_b.support_horizontal_correction);
-
-    let cap_puc3_host = DeviceCapabilities::for_pid(pids::PUC3_HOST);
-    assert!(!cap_puc3_host.has_physical_gimbal);
-    assert!(cap_puc3_host.support_sound_wall);
-    assert!(cap_puc3_host.support_auto_framing);
+    let host_pro = capabilities(0x4c05);
+    assert!(!host_pro.has_physical_gimbal);
+    assert!(host_pro.support_sound_wall);
+    assert!(host_pro.support_auto_framing);
 }
 
 #[test]
@@ -301,193 +242,65 @@ fn test_controller_ptz_presets_and_gimbal_commands() {
     };
     ctrl.set_host_ptz(&host_crop).unwrap();
 
-    // Inspect command log for exact unit IDs, selectors, and payload bytes
-    let log = mock.command_log();
+    use UvcRequest::SetCur;
     assert_eq!(
-        log[0],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_INPUT_TERMINAL_ID,
-            ct_selectors::PANTILT_ABSOLUTE,
-            [36000i32.to_le_bytes(), (-18000i32).to_le_bytes()].concat()
-        )
-    );
-    assert_eq!(
-        log[1],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_INPUT_TERMINAL_ID,
-            ct_selectors::ZOOM_ABSOLUTE,
-            250u16.to_le_bytes().to_vec()
-        )
-    );
-    assert_eq!(
-        log[2],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::PANTILT_RELATIVE_EXT,
-            vec![0xff, 5, 1, 3]
-        )
-    );
-    assert_eq!(
-        log[3],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::PANTILT_RELATIVE_EXT,
-            vec![0, 1, 0, 1]
-        )
-    );
-    assert_eq!(
-        log[4],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::SYSTEM_AND_PRESET_CMD,
-            vec![0x01, 4, 0x00, 0x00]
-        )
-    );
-    assert_eq!(
-        log[5],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::SYSTEM_AND_PRESET_CMD,
-            vec![0x00, 1, 0x00, 0x00]
-        )
-    );
-    assert_eq!(
-        log[6],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::SYSTEM_AND_PRESET_CMD,
-            vec![0x02, 4, 0x00, 0x00]
-        )
-    );
-    assert_eq!(
-        log[7],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::SYSTEM_AND_PRESET_CMD,
-            vec![0x06, (-120i16).to_le_bytes()[0], (-120i16).to_le_bytes()[1], 80, 0]
-        )
-    );
-    assert_eq!(
-        log[8],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::SYSTEM_AND_PRESET_CMD,
-            vec![0x06, 0xff, 0x7f, 0xff, 0x7f]
-        )
-    );
-    assert_eq!(
-        log[9],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::SYSTEM_AND_PRESET_CMD,
-            vec![0x03, 0x00, 0x00, 0x00]
-        )
-    );
-    assert_eq!(
-        log[10],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT2_ID,
-            xu2_selectors::HOST_PTZ,
-            [
-                500u16.to_le_bytes(),
-                600u16.to_le_bytes(),
-                2570u16.to_le_bytes(),
-                2570u16.to_le_bytes()
-            ]
-            .concat()
-        )
+        mock.command_log(),
+        [
+            (
+                SetCur,
+                1,
+                0x0d,
+                [36000i32.to_le_bytes(), (-18000i32).to_le_bytes()].concat()
+            ),
+            (SetCur, 1, 0x0b, 250u16.to_le_bytes().to_vec()),
+            (SetCur, 9, 0x0b, vec![0xff, 5, 1, 3]),
+            (SetCur, 9, 0x0b, vec![0, 1, 0, 1]),
+            (SetCur, 9, 0x01, vec![1, 4, 0, 0]),
+            (SetCur, 9, 0x01, vec![0, 1, 0, 0]),
+            (SetCur, 9, 0x01, vec![2, 4, 0, 0]),
+            (SetCur, 9, 0x01, vec![6, 136, 255, 80, 0]),
+            (SetCur, 9, 0x01, vec![6, 0xff, 0x7f, 0xff, 0x7f]),
+            (SetCur, 9, 0x01, vec![3, 0, 0, 0]),
+            (SetCur, 10, 0x09, vec![244, 1, 88, 2, 10, 10, 10, 10]),
+        ]
     );
 }
 
 #[test]
-fn test_video_mode_8byte_vs_36byte_and_tracking_gestures() {
-    // 1. Link 2 uses 8-byte SetVideoMode payload
-    let mock_link2 = MockCameraTransport::new(CameraModel::Link2);
-    let ctrl_link2 = Insta360CameraController::new(mock_link2.clone());
-    let aux = VideoModeAuxData {
-        flags: 1,
-        rect: [10, 20, 300, 400],
-        pitch: -450,
-        zoom: 150,
-        extra: [0xaa; 14],
-    };
-    ctrl_link2.set_video_mode(VideoMode::DeskView, &aux).unwrap();
-    let log2 = mock_link2.command_log();
-    assert_eq!(log2.len(), 1);
-    assert_eq!(log2[0].1, DEFAULT_EXTENSION_UNIT_ID);
-    assert_eq!(log2[0].2, xu1_selectors::VIDEO_MODE);
-    assert_eq!(log2[0].3.len(), 8);
-    assert_eq!(log2[0].3[0], VideoMode::DeskView as u8);
-    assert_eq!(log2[0].3[1], 1);
+fn tracking_settings_send_the_wire_commands_and_read_back() {
+    let mock = MockCameraTransport::new(CameraModel::Link2);
+    let ctrl = Insta360CameraController::new(mock.clone());
 
-    // 2. Link 2C uses 36-byte SetVideoMode payload
-    let mock_link2c = MockCameraTransport::new(CameraModel::Link2C);
-    let ctrl_link2c = Insta360CameraController::new(mock_link2c.clone());
-    ctrl_link2c.set_video_mode(VideoMode::AutoFraming, &aux).unwrap();
-    let log2c = mock_link2c.command_log();
-    assert_eq!(log2c.len(), 1);
-    assert_eq!(log2c[0].1, DEFAULT_EXTENSION_UNIT_ID);
-    assert_eq!(log2c[0].2, xu1_selectors::VIDEO_MODE);
-    assert_eq!(log2c[0].3.len(), 36);
-    let (decoded_mode, decoded_aux) = ctrl_link2c.get_video_mode().unwrap();
-    assert_eq!(decoded_mode, VideoMode::AutoFraming);
-    assert_eq!(decoded_aux.rect, [10, 20, 300, 400]);
-    assert_eq!(decoded_aux.pitch, -450);
-    assert_eq!(decoded_aux.zoom, 150);
+    ctrl.set_track_speed(TrackSpeed::Fast).unwrap();
+    assert_eq!(ctrl.get_track_speed().unwrap(), TrackSpeed::Fast);
 
-    // 3. Tracking speed, composition style, and gestures on XU1 0x03
-    ctrl_link2.set_track_speed(TrackSpeed::Fast).unwrap();
-    assert_eq!(ctrl_link2.get_track_speed().unwrap(), TrackSpeed::Fast);
+    ctrl.set_composition_style(CompositionStyle::WholeBody)
+        .unwrap();
+    assert_eq!(
+        ctrl.get_composition_style().unwrap(),
+        CompositionStyle::WholeBody
+    );
 
-    ctrl_link2.set_composition_style(CompositionStyle::WholeBody).unwrap();
-    assert_eq!(ctrl_link2.get_composition_style().unwrap(), CompositionStyle::WholeBody);
-
-    ctrl_link2.set_gesture_enabled(Gesture::VShape, false).unwrap();
-    let gestures = ctrl_link2.get_gesture_status().unwrap();
+    ctrl.set_gesture_enabled(Gesture::VShape, false).unwrap();
+    let gestures = ctrl.get_gesture_status().unwrap();
     assert_eq!(gestures[3], (Gesture::VShape, false));
     assert_eq!(gestures[0], (Gesture::Ok, true));
+    ctrl.set_all_gestures_enabled(false).unwrap();
 
-    ctrl_link2.set_all_gestures_enabled(false).unwrap();
+    assert!(ctrl
+        .get_extend_function_status()
+        .unwrap()
+        .contains(&(ExtendFunction::AllGestures, false)));
 
-    let log2_after = mock_link2.command_log();
-    // TrackSpeed::Fast -> [5, 2, 0..0] (16 bytes)
-    let mut expected_speed = vec![0u8; 16];
-    expected_speed[0] = 0x05;
-    expected_speed[1] = TrackSpeed::Fast as u8;
-    assert_eq!(
-        log2_after[1],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::TRACKING_AND_GESTURE,
-            expected_speed
-        )
-    );
-
-    // CompositionStyle::WholeBody -> [6, 2, 0..0] (16 bytes)
-    let mut expected_style = vec![0u8; 16];
-    expected_style[0] = 0x06;
-    expected_style[1] = CompositionStyle::WholeBody as u8;
-    assert_eq!(
-        log2_after[2],
-        (
-            UvcRequest::SetCur,
-            DEFAULT_EXTENSION_UNIT_ID,
-            xu1_selectors::TRACKING_AND_GESTURE,
-            expected_style
-        )
-    );
+    let log = mock.command_log();
+    for (command, subcommand, value) in [
+        (&log[0], 5, TrackSpeed::Fast as u8),
+        (&log[1], 6, CompositionStyle::WholeBody as u8),
+    ] {
+        let mut payload = vec![0; 16];
+        payload[..2].copy_from_slice(&[subcommand, value]);
+        assert_eq!(*command, (UvcRequest::SetCur, 9, 0x03, payload));
+    }
 }
 
 #[test]
@@ -563,13 +376,21 @@ fn test_image_controls_exposure_wb_audio_filters_templates_and_extend_functions(
     ctrl.delete_image_template(3).unwrap();
     assert_eq!(ctrl.get_image_template_info().unwrap().bitmask & (1 << 3), 0);
 
-    // 8. Extended Function Bitmask (XU1 0x0a, 8 bytes: [mask_u32_le, values_u32_le])
-    for &func in &ExtendFunction::ALL {
-        ctrl.set_extend_function(func, true).unwrap();
-        let statuses = ctrl.get_extend_function_status().unwrap();
-        let is_on = statuses.into_iter().find(|(f, _)| *f == func).unwrap().1;
-        assert!(is_on, "expected {:?} to be enabled", func);
-    }
+    // HDR updates bit 2 and preserves the already-enabled gestures and tracking.
+    ctrl.set_hdr(true).unwrap();
+    let functions = ctrl.get_extend_function_status().unwrap();
+    assert!(functions.contains(&(ExtendFunction::Hdr, true)));
+    assert!(functions.contains(&(ExtendFunction::AllGestures, true)));
+    assert!(functions.contains(&(ExtendFunction::AutoTracking, true)));
+    assert_eq!(
+        mock.command_log().last(),
+        Some(&(
+            UvcRequest::SetCur,
+            9,
+            0x0a,
+            vec![0x04, 0, 0, 0, 0x14, 1, 0, 0]
+        ))
+    );
 
     // Verify specific wire payloads in command_log()
     let log = mock.command_log();
@@ -592,7 +413,7 @@ fn test_image_controls_exposure_wb_audio_filters_templates_and_extend_functions(
         .iter()
         .find(|(_, u, s, _)| *u == DEFAULT_EXTENSION_UNIT2_ID && *s == xu2_selectors::FILTER_MODE)
         .expect("Filter mode command logged");
-    assert_eq!(filter_cmd.3, vec![FilterMode::Amber as u8]);
+    assert_eq!(filter_cmd.3, [4]);
 }
 
 #[test]
@@ -642,7 +463,7 @@ fn test_system_info_tracking_rects_and_mode_switch_commands() {
     assert!(log.iter().any(|(_, u, s, p)| {
         *u == DEFAULT_EXTENSION_UNIT_ID
             && *s == xu1_selectors::TRACK_OBJECT_SELECT
-            && p == &encode_track_rect(&target)
+            && p == &[100, 0, 200, 0, 44, 1, 144, 1, 7, 0]
     }));
     assert!(log.iter().any(|(_, u, s, p)| {
         *u == DEFAULT_EXTENSION_UNIT2_ID

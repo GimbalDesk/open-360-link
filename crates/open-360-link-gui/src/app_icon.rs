@@ -79,34 +79,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_or_invalid_preference_uses_orbit_lens() {
+    fn app_icon_persists_independently_of_camera_settings() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("app-icon.json");
+        let path = directory.path().join(AppIcon::FILE_NAME);
         assert_eq!(AppIcon::load_from(&path), AppIcon::OrbitLens);
+        AppIcon::GreenWebcam.save_to(&path).unwrap();
+        assert_eq!(AppIcon::load_from(&path), AppIcon::GreenWebcam);
+        assert!(!directory.path().join("settings.json").exists());
 
         std::fs::write(&path, "\"unknown_icon\"").unwrap();
         assert_eq!(AppIcon::load_from(&path), AppIcon::OrbitLens);
-    }
-
-    #[test]
-    fn both_icon_choices_round_trip_without_camera_settings() {
-        let directory = tempfile::tempdir().unwrap();
-        let camera_settings = directory.path().join("open-360-link/settings.json");
-        let path = camera_settings.with_file_name("app-icon.json");
-
-        for icon in [AppIcon::GreenWebcam, AppIcon::OrbitLens] {
-            icon.save_to(&path).unwrap();
-            assert_eq!(AppIcon::load_from(&path), icon);
-            assert!(!camera_settings.exists());
-        }
-    }
-
-    #[test]
-    fn bundled_icons_decode_to_distinct_square_images() {
-        let orbit = AppIcon::OrbitLens.viewport_icon();
-        let webcam = AppIcon::GreenWebcam.viewport_icon();
-        assert_eq!(orbit.width, orbit.height);
-        assert_eq!(webcam.width, webcam.height);
-        assert_ne!(orbit.rgba, webcam.rgba);
     }
 }

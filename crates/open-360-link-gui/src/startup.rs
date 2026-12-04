@@ -496,20 +496,13 @@ mod tests {
         let ctx = Context::default();
         let mut app = Insta360App::disconnected(CameraAppState::default());
         let (finish_first, first_gate) = mpsc::channel();
+        let camera = MockCameraTransport::new(CameraModel::Link);
+        let late_camera = camera.clone();
         app.startup.spawn(&ctx, Duration::ZERO, move |job| {
             first_gate.recv_timeout(TEST_LIMIT).unwrap();
-            assert!(job.check().is_err());
-            let transport = GuiTransport::Mock(MockCameraTransport::new(CameraModel::Link));
-            let probe = InitialRead {
-                device: &transport,
-                job,
-                received: AtomicBool::new(false),
-            };
-            assert!(probe.get_req(UvcRequest::GetCur, 0, 0, 1).is_err());
-            assert!(probe.set_cur(0, 0, &[0]).is_err());
-            assert!(transport.command_log().unwrap().is_empty());
-            assert!(read_session(transport, job).is_err());
-            Ok(None)
+            let info = late_camera.camera_info().clone();
+            job.send(Event::Devices(vec![info.clone()], info, vec![]));
+            read_session(GuiTransport::Mock(late_camera), job).map(Some)
         });
         app.poll_discovery(&ctx);
         assert!(app.startup.timed_out());
@@ -537,6 +530,7 @@ mod tests {
             DeviceSelection::Simulate(CameraModel::Link2C)
         );
         assert_eq!(app.controller.model(), CameraModel::Link2C);
+        assert!(camera.command_log().is_empty());
     }
 
     #[test]
@@ -623,7 +617,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires an FFmpeg installation with libx264"]
-    fn refreshing_during_recording_retains_the_same_encoder_and_output_file() {
+    fn refreshing_during_recording_keeps_a_decodable_video() {
         let ctx = Context::default();
         let directory = tempfile::tempdir().unwrap();
         let (mut app, camera, devices) = connected_fixture();
@@ -638,12 +632,25 @@ mod tests {
         wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
         app.poll_discovery(&ctx);
         assert!(app.video_engine.is_recording());
-        assert_eq!(app.video_engine.stop_recording().unwrap(), path);
-        assert!(path.metadata().unwrap().len() > 0);
+        app.video_engine.stop_physical_capture();
+        assert!(!app.video_engine.is_recording());
+        assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+        let frame = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            frame.status.success(),
+            "{}",
+            String::from_utf8_lossy(&frame.stderr)
+        );
+        assert_eq!(frame.stdout.len(), 16 * 8 * 3);
     }
 
     #[test]
-    fn selecting_another_camera_cancels_the_old_motion_before_probing_the_requested_device() {
+    fn switching_to_a_busy_camera_stops_old_motion_and_offers_retry() {
         let ctx = Context::default();
         let (mut app, old, _) = connected_fixture();
         let target = MockCameraTransport::new(CameraModel::Link2);
@@ -666,7 +673,7 @@ mod tests {
             },
         );
         assert!(!app.has_camera_controls());
-        assert_eq!(app.selected_device, DeviceSelection::Usb(selected));
+        assert_eq!(app.selected_device, DeviceSelection::Usb(selected.clone()));
         assert!(app.video_engine.active_capture_device().is_none());
         assert!(app.state.nudge_stop_at.is_none());
         assert!(app.state.pending_ptz_restore.is_none());
@@ -675,6 +682,7 @@ mod tests {
         finish.send(()).unwrap();
         wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
         app.poll_discovery(&ctx);
+        assert_eq!(app.selected_device, DeviceSelection::Usb(selected));
         assert!(!app.has_camera_controls());
         assert!(has_text(&paint(&mut app, &ctx, None), "Retry controls"));
         let commands = old.command_log();
@@ -683,24 +691,5 @@ mod tests {
             commands[0].3,
             open_360_link_protocol::encode_pantilt_relative_ext(0, 0, 0, 0)
         );
-    }
-
-    #[test]
-    fn control_open_failure_keeps_the_identified_camera_and_disables_its_controls() {
-        let ctx = Context::default();
-        let mut app = Insta360App::disconnected(CameraAppState::default());
-        let info = MockCameraTransport::new(CameraModel::Link)
-            .camera_info()
-            .clone();
-        let expected = info.clone();
-        app.startup.spawn(&ctx, TEST_LIMIT, move |job| {
-            job.send(Event::Devices(vec![info.clone()], info, vec![]));
-            Err("USB interface busy".to_owned())
-        });
-        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
-        app.poll_discovery(&ctx);
-        assert_eq!(app.selected_device, DeviceSelection::Usb(expected));
-        assert!(!app.has_camera_controls());
-        assert!(has_text(&paint(&mut app, &ctx, None), "Retry controls"));
     }
 }

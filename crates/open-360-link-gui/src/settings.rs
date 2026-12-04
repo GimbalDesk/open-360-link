@@ -528,19 +528,9 @@ mod tests {
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Theme};
 
     #[test]
-    fn appearance_defaults_to_system_and_persists_without_camera_preferences() {
+    fn saved_appearance_and_system_theme_changes_keep_the_preview_visible() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join(Appearance::FILE_NAME);
-        assert_eq!(Appearance::load_from(&file), Appearance::System);
-        for value in [Appearance::Dark, Appearance::Light, Appearance::System] {
-            value.save_to(&file).unwrap();
-            assert_eq!(Appearance::load_from(&file), value);
-        }
-        assert!(!directory.path().join("settings.json").exists());
-    }
-
-    #[test]
-    fn system_changes_and_explicit_overrides_keep_the_preview_texture() {
         let ctx = Context::default();
         crate::theme::configure(&ctx);
         let texture = ctx.load_texture(
@@ -550,41 +540,41 @@ mod tests {
         );
         let id = texture.id();
         use egui::SystemTheme;
-        for (os, choice, expected, window_command) in [
-            (Theme::Dark, Appearance::System, Theme::Dark, None),
-            (Theme::Light, Appearance::System, Theme::Light, None),
+        for (os, save, expected, window_command) in [
+            (Theme::Dark, None, Theme::Dark, None),
+            (Theme::Light, None, Theme::Light, None),
             (
                 Theme::Dark,
-                Appearance::Light,
+                Some(Appearance::Light),
                 Theme::Light,
                 Some(SystemTheme::Light),
             ),
-            (Theme::Dark, Appearance::Light, Theme::Light, None),
+            (Theme::Dark, None, Theme::Light, None),
             (
                 Theme::Light,
-                Appearance::Dark,
+                Some(Appearance::Dark),
                 Theme::Dark,
                 Some(SystemTheme::Dark),
             ),
-            (Theme::Light, Appearance::Dark, Theme::Dark, None),
             (
                 Theme::Light,
-                Appearance::System,
+                Some(Appearance::System),
                 Theme::Light,
                 Some(SystemTheme::SystemDefault),
             ),
-            (Theme::Dark, Appearance::System, Theme::Dark, None),
+            (Theme::Dark, None, Theme::Dark, None),
         ] {
+            if let Some(choice) = save {
+                choice.save_to(&file).unwrap();
+            }
             let frame = ctx.run(
                 RawInput {
                     system_theme: Some(os),
                     ..Default::default()
                 },
                 |ctx| {
-                    let palette = choice.palette(ctx);
+                    Appearance::load_from(&file).palette(ctx);
                     assert_eq!(ctx.theme(), expected);
-                    assert_eq!(ctx.style().visuals.dark_mode, expected == Theme::Dark);
-                    assert_eq!(palette.bg01, ctx.style().visuals.panel_fill);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.image((id, vec2(200.0, 100.0)));
                     });
@@ -604,6 +594,7 @@ mod tests {
                 matches!(&primitive.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == id)
             ));
         }
+        assert!(!directory.path().join("settings.json").exists());
     }
 
     fn key_event(key: Key) -> Event {

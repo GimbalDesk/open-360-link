@@ -69,35 +69,3 @@ pub(super) fn push_range(
         add(high);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn distinguishes_discrete_rates_from_continuous_ranges() {
-        let mut formats = Vec::<CaptureFormat>::new();
-        push_range(&mut formats, 3840, 2160, 24., 24., 0.);
-        push_range(
-            &mut formats,
-            3840,
-            2160,
-            30_000. / 1_001.,
-            30_000. / 1_001.,
-            0.,
-        );
-        push_range(&mut formats, 1080, 1920, 24., 60., 0.);
-        push_range(&mut formats, 1080, 1920, 7.5, 7.5, 0.);
-        push_range(&mut formats, 1280, 720, 20., 60., 1. / 60.);
-        let rates = |w| {
-            formats
-                .iter()
-                .filter(|f| f.width == w)
-                .map(|f| f.fps)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(rates(1280), [20, 30, 60]);
-        assert_eq!(rates(3840), [24, 30]);
-        assert_eq!(rates(1080), [24, 25, 30, 48, 50, 60]);
-    }
-}

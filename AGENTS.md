@@ -1,29 +1,23 @@
 # Controller development
 
 - Name YAML files with the `.yaml` extension. Write each item in a nonempty YAML sequence on its own `- item` line, including single-item sequences. Use `[]` for empty sequences.
+- Pin GitHub Actions to major-version tags such as `actions/checkout@v4`.
 - Keep multiline shell and Python scripts in standalone files under `scripts/ci/`. Invoke them from single-line workflow steps and task definitions.
+- Format Python files with `mise run format-python` from the repository root. The task uses `uv` and the Python version in `.python-version`, which GitHub Actions also reads. Update Black's target when changing that version.
 - Keep the README focused on installation and camera controls. Put test results and outstanding hardware checks in the review handoff.
 
 ## Choosing tests
 
-Before adding a test, name the user-visible failure or camera protocol error it would catch. Read the nearest existing tests. If one already fails for that mistake, reuse it. Extend it when a new input exercises a different failure. A behavior-preserving refactor can keep the existing suite.
-
-Choose the smallest layer that can observe the failure.
-
-| What could break | Where to prove it |
-| --- | --- |
-| Dragging an off-center point loses the cursor anchor | Exercise the framing math with a known camera pose and pointer position. Use a headless egui interaction when the risk is event handling, such as dropping the final move on release. |
-| A camera command encodes the wrong value | Check the UVC payload against known bytes, or decode a known device reply. A mock setter and getter can agree on the same encoding mistake. |
-| A saved position disappears after restart or appears on another camera | Save through the preset store in a temporary directory, reopen it, and check recall or isolation by camera serial. |
-| A CLI option, HTTP request, or GUI action invokes the wrong operation | Exercise that entry point with the existing mock transport and assert the resulting command, state, or response. Add coverage at another entry point only for a distinct wiring risk. |
-
-Group inputs that share setup and assertions in a table-driven test. Put each case name beside its inputs. Add a camera model, OS, theme, or window size only when it changes the behavior under test. For a clipped control, assert that it fits and can be activated at the failing size. Use a rendered image when the defect concerns actual pixels.
+- Write integration and API tests only. Exercise a real entry point such as an egui interaction, CLI command, HTTP route, preset save and reload, or camera controller command. Keep headless GUI scenarios beside the binary modules when they need private app setup.
+- Assert observable results such as a response, a visible result, persisted data, or known camera command bytes. Use independent wire fixtures for commands and replies where a mock round trip could hide a codec error.
+- Start with a concrete user-visible failure. Reuse or extend the closest scenario, and group inputs that share a workflow. Add a case only for a distinct failure. Keep coverage at one entry point unless a second entry point has its own wiring risk.
+- Keep internal refactors test-neutral. During cleanup, delete helper-level or duplicate checks once their meaningful behavior is covered through a scenario.
 
 ## Running tests
 
 Run the focused case first with `cargo test --locked -p <crate> <test_name>` and check that it actually ran. For a bug fix, confirm it catches the original failure when practical. Use `cargo test --locked --workspace` for camera-free verification.
 
-Use synthetic frames, temporary files, and `MockCameraTransport` for automated tests. Run an optional FFmpeg test by its exact name when the change affects encoding or recording. Keep physical checks within the hardware access the user authorized.
+Run the real application code in automated tests. Substitute external dependencies with fixtures such as synthetic frames, temporary files, and `MockCameraTransport`. Run the relevant ignored FFmpeg scenario by name with `-- --ignored` when changing capture or recording. Keep physical checks within the hardware access the user authorized.
 
 ## Publishing a stable version
 

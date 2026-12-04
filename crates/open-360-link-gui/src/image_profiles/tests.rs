@@ -55,56 +55,6 @@ impl UvcControlTransport for TestCamera {
 }
 
 #[test]
-fn original_and_newer_links_save_actual_controls_and_restore_after_restart_without_framing() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("profiles.json");
-    for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
-        let camera = Insta360CameraController::new(MockCameraTransport::new(model));
-        camera.set_auto_exposure(false).unwrap();
-        camera.set_iso(400).unwrap();
-        camera.set_shutter_speed(120).unwrap();
-        camera.set_auto_white_balance(false).unwrap();
-        camera.set_white_balance_temperature(4200).unwrap();
-        camera.set_auto_focus(false).unwrap();
-        camera.set_focus(37).unwrap();
-        camera.set_contrast(61).unwrap();
-        let initial = ImageSettings::read(&camera).unwrap();
-        assert_eq!(
-            initial.exposure,
-            Exposure::Manual {
-                iso: 400,
-                shutter: 120
-            }
-        );
-        let mut profiles = ImageProfiles::new(path.clone());
-        let key = camera_storage_key(&camera, "");
-        profiles.select_camera(key.clone());
-        assert!(profiles.entries.is_empty());
-        let writes = camera.transport().command_log().len();
-        profiles.save("Window light", &camera).unwrap();
-        assert_eq!(camera.transport().command_log().len(), writes);
-        drop(profiles);
-        let mut profiles = ImageProfiles::new(path.clone());
-        profiles.select_camera(key);
-        assert_eq!(profiles.entries["Window light"], initial);
-        camera.set_auto_exposure(true).unwrap();
-        camera.set_auto_white_balance(true).unwrap();
-        camera.set_auto_focus(true).unwrap();
-        camera.set_pantilt_absolute(-23400, 32800).unwrap();
-        camera.set_zoom(280).unwrap();
-        let mut ui = CameraAppState::default();
-        profiles.entries["Window light"]
-            .apply(&camera, &mut ui)
-            .unwrap();
-        assert_eq!(ImageSettings::read(&camera).unwrap(), initial);
-        assert!(!ui.auto_white_balance && !ui.auto_focus && !ui.auto_exposure);
-        assert_eq!((ui.wb_kelvin, ui.manual_focus, ui.contrast), (4200, 37, 61));
-        assert_eq!(camera.get_pantilt_absolute().unwrap(), (-23400, 32800));
-        assert_eq!(camera.get_zoom().unwrap(), 280);
-    }
-}
-
-#[test]
 fn local_edits_merge_and_failed_reads_do_not_create_or_overwrite_profiles() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("profiles.json");

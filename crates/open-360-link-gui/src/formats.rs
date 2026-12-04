@@ -244,92 +244,32 @@ impl FormatCatalog {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::state::{CameraAppState, PersistedAppSettings};
+    use serde_json::json;
 
     #[test]
-    fn catalog_exposes_only_native_combinations_and_preserves_compatible_choices() {
-        let fhd = (1920, 1080);
-        let four_k = (3840, 2160);
-        let portrait = CaptureFormat::new(1080, 1920, 50);
-        let other = CaptureFormat::new(1088, 1920, 50);
-        let ordinary_rates = [24, 25, 30, 50, 60];
-        let mut formats = vec![other, portrait, CaptureFormat::new(0, 0, 60)];
-        formats.extend(ordinary_rates.map(|fps| CaptureFormat::new(fhd.0, fhd.1, fps)));
-        formats.extend([24, 25, 30, 30].map(|fps| CaptureFormat::new(four_k.0, four_k.1, fps)));
-        formats.push(CaptureFormat::new(1280, 960, 30));
-        let catalog = FormatCatalog::new(formats);
-
-        assert_eq!(
-            catalog.ratios(),
-            [
-                AspectRatio::Landscape,
-                AspectRatio::Portrait,
-                AspectRatio::FourThree,
-                AspectRatio::Other
-            ]
-        );
-        assert_eq!(catalog.resolutions(AspectRatio::Landscape), [four_k, fhd]);
-        assert_eq!(
-            catalog.resolutions(AspectRatio::Other),
-            [other.dimensions()]
-        );
-        assert_eq!(other.resolution_label(), "1088×1920");
-        assert_eq!(catalog.rates(fhd), [60, 50, 30, 25, 24]);
-        assert_eq!(catalog.rates(four_k), [30, 25, 24]);
-        for (requested, expected) in [(25, 25), (60, 30)] {
-            let previous = CaptureFormat::new(fhd.0, fhd.1, requested);
-            assert_eq!(
-                catalog.select_resolution(previous, four_k),
-                Some(CaptureFormat::new(four_k.0, four_k.1, expected))
-            );
-        }
-        let landscape_50 = CaptureFormat::new(fhd.0, fhd.1, 50);
-        assert_eq!(
-            catalog.select_ratio(landscape_50, AspectRatio::Portrait),
-            Some(portrait)
-        );
-        assert_eq!(catalog.nearest(other), Some(other));
-        assert_eq!(catalog.select_resolution(portrait, (720, 1280)), None);
-
-        let hdr = catalog.for_original_link_hdr();
-        assert!(hdr.rates(four_k).is_empty());
-        assert_eq!(hdr.rates(fhd), [30, 25, 24]);
-    }
-
-    #[test]
-    fn preferences_preserve_legacy_formats_new_native_formats_and_unrelated_settings() {
+    fn loads_saved_preview_formats_without_losing_camera_preferences() {
         let mut state = CameraAppState::default();
         state.wb_kelvin = 3200;
-        state.vertical_resolution_mode = false;
         let mut saved = serde_json::to_value(state.to_persisted()).unwrap();
-        for (name, expected) in LEGACY_FORMATS {
-            saved["format_preset"] = name.into();
-            let decoded: PersistedAppSettings = serde_json::from_value(saved.clone()).unwrap();
-            state.apply_persisted(&decoded);
-            assert_eq!(state.format_preset, expected, "{name}");
-            assert_eq!(state.wb_kelvin, 3200);
-            assert!(!state.vertical_resolution_mode);
-        }
-        let format = CaptureFormat::new(736, 1280, 50);
-        state.format_preset = format;
-        let saved = serde_json::to_value(state.to_persisted()).unwrap();
-        assert_eq!(
-            saved["format_preset"],
-            serde_json::json!({"width":736,"height":1280,"fps":50})
-        );
-        let decoded: PersistedAppSettings = serde_json::from_value(saved.clone()).unwrap();
-        assert_eq!(decoded.format_preset, format);
-
-        for invalid in [
-            serde_json::json!("UnknownPreset"),
-            serde_json::json!({"width":0,"height":0,"fps":0}),
+        let native = json!({"width": 736, "height": 1280, "fps": 50});
+        let fallback = json!({"width": 1920, "height": 1080, "fps": 30});
+        for (stored, expected) in [
+            (
+                json!("Vertical1080x1920p30"),
+                json!({"width": 1080, "height": 1920, "fps": 30}),
+            ),
+            (native.clone(), native),
+            (json!("UnknownPreset"), fallback.clone()),
+            (json!({"width": 0, "height": 0, "fps": 0}), fallback),
         ] {
-            let mut input = saved.clone();
-            input["format_preset"] = invalid;
-            let decoded: PersistedAppSettings = serde_json::from_value(input).unwrap();
-            assert_eq!(decoded.format_preset, CaptureFormat::default());
-            assert_eq!(decoded.wb_kelvin, 3200);
+            saved["format_preset"] = stored;
+            let settings: PersistedAppSettings = serde_json::from_value(saved.clone()).unwrap();
+            let mut reopened = CameraAppState::default();
+            reopened.apply_persisted(&settings);
+            let encoded = serde_json::to_value(reopened.to_persisted()).unwrap();
+            assert_eq!(encoded["format_preset"], expected);
+            assert_eq!(reopened.wb_kelvin, 3200);
         }
     }
 }

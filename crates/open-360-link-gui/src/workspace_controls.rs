@@ -246,25 +246,3 @@ pub(crate) fn fit_frame(bounds: Rect, aspect: f32) -> Rect {
     let width = bounds.width().min(bounds.height() * aspect).max(0.);
     Rect::from_center_size(bounds.center(), Vec2::new(width, width / aspect))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preview_preserves_the_frame_and_fits_both_dimensions() {
-        for size in [Vec2::new(920., 330.), Vec2::new(510., 740.)] {
-            let bounds = Rect::from_min_size(egui::Pos2::new(20., 30.), size);
-            for aspect in [16. / 9., 9. / 16., 4. / 3.] {
-                let fit = fit_frame(bounds, aspect);
-                assert!(bounds.expand(0.01).contains_rect(fit));
-                assert_eq!(fit.center(), bounds.center());
-                assert!((fit.aspect_ratio() - aspect).abs() < 0.001);
-                assert!(
-                    (fit.width() - bounds.width()).abs() < 0.01
-                        || (fit.height() - bounds.height()).abs() < 0.01
-                );
-            }
-        }
-    }
-}

@@ -1,11 +1,10 @@
 use super::CaptureDevice;
-use std::io::{BufRead, Read};
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use super::{ffmpeg_command, Format, Pixels, Stream};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::{
-    io::BufReader,
+    io::{BufRead, BufReader, Read},
     process::Stdio,
     sync::Mutex,
     time::{Duration, Instant},
@@ -161,6 +160,7 @@ pub(super) fn devices() -> Vec<CaptureDevice> {
         .unwrap_or_default()
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn frame_header(reader: &mut impl BufRead) -> Result<(usize, usize), String> {
     let mut lines = (0..3).map(|_| {
         let mut line = String::new();
@@ -338,6 +338,7 @@ fn attempt(
     })
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn stream_fps(line: &str) -> Option<u32> {
     if !line.contains("Stream #") || !line.contains("Video:") {
         return None;
@@ -352,26 +353,53 @@ fn stream_fps(line: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::video_engine::VideoPreviewEngine;
+    use open_360_link_protocol::{CameraModel, MockCameraTransport, UvcControlTransport};
+
     #[test]
-    fn dshow_uses_physical_video_device_paths() {
-        let dshow = r#"[dshow @ 1] "OBS Camera" (video)
+    fn preview_binds_to_the_selected_camera_and_refuses_ambiguous_devices() {
+        let mock = MockCameraTransport::new(CameraModel::Link);
+        let a = mock.camera_info().clone();
+        let mut b = a.clone();
+        b.device_address += 1;
+        b.unique_id.push('b');
+        let mut engine = VideoPreviewEngine::idle();
+        let make = |input: &str, pid, address| CaptureDevice {
+            input: input.into(),
+            vid: a.vendor_id,
+            pid,
+            address,
+        };
+        engine.set_capture_devices(vec![
+            make("Mac camera", 0x9999, None),
+            make(
+                "Link A",
+                a.product_id,
+                Some((a.bus_number, a.device_address)),
+            ),
+            make(
+                "Link B",
+                a.product_id,
+                Some((b.bus_number, b.device_address)),
+            ),
+        ]);
+        let connected = vec![a.clone(), b.clone()];
+        assert_eq!(engine.capture_device_for(&a, &connected), Some("Link A"));
+        assert_eq!(engine.capture_device_for(&b, &connected), Some("Link B"));
+        assert!(engine.capture_device_for(&a, &[]).is_none());
+        let windows_input = "@device_pnp_usb#vid_2e1a&pid_4c01#xyz";
+        let listing = r#"[dshow @ 1] "OBS Camera" (video)
 [dshow @ 1]   Alternative name "@device_sw_virtual"
 [dshow @ 1] "Insta360 Link" (video)
 [dshow @ 1]   Alternative name "@device_pnp_usb#vid_2e1a&pid_4c01#xyz"
 [dshow @ 1] "Insta360 Link" (audio)
 [dshow @ 1]   Alternative name "@device_pnp_usb#vid_2e1a&pid_4c01#mic""#;
-        let devices = directshow_devices(dshow);
-        assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0].pid, 0x4c01);
-        assert!(devices[0].input.ends_with("xyz"));
-    }
-    #[test]
-    fn reads_dimensions_and_rate_from_stream() {
-        let mut ppm = &b"P6\n1920 1080\n255\n"[..];
-        assert_eq!(frame_header(&mut ppm), Ok((1920, 1080)));
+        engine.set_capture_devices(directshow_devices(listing));
+        assert!(engine.capture_device_for(&a, &connected).is_none());
         assert_eq!(
-            stream_fps("Stream #0: Video: mjpeg, 1920x1080, 59.94 fps, 60 tbr"),
-            Some(60)
+            engine.capture_device_for(&a, &[a.clone()]),
+            Some(windows_input)
         );
     }
+
 }

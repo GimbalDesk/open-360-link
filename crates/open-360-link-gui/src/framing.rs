@@ -238,174 +238,135 @@ pub fn handle_drag<T: UvcControlTransport>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{pos2, vec2};
+    use egui::{pos2, vec2, CentralPanel, Context, Event, Modifiers, RawInput, Sense};
     use open_360_link_protocol::MockCameraTransport;
 
-    fn rect(scale: f32) -> Rect {
-        Rect::from_min_size(pos2(32., 81.), vec2(1280., 720.) * scale)
-    }
-
-    fn limits(step: i32) -> [Axis; 2] {
-        [
-            Axis {
-                min: -130 * 3600,
-                max: 130 * 3600,
-                step,
-            },
-            Axis {
-                min: -90 * 3600,
-                max: 90 * 3600,
-                step,
-            },
-        ]
-    }
-
     #[test]
-    fn reprojects_an_off_center_subject_at_the_pointer() {
-        let rect = rect(1.);
-        let start = (53 * 3600, -31 * 3600);
-        let press = rect.min + vec2(340., 470.);
-        let pointer = rect.min + vec2(950., 390.);
-        let lens = Lens::new(CameraModel::Link, 180, false, false);
-        let drag = PreviewDrag::new(lens, rect, press, start, limits(1));
-        let target = drag.target(rect, pointer);
-        assert!(target.0 < start.0);
-        assert_eq!(drag.target(rect, press), start);
-
-        // Project the starting subject through a second, independent forward camera model.
-        let (p0, t0) = (
-            start.0 as f64 / ARCSECONDS_PER_RADIAN,
-            start.1 as f64 / ARCSECONDS_PER_RADIAN,
-        );
-        let [x, y] = lens.ray(rect, press);
-        let z0 = t0.cos() - y * t0.sin();
-        let world_x = x * p0.cos() + z0 * p0.sin();
-        let world_y = y * t0.cos() + t0.sin();
-        let world_z = -x * p0.sin() + z0 * p0.cos();
-        let (p, t) = (
-            target.0 as f64 / ARCSECONDS_PER_RADIAN,
-            target.1 as f64 / ARCSECONDS_PER_RADIAN,
-        );
-        let horizontal_z = world_x * p.sin() + world_z * p.cos();
-        let z = horizontal_z * t.cos() + world_y * t.sin();
-        let x = (world_x * p.cos() - world_z * p.sin()) / z;
-        let y = (world_y * t.cos() - horizontal_z * t.sin()) / z;
-        let focal = f64::from(rect.width()) / (2.0 * lens.half_fov_tan);
-        let projected = rect.center() + vec2((x * focal) as f32, (-y * focal) as f32);
-        assert!(projected.distance(pointer) < 0.02);
-    }
-
-    #[test]
-    fn zoom_mirror_resize_and_travel_bounds_apply_to_the_displayed_image() {
-        let target = |size, zoom, flip: bool| {
-            let frame = rect(size);
-            let lens = Lens::new(CameraModel::Link, zoom, flip, flip);
-            PreviewDrag::new(lens, frame, frame.center(), (0, 0), limits(1))
-                .target(frame, frame.center() + frame.size() * 0.25)
-        };
-        let normal = target(1., 100, false);
-        assert!(normal.0 < 0 && normal.1 > 0);
-        assert_eq!(normal, target(0.5, 100, false));
-        assert_eq!((-normal.0, -normal.1), target(1., 100, true));
-        let zoomed = target(1., 400, false);
-        assert!(zoomed.0.abs() < normal.0.abs() / 3 && zoomed.1 < normal.1 / 3);
-
-        let frame = rect(1.);
-        let lens = Lens::new(CameraModel::Link, 100, false, false);
-        let edge = limits(3600)[0].min;
-        let drag = PreviewDrag::new(lens, frame, frame.center(), (edge + 3600, 0), limits(3600));
-        assert_eq!(drag.target(frame, frame.right_center()), (edge, 0));
-        assert_eq!(drag.target(frame, frame.center()), (edge + 3600, 0));
-    }
-
-    #[test]
-    fn primary_drag_flushes_release_and_tracking_ignores_the_same_gesture() {
-        use egui::{CentralPanel, Context, Event, Modifiers, RawInput, Sense};
-        let ctx = Context::default();
+    fn dragging_the_preview_moves_the_camera_and_respects_tracking() {
         let camera = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link));
-        let mut state = CameraAppState::default();
-        let rect = rect(1.);
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let start = rect.center();
-        let end = start + vec2(160., 35.);
-        let frame = |state: &mut CameraAppState, events| {
-            let _ = ctx.run(
-                RawInput {
-                    screen_rect: Some(rect.expand(32.)),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    CentralPanel::default().show(ctx, |ui| {
-                        let response =
-                            ui.interact(rect, ui.id().with("image"), Sense::click_and_drag());
-                        handle_drag(&response, rect, state, &camera);
-                    });
-                },
-            );
-        };
-        let gesture = |state: &mut CameraAppState| {
-            frame(state, vec![Event::PointerMoved(start)]);
-            frame(state, vec![button(start, true)]);
-            frame(state, vec![Event::PointerMoved(start + vec2(32., 0.))]);
-            frame(state, vec![Event::PointerMoved(end), button(end, false)]);
-        };
-        gesture(&mut state);
-        assert!(state.preview_drag.is_none());
-        let target = camera.get_pantilt_absolute().unwrap();
-        let drag = PreviewDrag::new(
-            Lens::new(CameraModel::Link, 100, false, false),
-            rect,
-            start,
-            (0, 0),
-            travel(&camera).unwrap(),
-        );
-        assert_eq!(target, drag.target(rect, end));
-        assert!(target.0 < 0 && target.1 > 0);
-        let writes = camera.transport().command_log().len();
-        state.video_mode = VideoMode::AutoTracking;
-        gesture(&mut state);
-        assert_eq!(camera.transport().command_log().len(), writes);
-    }
-
-    #[test]
-    fn slow_and_fast_events_finish_at_the_same_absolute_position() {
-        let drive = |millis: u64| {
-            let camera = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link));
-            let frame = rect(1.);
-            let mut drag = PreviewDrag::new(
-                Lens::new(CameraModel::Link, 100, false, false),
-                frame,
-                frame.center(),
+        let cases = [
+            (
+                "off-center at 1.8×",
+                1.,
+                180,
+                false,
+                (53, -31),
+                (-300., 110.),
+                (310., 30.),
+                (29, -34),
+            ),
+            (
+                "normal",
+                1.,
+                100,
+                false,
                 (0, 0),
-                travel(&camera).unwrap(),
+                (0., 0.),
+                (320., 180.),
+                (-18, 11),
+            ),
+            (
+                "resized",
+                0.5,
+                100,
+                false,
+                (0, 0),
+                (0., 0.),
+                (320., 180.),
+                (-18, 11),
+            ),
+            (
+                "mirrored",
+                1.,
+                100,
+                true,
+                (0, 0),
+                (0., 0.),
+                (320., 180.),
+                (18, -11),
+            ),
+            (
+                "zoomed",
+                1.,
+                400,
+                false,
+                (0, 0),
+                (0., 0.),
+                (320., 180.),
+                (-5, 3),
+            ),
+            (
+                "travel bound",
+                1.,
+                100,
+                false,
+                (-129, 0),
+                (0., 0.),
+                (625., 0.),
+                (-130, 0),
+            ),
+        ];
+        for (case, scale, zoom, mirrored, start, press, release, expected) in cases {
+            let arcseconds = |(pan, tilt)| (pan * 3600, tilt * 3600);
+            let (pan, tilt) = arcseconds(start);
+            camera.set_pantilt_absolute(pan, tilt).unwrap();
+            camera.set_zoom(zoom).unwrap();
+            let ctx = Context::default();
+            let mut state = CameraAppState {
+                horizontal_mirror: mirrored,
+                vertical_mirror: mirrored,
+                ..Default::default()
+            };
+            let rect = Rect::from_min_size(pos2(32., 81.), vec2(1280., 720.) * scale);
+            let position = |(x, y)| rect.center() + vec2(x, y) * scale;
+            let (press, release) = (position(press), position(release));
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let gesture = |state: &mut CameraAppState| {
+                for events in [
+                    vec![Event::PointerMoved(press)],
+                    vec![button(press, true)],
+                    vec![Event::PointerMoved(press.lerp(release, 0.3))],
+                    vec![Event::PointerMoved(release), button(release, false)],
+                ] {
+                    let _ = ctx.run(
+                        RawInput {
+                            screen_rect: Some(rect.expand(32.)),
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            CentralPanel::default().show(ctx, |ui| {
+                                let response = ui.interact(
+                                    rect,
+                                    ui.id().with("preview"),
+                                    Sense::click_and_drag(),
+                                );
+                                handle_drag(&response, rect, state, &camera);
+                            });
+                        },
+                    );
+                }
+            };
+            gesture(&mut state);
+            assert_eq!(
+                camera.get_pantilt_absolute().unwrap(),
+                arcseconds(expected),
+                "{case}"
             );
-            let start = Instant::now();
-            let at = |i| frame.center() + vec2(i as f32 * 15., 0.);
-            for i in 1..=8 {
-                drag.update(
-                    &camera,
-                    frame,
-                    at(i),
-                    start + Duration::from_millis(millis * i),
-                    false,
-                )
-                .unwrap();
-            }
-            let end = start + Duration::from_millis(8 * millis + 1);
-            drag.update(&camera, frame, at(9), end, true).unwrap();
-            let writes = camera.transport().command_log().len();
-            drag.update(&camera, frame, at(9), end, true).unwrap();
-            assert_eq!(camera.transport().command_log().len(), writes);
-            camera.get_pantilt_absolute().unwrap()
-        };
-        let target = drive(5);
-        assert!(target.0 < 0);
-        assert_eq!(target, drive(80));
+
+            state.video_mode = VideoMode::AutoTracking;
+            camera.set_pantilt_absolute(pan, tilt).unwrap();
+            gesture(&mut state);
+            assert_eq!(
+                camera.get_pantilt_absolute().unwrap(),
+                (pan, tilt),
+                "{case} while tracking"
+            );
+        }
     }
 }

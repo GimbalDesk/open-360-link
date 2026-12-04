@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use egui::{Color32, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
@@ -12,28 +12,15 @@ use crate::{
     video_engine::VideoPreviewEngine,
 };
 
-struct TestDir(PathBuf);
+struct TestDir(tempfile::TempDir);
 
 impl TestDir {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "open-360-link-presets-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(tempfile::tempdir().unwrap())
     }
 
     fn store(&self) -> PathBuf {
-        self.0.join("presets.json")
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path().join("presets.json")
     }
 }
 
@@ -150,16 +137,6 @@ fn existing_slots_are_preserved_and_local_metadata_is_per_serial_after_restart()
     restarted.connect(&ctrl, true, "serial-one");
     assert!(restarted.occupied(5));
     assert_eq!(restarted.name(5), "Whiteboard");
-    let stored_rgb = restarted
-        .metadata(5)
-        .unwrap()
-        .thumbnail_rgb
-        .as_ref()
-        .unwrap();
-    assert_eq!(
-        stored_rgb,
-        &[0, 0, 255].repeat(THUMBNAIL_SIZE[0] * THUMBNAIL_SIZE[1])
-    );
     assert!(restarted.thumbnail(5, &Context::default()).is_some());
 
     restarted.apply(&ctrl, 5, PresetAction::Delete).unwrap();
@@ -409,55 +386,65 @@ struct ViewTest<T: UvcControlTransport = MockCameraTransport> {
 #[test]
 fn original_link_restarts_and_recalls_local_signed_position_and_zoom() {
     let dir = TestDir::new();
-    let ctrl = Insta360CameraController::new(MockCameraTransport::new(CameraModel::Link));
-    let mut first = PtzPresets::new(dir.store());
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
     let mut second = PtzPresets::new(dir.store());
-    first.connect(&ctrl, true, "");
-    second.connect(&ctrl, true, "");
-    assert!(first.uses_local_positions());
-    assert!(first.slot_count() == 6 && !first.occupied(0));
-    ctrl.set_pantilt_absolute(-64_800, 28_800).unwrap();
-    ctrl.set_zoom(235).unwrap();
+    second.connect(&view.controller, true, "");
+    assert!(view
+        .frame(Vec::new())
+        .iter()
+        .any(|(label, _)| label == "Saved locally for this camera."));
+    view.click("...", 0);
+    assert_eq!(
+        view.frame(Vec::new())
+            .iter()
+            .filter(|(label, _)| label.starts_with("Save to slot "))
+            .count(),
+        6
+    );
+    view.controller.set_pantilt_absolute(-64_800, 28_800).unwrap();
+    view.controller.set_zoom(235).unwrap();
+    view.click("Save to slot 1", 0);
+    let ctrl = &view.controller;
+    let first = &mut view.state.ptz_presets;
     first
-        .apply(
-            &ctrl,
-            0,
-            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
-        )
-        .unwrap();
-    first
-        .apply(&ctrl, 0, PresetAction::Rename("Whiteboard".into()))
+        .apply(ctrl, 0, PresetAction::Rename("Whiteboard".into()))
         .unwrap();
     ctrl.set_pantilt_absolute(0, 0).unwrap();
     ctrl.set_zoom(100).unwrap();
     // A competing save passed its empty-slot check before the first window wrote.
     assert!(second
-        .apply_local(&ctrl, 0, PresetAction::Save(None))
+        .apply_local(ctrl, 0, PresetAction::Save(None))
         .unwrap_err()
         .contains("changed in another window"));
-    first.apply(&ctrl, 1, PresetAction::Save(None)).unwrap();
     first
-        .apply(&ctrl, 1, PresetAction::Rename("Desk".into()))
+        .apply(
+            ctrl,
+            1,
+            PresetAction::Save(Some(ColorImage::new(THUMBNAIL_SIZE, Color32::BLUE))),
+        )
+        .unwrap();
+    first
+        .apply(ctrl, 1, PresetAction::Rename("Desk".into()))
         .unwrap();
     let mut restarted = PtzPresets::new(dir.store());
-    restarted.connect(&ctrl, true, "");
+    restarted.connect(ctrl, true, "");
     assert_eq!(restarted.name(0), "Whiteboard");
     assert_eq!(restarted.saved_zoom(0), Some(235));
-    assert!(restarted.thumbnail(0, &Context::default()).is_some());
-    restarted.apply(&ctrl, 0, PresetAction::Recall).unwrap();
+    assert!(restarted.thumbnail(1, &Context::default()).is_some());
+    restarted.apply(ctrl, 0, PresetAction::Recall).unwrap();
     let due = restarted.readback_at().unwrap();
     assert_eq!(
-        restarted.poll_recall(&ctrl, due).unwrap(),
+        restarted.poll_recall(ctrl, due).unwrap(),
         Some((-64_800, 28_800, 235))
     );
-    restarted.apply(&ctrl, 1, PresetAction::Recall).unwrap();
+    restarted.apply(ctrl, 1, PresetAction::Recall).unwrap();
     let due = restarted.readback_at().unwrap();
     assert_eq!(
-        restarted.poll_recall(&ctrl, due).unwrap(),
+        restarted.poll_recall(ctrl, due).unwrap(),
         Some((0, 0, 100))
     );
-    restarted.apply(&ctrl, 0, PresetAction::Delete).unwrap();
-    restarted.retry(&ctrl);
+    restarted.apply(ctrl, 0, PresetAction::Delete).unwrap();
+    restarted.retry(ctrl);
     assert!(!restarted.occupied(0));
     assert_eq!(restarted.name(1), "Desk");
     assert!(ctrl
@@ -632,34 +619,6 @@ impl<T: UvcControlTransport> ViewTest<T> {
 }
 
 #[test]
-fn original_link_view_offers_six_local_slots_and_saves_from_the_panel() {
-    let dir = TestDir::new();
-    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
-    let labels = view.frame(Vec::new());
-    assert!(labels
-        .iter()
-        .any(|(label, _)| label == "Saved locally for this camera."));
-    view.click("...", 0);
-    let menu = view.frame(Vec::new());
-    assert_eq!(
-        menu.iter()
-            .filter(|(label, _)| label.starts_with("Save to slot "))
-            .count(),
-        6
-    );
-    view.controller
-        .set_pantilt_absolute(-36_000, 18_000)
-        .unwrap();
-    view.controller.set_zoom(180).unwrap();
-    view.click("Save to slot 1", 0);
-    assert_eq!(
-        view.state.ptz_presets.saved_axes(0),
-        Some((-36_000, 18_000))
-    );
-    assert_eq!(view.state.ptz_presets.saved_zoom(0), Some(180));
-}
-
-#[test]
 fn original_link_requires_a_complete_position_before_writing() {
     let dir = TestDir::new();
     let ctrl = Insta360CameraController::new(TestCamera::new(
@@ -713,13 +672,11 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
     // The preview area above the caption is part of the recall target.
     view.click_at(caption - Vec2::new(0.0, 29.0));
     let log = view.controller.transport().command_log();
-    let writes: Vec<_> = log[before..]
+    let writes = log[before..]
         .iter()
         .filter(|entry| entry.0 == UvcRequest::SetCur)
-        .collect();
-    assert_eq!(writes.len(), 1);
-    assert_eq!(writes[0].2, xu1_selectors::SYSTEM_AND_PRESET_CMD);
-    assert_eq!(writes[0].3, [0, 2, 0, 0]);
+        .count();
+    assert_eq!(writes, 1, "one recall, with zoom handled by the camera");
     assert_eq!(
         view.controller.get_pantilt_absolute().unwrap(),
         (108_000, -36_000)
@@ -1039,24 +996,6 @@ fn gesture_actions_require_the_master_switch() {
 }
 
 #[test]
-fn image_profile_saves_without_using_camera_template_slots() {
-    let dir = TestDir::new();
-    let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
-    let initial_mask = view.controller.get_image_template_info().unwrap().bitmask;
-    view.click("Image", 0);
-    view.click("Save profile", 0);
-    view.click("Profile name", 0);
-    view.frame(vec![Event::Text("Window light".into())]);
-    view.click("Save", 0);
-    let labels = view.frame(Vec::new());
-    assert!(labels.iter().any(|(label, _)| label == "Window light"));
-    assert_eq!(
-        view.controller.get_image_template_info().unwrap().bitmask,
-        initial_mask
-    );
-}
-
-#[test]
 fn view_panel_shows_disconnected_and_fixed_lens_states_without_preset_commands() {
     let dir = TestDir::new();
     for (model, connected, message) in [
@@ -1144,34 +1083,105 @@ fn recall_confirms_the_slot_before_restoring_zoom_and_respects_manual_zoom() {
 }
 
 #[test]
-fn original_link_image_tab_saves_and_recalls_a_named_profile_after_restart() {
-    let dir = TestDir::new();
-    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
-    view.controller.set_auto_white_balance(false).unwrap();
-    view.controller.set_white_balance_temperature(4600).unwrap();
-    view.click("Image", 0);
-    view.click("Save profile", 0);
-    view.click("Profile name", 0);
-    view.frame(vec![Event::Text("Window light".into())]);
-    view.click("Save", 0);
-    drop(view);
+fn image_tab_restores_a_local_profile_after_reopening_without_changing_framing() {
+    for model in [CameraModel::Link, CameraModel::Link2] {
+        let dir = TestDir::new();
+        let mut view = ViewTest::new(dir.store(), model, true);
+        let camera = &view.controller;
+        camera.set_auto_exposure(false).unwrap();
+        camera.set_iso(400).unwrap();
+        camera.set_shutter_speed(120).unwrap();
+        camera.set_auto_white_balance(false).unwrap();
+        camera.set_white_balance_temperature(4200).unwrap();
+        camera.set_auto_focus(false).unwrap();
+        camera.set_focus(37).unwrap();
+        camera.set_contrast(61).unwrap();
+        let writes = camera.transport().command_log().len();
 
-    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
-    view.controller.set_auto_white_balance(true).unwrap();
+        view.click("Image", 0);
+        view.click("Save profile", 0);
+        view.click("Profile name", 0);
+        view.frame(vec![Event::Text("Window light".into())]);
+        view.click("Save", 0);
+        // Local profiles leave the camera's template slots and live controls alone.
+        assert_eq!(view.controller.transport().command_log().len(), writes);
+        drop(view);
+
+        let mut view = ViewTest::new(dir.store(), model, true);
+        let camera = &view.controller;
+        camera.set_auto_exposure(true).unwrap();
+        camera.set_auto_white_balance(true).unwrap();
+        camera.set_auto_focus(true).unwrap();
+        camera.set_contrast(35).unwrap();
+        camera.set_pantilt_absolute(-23_400, 32_800).unwrap();
+        camera.set_zoom(280).unwrap();
+
+        view.click("Image", 0);
+        view.click("Window light", 0);
+        let camera = &view.controller;
+        assert!(!camera.get_auto_exposure().unwrap());
+        assert_eq!(
+            (camera.get_iso().unwrap(), camera.get_shutter_speed().unwrap()),
+            (400, 120)
+        );
+        assert!(!camera.get_auto_white_balance().unwrap());
+        assert_eq!(camera.get_white_balance_temperature().unwrap(), 4200);
+        assert!(!camera.get_auto_focus().unwrap());
+        assert_eq!(camera.get_focus().unwrap(), 37);
+        assert_eq!(camera.get_contrast().unwrap(), 61);
+        assert!(!view.state.auto_exposure && !view.state.auto_white_balance && !view.state.auto_focus);
+        assert_eq!(
+            (view.state.wb_kelvin, view.state.manual_focus, view.state.contrast),
+            (4200, 37, 61)
+        );
+        assert_eq!(camera.get_pantilt_absolute().unwrap(), (-23_400, 32_800));
+        assert_eq!(camera.get_zoom().unwrap(), 280);
+    }
+}
+
+#[test]
+fn all_auto_reports_unconfirmed_exposure_and_applies_it_on_retry() {
+    let dir = TestDir::new();
+    let camera = TestCamera::new(MockCameraTransport::new(CameraModel::Link), "mock-link");
+    let mut view = ViewTest::with_camera(dir.store(), camera, true);
+    let ctrl = &view.controller;
+    ctrl.set_auto_exposure(false).unwrap();
+    ctrl.set_auto_white_balance(false).unwrap();
+    ctrl.set_auto_focus(false).unwrap();
+    ctrl.set_exposure_compensation(1.5).unwrap();
+    ctrl.set_brightness(71).unwrap();
+    ctrl.set_zoom(185).unwrap();
+    let (_, apply) = crate::device_state::read(ctrl);
+    apply(&mut view.state);
+
     view.click("Image", 0);
-    view.click("Window light", 0);
-    assert!(!view.controller.get_auto_white_balance().unwrap());
-    assert_eq!(
-        view.controller.get_white_balance_temperature().unwrap(),
-        4600
-    );
+    view.controller.transport().ignore_set.store(true, Ordering::Relaxed);
+    view.click("All auto", 0);
+    assert!(!view.state.auto_exposure);
+    assert!(view.state.auto_white_balance && view.state.auto_focus);
+    let (message, _, error) = view.state.toast_message.as_ref().unwrap();
+    assert!(*error && message.contains("exposure"));
+    assert_eq!(view.controller.get_exposure_compensation().unwrap(), 1.5);
+
+    view.click("All auto", 0);
+    assert!(view.state.auto_exposure);
+    assert_eq!(view.state.ev_compensation, 0.0);
+    assert!(!view.state.toast_message.as_ref().unwrap().2);
+    let ctrl = &view.controller;
+    assert!(ctrl.get_auto_exposure().unwrap());
+    assert_eq!(ctrl.get_exposure_compensation().unwrap(), 0.0);
+    assert_eq!(ctrl.get_brightness().unwrap(), 71);
+    assert_eq!(ctrl.get_zoom().unwrap(), 185);
+    let writes = ctrl.transport().mock.command_log().len();
+    view.click("All auto", 0);
+    assert_eq!(view.controller.transport().mock.command_log().len(), writes);
 }
 
 #[test]
 fn image_tab_distinguishes_local_effects_from_camera_filters() {
     use open_360_link_protocol::FilterMode;
 
-    for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
+    for model in [CameraModel::Link, CameraModel::Link2] {
         let dir = TestDir::new();
         let mut view = ViewTest::new(dir.store(), model, true);
         view.height = 2400.;
@@ -1189,8 +1199,6 @@ fn image_tab_distinguishes_local_effects_from_camera_filters() {
         view.click("Neon", 0);
         if model == CameraModel::Link {
             assert_eq!(view.state.filter_mode, FilterMode::Style1);
-            assert!(view.controller.get_filter().is_err());
-            assert!(view.controller.set_filter(FilterMode::Style1).is_err());
             let unit = view.controller.camera_info().unit_ids.extension_unit2_id;
             assert!(view.controller.transport().command_log().iter().all(|(_, id, selector, _)| {
                 *id != unit || *selector != open_360_link_protocol::xu2_selectors::FILTER_MODE

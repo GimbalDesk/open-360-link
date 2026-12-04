@@ -97,61 +97,50 @@ impl FormatLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::formats::CaptureFormat;
+    use crate::{formats::CaptureFormat, video_engine::VideoPreviewEngine};
+    use open_360_link_protocol::{CameraModel, MockCameraTransport, UvcControlTransport};
 
     #[test]
-    fn reconnect_discards_an_in_flight_inventory_without_touching_capture() {
-        let device = CaptureDevice {
-            input: "test input".to_owned(),
-            vid: 1,
-            pid: 2,
-            address: None,
+    fn late_formats_refresh_the_picker_and_reconnect_clears_the_catalog_not_the_preview() {
+        let camera = MockCameraTransport::new(CameraModel::Link);
+        let selected = camera.camera_info();
+        let (mut preview, devices) = VideoPreviewEngine::live_fixture(selected);
+        let ctx = Context::default();
+        let (send, reply) = mpsc::channel();
+        preview.formats.device = Some(devices[0].clone());
+        preview.formats.query = Some(Query {
+            reply,
+            fallback_at: Instant::now(),
+        });
+        let prepare = |preview: &mut VideoPreviewEngine| {
+            preview.prepare_format_catalog(
+                selected,
+                std::slice::from_ref(selected),
+                (false, false),
+                false,
+                &ctx,
+            );
         };
-        let mut engine = super::super::VideoPreviewEngine::idle();
-        let stream = std::sync::Arc::clone(&engine.stream);
-        let (old_sender, old_receiver) = mpsc::channel();
-        engine.formats.query = Some(Query {
-            reply: old_receiver,
+        prepare(&mut preview);
+        assert!(!preview.format_catalog_pending());
+        assert!(preview.format_catalog().is_none());
+        let fallback = preview.format_catalog_generation();
+
+        let mode = CaptureFormat::new(1920, 1080, 60);
+        send.send(FormatCatalog::new(vec![mode])).unwrap();
+        prepare(&mut preview);
+        assert_eq!(preview.format_catalog().unwrap().rates((1920, 1080)), [60]);
+        assert_ne!(preview.format_catalog_generation(), fallback);
+
+        let (send, reply) = mpsc::channel();
+        preview.formats.query = Some(Query {
+            reply,
             fallback_at: Instant::now() + Duration::from_secs(3),
         });
-        engine.formats.device = Some(device.clone());
-        let generation = engine.format_catalog_generation();
-
-        engine.set_capture_devices(vec![device]);
-        assert_ne!(generation, engine.format_catalog_generation());
-        assert!(old_sender
-            .send(FormatCatalog::new(vec![CaptureFormat::new(1920, 1080, 60)]))
-            .is_err());
-        assert!(!engine.format_catalog_pending());
-        assert!(engine.format_catalog().is_none());
-        assert!(std::sync::Arc::ptr_eq(&stream, &engine.stream));
-    }
-
-    #[test]
-    fn slow_driver_allows_fallback_then_invalidates_the_draft_when_formats_arrive() {
-        let device = CaptureDevice {
-            input: "test input".into(),
-            vid: 1,
-            pid: 2,
-            address: None,
-        };
-        let (send, receive) = mpsc::channel();
-        let mut lookup = FormatLookup {
-            device: Some(device.clone()),
-            query: Some(Query {
-                reply: receive,
-                fallback_at: Instant::now(),
-            }),
-            ..Default::default()
-        };
-        let ctx = Context::default();
-        lookup.prepare(Some(&device), (false, false), true, &ctx);
-        assert!(!lookup.pending());
-        assert!(lookup.catalog.is_none());
-        send.send(FormatCatalog::new(vec![CaptureFormat::default()]))
-            .unwrap();
-        lookup.prepare(Some(&device), (false, false), false, &ctx);
-        assert!(lookup.catalog.is_some());
-        assert_eq!(lookup.generation, 1);
+        send.send(FormatCatalog::new(vec![mode])).unwrap();
+        preview.set_capture_devices(devices);
+        assert!(!preview.format_catalog_pending());
+        assert!(preview.format_catalog().is_none());
+        assert!(preview.has_live_physical_frame());
     }
 }

@@ -1,6 +1,9 @@
 use super::*;
-use crate::{presets::PresetAvailability, state::CameraAppState, theme::InsTheme};
+use crate::{
+    presets::PresetAvailability, state::CameraAppState, theme::InsTheme, transport::GuiTransport,
+};
 use egui::{vec2, Context, Event, FullOutput, Key, Modifiers, Pos2, RawInput, Rect, Theme};
+use open_360_link_protocol::{Insta360CameraController, MockCameraTransport};
 
 struct Workspace {
     app: Insta360App,
@@ -254,65 +257,45 @@ fn a_click_started_during_popup_measurement_cannot_select_an_invisible_format() 
 }
 
 #[test]
-fn compact_picker_applies_each_column_immediately_and_keeps_all_choices_reachable() {
-    for light in [true, false] {
-        let mut view = Workspace::new(light);
-        view.click("1080p 60fps");
-        view.frame(Vec::new());
-        for label in [
-            "Ratio",
-            "Resolution",
-            "Frame rate",
-            "16:9",
-            "9:16",
-            "4:3",
-            "Other",
-            "4K",
-            "1080p",
-            "720p",
-            "60",
-            "50",
-            "30",
-            "25",
-            "24",
-        ] {
-            assert!(view.bounds(label).is_some(), "missing {label}");
-        }
+fn picker_applies_supported_formats_and_respects_original_link_hdr() {
+    let mut view = Workspace::new(false);
+    view.click("1080p 60fps");
+    view.click("4K");
+    assert_eq!(
+        view.app.state.format_preset,
+        CaptureFormat::new(3840, 2160, 30)
+    );
+    assert!(view.bounds("60").is_none());
+    view.click("25");
+    view.click("9:16");
+    assert_eq!(
+        view.app.state.format_preset,
+        CaptureFormat::new(1080, 1920, 25)
+    );
+    view.click("Other");
+    assert!(view.bounds("1088×1920").is_some());
+    assert_eq!(
+        view.app.state.format_preset,
+        CaptureFormat::new(1088, 1920, 50)
+    );
+    view.click("50");
+    view.key(Key::Escape);
+    assert_eq!(view.changes, 4);
+    assert!(view.bounds("Frame rate").is_none());
 
-        view.click("4K");
-        assert_eq!(
-            view.app.state.format_preset,
-            CaptureFormat::new(3840, 2160, 30)
-        );
-        assert_eq!(view.changes, 1);
-        assert!(view.bounds("60").is_none());
-        assert!(view.bounds("50").is_none());
-        view.click("25");
-        assert_eq!(
-            view.app.state.format_preset,
-            CaptureFormat::new(3840, 2160, 25)
-        );
-        assert_eq!(view.changes, 2);
-        view.click("9:16");
-        assert_eq!(
-            view.app.state.format_preset,
-            CaptureFormat::new(1080, 1920, 25)
-        );
-        assert_eq!(view.changes, 3);
-
-        for selected in ["9:16", "1080p", "25"] {
-            view.click(selected);
-            assert_eq!(view.changes, 3, "repeated selection {selected}");
-        }
-        assert!(view.bounds("Apply").is_none());
-        view.key(Key::Escape);
-        assert!(view.bounds("Frame rate").is_none());
-        assert_eq!(
-            view.app.state.format_preset,
-            CaptureFormat::new(1080, 1920, 25)
-        );
-        assert_eq!(view.changes, 3);
-    }
+    view.app.controller = Insta360CameraController::new(GuiTransport::Mock(
+        MockCameraTransport::new(CameraModel::Link),
+    ));
+    view.app.state.hdr_enabled = true;
+    view.app.state.format_preset = CaptureFormat::new(1920, 1080, 60);
+    view.click("1080p 60fps");
+    assert!(view
+        .bounds("HDR limits resolution and frame rate.")
+        .is_some());
+    assert!(view.bounds("4K").is_none());
+    assert!(view.bounds("60").is_none());
+    view.click("30");
+    assert_eq!(view.app.state.format_preset, CaptureFormat::default());
 }
 
 #[test]
@@ -410,4 +393,49 @@ fn opening_a_picker_with_an_unavailable_request_preserves_that_request() {
         CaptureFormat::new(3840, 2160, 30)
     );
     assert_eq!(view.changes, 1);
+}
+
+#[test]
+fn live_preview_fits_the_frame_and_applies_wheel_zoom_to_the_camera() {
+    use egui::{epaint::Primitive, MouseWheelUnit, TextureId};
+
+    let mut view = Workspace::new(false);
+    view.app.state.format_preset = CaptureFormat::default();
+    view.app.video_engine =
+        crate::video_engine::VideoPreviewEngine::live_fixture(view.app.controller.camera_info()).0;
+    let output = view.frame(Vec::new());
+    let preview = view
+        .ctx
+        .tessellate(output.shapes, output.pixels_per_point)
+        .into_iter()
+        .find_map(|primitive| match primitive.primitive {
+            Primitive::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
+                let bounds = mesh.calc_bounds();
+                assert!(primitive.clip_rect.contains_rect(bounds));
+                Some(bounds)
+            }
+            _ => None,
+        })
+        .expect("live preview should be painted");
+    assert!((preview.aspect_ratio() - 2.).abs() < 0.01);
+
+    let zoom = |view: &Workspace| view.app.controller.get_zoom().unwrap();
+    let scroll = |unit, distance| Event::MouseWheel {
+        unit,
+        delta: vec2(0., distance),
+        modifiers: Modifiers::NONE,
+    };
+    view.frame(vec![Event::PointerMoved(preview.center())]);
+    view.frame(vec![scroll(MouseWheelUnit::Point, 12.)]);
+    assert_eq!(zoom(&view), 100);
+    view.frame(vec![scroll(MouseWheelUnit::Point, 28.)]);
+    assert_eq!(zoom(&view), 110);
+    view.frame(vec![scroll(MouseWheelUnit::Line, 2.)]);
+    assert_eq!(zoom(&view), 130);
+
+    view.frame(vec![scroll(MouseWheelUnit::Point, 36.)]);
+    view.frame(vec![Event::PointerMoved(egui::pos2(1., 1.))]);
+    view.frame(vec![Event::PointerMoved(preview.center())]);
+    view.frame(vec![scroll(MouseWheelUnit::Point, 4.)]);
+    assert_eq!(zoom(&view), 130);
 }

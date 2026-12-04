@@ -1,6 +1,8 @@
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -29,14 +31,27 @@ def complete(checksums):
 
 
 class PublishTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.assets = Path(directory.name)
+        (self.assets / publisher.MANIFEST).write_text(manifest(CHECKSUMS))
+
     def run_publish(self, release_states):
-        with TemporaryDirectory() as tmp, patch.object(publisher, "release_info", side_effect=release_states), \
-                patch.object(publisher.subprocess, "run") as gh:
-            path = Path(tmp)
-            (path / publisher.MANIFEST).write_text(manifest(CHECKSUMS))
-            publisher.publish(REPO, TAG, path)
+        views = iter(release_states)
+
+        def gh(command, **_):
+            if command[2] == "view":
+                state = next(views)
+                if state is None:
+                    return CompletedProcess(command, 1, stderr="release not found")
+                return CompletedProcess(command, 0, stdout=json.dumps(state))
+            return CompletedProcess(command, 0)
+
+        with patch.object(publisher.subprocess, "run", side_effect=gh) as cli:
+            publisher.publish(REPO, TAG, self.assets)
             return [[Path(arg).name if isinstance(arg, Path) else arg for arg in call.args[0]]
-                    for call in gh.call_args_list]
+                    for call in cli.call_args_list if call.args[0][2] != "view"]
 
     def test_create_in_draft_upload_manifest_last_then_publish(self):
         commands = self.run_publish([None, release({}, draft=True), release(complete(CHECKSUMS), draft=True)])
@@ -76,17 +91,20 @@ class PublishTests(unittest.TestCase):
     def test_reject_incomplete_immutable_release_or_conflicting_uploads(self):
         for state in (release({}, immutable=True), release({}, prerelease=True),
                       release({"arm.dmg": "a" * 64}), release({publisher.MANIFEST: "b" * 64})):
-            with self.subTest(state=state), self.assertRaises(SystemExit):
-                publisher.missing_assets(state, TAG, CHECKSUMS)
+            with self.subTest(state=state), patch.object(publisher, "release_info", return_value=state), \
+                    patch.object(publisher.subprocess, "run") as gh:
+                with self.assertRaises(SystemExit):
+                    publisher.publish(REPO, TAG, self.assets)
+                gh.assert_not_called()
 
     def test_lookup_failure_cannot_create_a_new_release(self):
         with patch.object(publisher.subprocess, "run") as gh:
             gh.return_value.returncode = 1
             gh.return_value.stderr = "HTTP 403: Resource not accessible by integration"
             with self.assertRaisesRegex(SystemExit, "403"):
-                publisher.release_info(REPO, TAG)
-            gh.return_value.stderr = "release not found"
-            self.assertIsNone(publisher.release_info(REPO, TAG))
+                publisher.publish(REPO, TAG, self.assets)
+            gh.assert_called_once()
+            self.assertEqual(gh.call_args.args[0][:3], ["gh", "release", "view"])
 
 
 if __name__ == "__main__":

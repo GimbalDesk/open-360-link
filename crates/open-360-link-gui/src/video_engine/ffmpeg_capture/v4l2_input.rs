@@ -176,7 +176,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_subtype_and_fraction_precede_fallback() {
+    fn advertised_v4l2_modes_supply_exact_ffmpeg_input_options() {
         let mut modes = Vec::new();
         let range = NativeRange {
             pixel: u32::from_le_bytes(*b"MJPG"),
@@ -213,5 +213,19 @@ mod tests {
             ]
         );
         assert!(options(&modes, selected(50)).is_empty());
+
+        // The driver can report ranges with or without a step in frame duration.
+        for (step, supports_24_fps) in [(0, true), (1, false)] {
+            let mut modes = Vec::new();
+            NativeRange {
+                shortest: Interval { num: 1, den: 60 },
+                longest: Interval { num: 1, den: 20 },
+                step: Interval { num: step, den: 60 },
+                ..range
+            }
+            .append(&mut modes);
+            assert!(!options(&modes, selected(30)).is_empty());
+            assert_eq!(!options(&modes, selected(24)).is_empty(), supports_24_fps);
+        }
     }
 }

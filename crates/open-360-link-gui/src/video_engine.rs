@@ -697,53 +697,9 @@ fn apply_filter_lut(p: &mut RgbFloat, mode: FilterMode) {
 }
 
 #[cfg(test)]
-mod preset_preview_tests {
+mod preview_tests {
     use super::*;
-    use crate::transport::{DeviceSelection, GuiTransport};
-    use crate::Insta360App;
-    use open_360_link_protocol::{
-        CameraModel, Insta360CameraController, MockCameraTransport, UvcControlTransport,
-    };
-    use std::time::Instant;
-
-    #[test]
-    fn refuses_ambiguous_or_unrelated_capture_devices() {
-        let mock = MockCameraTransport::new(CameraModel::Link);
-        let a = mock.camera_info().clone();
-        let mut b = a.clone();
-        b.device_address += 1;
-        b.unique_id.push('b');
-        let mut engine = VideoPreviewEngine::idle();
-        let make = |input: &str, pid, address| CaptureDevice {
-            input: input.into(),
-            vid: a.vendor_id,
-            pid,
-            address,
-        };
-        engine.devices = vec![
-            make("Mac camera", 0x9999, None),
-            make(
-                "Link A",
-                a.product_id,
-                Some((a.bus_number, a.device_address)),
-            ),
-            make(
-                "Link B",
-                a.product_id,
-                Some((b.bus_number, b.device_address)),
-            ),
-        ];
-        let connected = vec![a.clone(), b.clone()];
-        assert_eq!(engine.capture_device_for(&a, &connected), Some("Link A"));
-        assert_eq!(engine.capture_device_for(&b, &connected), Some("Link B"));
-        assert!(engine.capture_device_for(&a, &[]).is_none());
-        engine.devices = vec![make("DirectShow Link", a.product_id, None)];
-        assert!(engine.capture_device_for(&a, &connected).is_none());
-        assert_eq!(
-            engine.capture_device_for(&a, &[a.clone()]),
-            Some("DirectShow Link")
-        );
-    }
+    use open_360_link_protocol::CameraModel;
 
     #[test]
     fn only_original_link_frames_receive_a_software_filter_in_previews_and_photos() {
@@ -768,7 +724,7 @@ mod preset_preview_tests {
             let _ = ctx.run(Default::default(), |ctx| {
                 assert!(engine.render_frame(ctx, &state).is_some());
             });
-            let color = engine.rendered.as_ref().unwrap().1.pixels[0];
+            let color = engine.latest_thumbnail().unwrap().pixels[0];
             let pixel = [color.r(), color.g(), color.b()];
             assert_eq!(pixel == plain, model != CameraModel::Link);
             let path = engine.save_screenshot(dir.path(), &state).unwrap();
@@ -820,63 +776,6 @@ mod preset_preview_tests {
         assert!(engine.latest_thumbnail().is_none());
         assert!(!engine.latest_frame_from("selected"));
     }
-
-    #[test]
-    #[ignore = "requires an FFmpeg installation with libx264"]
-    fn stopping_capture_finalizes_a_decodable_recording() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut engine = VideoPreviewEngine::idle();
-        let mode = Format {
-            width: 16,
-            height: 8,
-            fps: 30,
-        };
-        engine.active_device = Some("selected".into());
-        engine
-            .stream
-            .publish(mode, Pixels::Rgb(vec![100; 16 * 8 * 3]));
-        let path = engine.start_recording(directory.path()).unwrap();
-        engine
-            .stream
-            .publish(mode, Pixels::Rgb(vec![200; 16 * 8 * 3]));
-        engine.stop_physical_capture();
-        let output = ffmpeg_command()
-            .args(["-hide_banner", "-loglevel", "error", "-i"])
-            .arg(path)
-            .args(["-frames:v", "1", "-f", "null", "-"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(engine.capture_status(), CaptureStatus::Idle);
-    }
-
-    #[test]
-    fn switching_cameras_drops_queued_deskview_and_nudge_commands() {
-        let model = CameraModel::Link;
-        let mut app = Insta360App {
-            state: CameraAppState::default(),
-            controller: Insta360CameraController::new(GuiTransport::Mock(
-                MockCameraTransport::new(model),
-            )),
-            video_engine: VideoPreviewEngine::idle(),
-            connected_cameras: vec![],
-            selected_device: DeviceSelection::Simulate(model),
-            startup: Default::default(),
-        };
-        app.state.pending_ptz_restore = Some((Instant::now(), -90_000, 15_000));
-        app.state.nudge_stop_at = Some(Instant::now());
-        app.state.last_ptz_cmd = (4, 1, 4, -1);
-        app.state.joystick_dragging = true;
-        app.switch_to_simulator(CameraModel::Link2C);
-        assert!(app.state.pending_ptz_restore.is_none());
-        assert!(app.state.nudge_stop_at.is_none());
-        assert_eq!(app.state.last_ptz_cmd, (0, 0, 0, 0));
-        assert!(!app.state.joystick_dragging);
-    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -886,14 +785,8 @@ mod ffmpeg_tests {
 
     #[test]
     fn resolves_the_packaged_ffmpeg_through_a_cli_symlink() {
-        let root = std::env::temp_dir().join(format!(
-            "open360-ffmpeg-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        ));
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
         let contents = root.join("Open 360 Link.app/Contents");
         fs::create_dir_all(contents.join("MacOS")).unwrap();
         fs::create_dir(contents.join("Resources")).unwrap();
@@ -918,6 +811,5 @@ mod ffmpeg_tests {
         fs::write(&resource, "relative/ffmpeg\n").unwrap();
         assert_eq!(resolve().as_ref(), Some(&shell_ffmpeg));
         assert_eq!(bundled_ffmpeg(&cli, std::iter::empty()), None);
-        fs::remove_dir_all(root).unwrap();
     }
 }

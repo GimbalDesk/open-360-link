@@ -22,7 +22,7 @@ description = "Build all workspace crates in release mode"
 run = "cargo build --release --workspace"
 
 [tasks.test]
-description = "Run all workspace unit and integration tests"
+description = "Run camera-free workspace tests"
 run = "cargo test --locked --workspace"
 
 [tasks.package-release]

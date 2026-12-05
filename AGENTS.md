@@ -25,6 +25,15 @@ Run the real application code in automated tests. Substitute external dependenci
 2. Push the matching tag, for example `v1.0.1`, or run **Stage draft release** on `master` with the numeric version. For an existing tag, the manual run selects its original commit. For a new tag, the workflow tags the exact commit it tested. [Release workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/release.yaml)
 3. The workflow reuses a successful `master` build for that exact commit when its verified artifact is available. Otherwise it builds the five targets. It checks all seven downloads against the manifest and attaches them to a draft. A completed draft can be retried safely.
 4. Wait for the workflow to succeed. Open the draft, review its notes and downloads, then click **Publish release** when ready. [Releases](https://github.com/GimbalDesk/open-360-link/releases)
-5. Once the seven downloads and `SHA256SUMS.txt` are public, run the tap bottle workflow on tap `master` with the numeric version. [Tap bottle workflow](https://github.com/GimbalDesk/homebrew-tap/actions/workflows/macos.yaml)
+5. Publishing a stable release automatically dispatches its numeric version to the Homebrew tap. The tap checks the published Mac archives, tests the formula, and updates the default and versioned formulas. For a retry, run the tap workflow on tap `master` with the same version. [Controller dispatch](https://github.com/GimbalDesk/open-360-link/actions/workflows/homebrew.yaml) · [Tap workflow](https://github.com/GimbalDesk/homebrew-tap/actions/workflows/macos.yaml)
 
 Apple Silicon builds and runs its tests on a native ARM64 Mac. If GitHub cannot allocate one, **Re-run failed jobs** retries on ARM64. For a sustained capacity outage, run **Stage draft release** on `master` for the same version and enable the Intel fallback. This rebuilds the packages and cross-compiles the Apple Silicon app and tests on Intel.
+
+### Set up the Homebrew release secret
+
+1. Open the [fine-grained token form](https://github.com/settings/personal-access-tokens/new?name=GimbalDesk%20Homebrew%20releases&target_name=GimbalDesk&actions=write). Check that the **Resource owner** is **GimbalDesk** and choose an expiration.
+2. Under **Repository access**, choose **Only select repositories** and select **homebrew-tap**. Under **Repository permissions**, check **Actions → Read and write**. Leave the other permissions at their defaults.
+3. Click **Generate token** and copy the value. If the token shows **Pending approval**, a GimbalDesk organization owner must approve it.
+4. Open [Actions secrets for open-360-link](https://github.com/GimbalDesk/open-360-link/settings/secrets/actions), click **New repository secret**, name it `HOMEBREW_TAP_TOKEN`, paste the value into **Secret**, and click **Add secret**. Replace the value here before the token expires.
+
+The controller uses this token to start the tap workflow after publication. The tap uses its own workflow token to commit the tested formulas.

@@ -1,5 +1,6 @@
 use crate::formats::CaptureFormat;
 use crate::preference_file::LocalPreference;
+use crate::video_engine::RecordingCodec;
 use egui::Pos2;
 pub use open_360_link_protocol::*;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,15 @@ pub enum PreferenceTab {
     GetLog,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicrophoneSource {
+    #[default]
+    Camera,
+    SystemDefault,
+    Manual(String),
+}
+
 /// ISO discrete step values matching `Webcam.Controller.camera.isoList` (`ImageScreen.qml`).
 pub const ISO_LIST: [u16; 16] = [
     100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200,
@@ -71,10 +81,14 @@ pub struct CameraAppState {
     // Preview & recording state
     pub preview_open: bool,
     pub format_preset: CaptureFormat,
+    pub(crate) preparing_recording: bool,
     pub is_recording: bool,
     pub recording_started: Option<Instant>,
     pub screenshot_dir: PathBuf,
     pub recording_dir: PathBuf,
+    pub(crate) recording_codec: Option<RecordingCodec>,
+    pub(crate) recording_microphone: bool,
+    pub(crate) microphone_source: MicrophoneSource,
     pub toast_message: Option<(String, Instant, bool)>,
 
     // Device Info & Status
@@ -163,6 +177,10 @@ pub struct CameraAppState {
 pub struct PersistedAppSettings {
     #[serde(default, deserialize_with = "crate::formats::load_preference")]
     pub format_preset: CaptureFormat,
+    #[serde(default = "recording_microphone_supported")]
+    pub recording_microphone: bool,
+    #[serde(default)]
+    pub microphone_source: MicrophoneSource,
     pub auto_exposure: bool,
     pub ev_compensation: f32,
     pub iso_index: usize,
@@ -198,6 +216,10 @@ pub struct PersistedAppSettings {
     pub low_resolution_mode: bool,
 }
 
+pub(crate) const fn recording_microphone_supported() -> bool {
+    cfg!(target_os = "macos")
+}
+
 impl PersistedAppSettings {
     fn base_config_dir() -> PathBuf {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
@@ -224,13 +246,19 @@ impl PersistedAppSettings {
     }
 
     pub fn save(&self) {
+        if let Err(error) = self.try_save() {
+            tracing::warn!(%error, "Could not save app settings");
+        }
+    }
+
+    fn try_save(&self) -> std::io::Result<()> {
         let path = Self::config_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
-        }
+        let parent = path.parent().expect("app settings have a config directory");
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut file, self)?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
     }
 }
 
@@ -258,10 +286,14 @@ impl Default for CameraAppState {
 
             preview_open: true,
             format_preset: CaptureFormat::default(),
+            preparing_recording: false,
             is_recording: false,
             recording_started: None,
             screenshot_dir: home.join("Pictures"),
             recording_dir: home.join("Movies"),
+            recording_codec: None,
+            recording_microphone: recording_microphone_supported(),
+            microphone_source: MicrophoneSource::default(),
             toast_message: None,
 
             device_info: DeviceInfo::default(),
@@ -411,9 +443,43 @@ impl CameraAppState {
         self.toast_message = Some((msg.into(), Instant::now(), is_error));
     }
 
+    pub(crate) fn recording_codec(&mut self) -> RecordingCodec {
+        // The preference only matters when opening General or starting a recording.
+        *self
+            .recording_codec
+            .get_or_insert_with(RecordingCodec::load)
+    }
+
+    pub(crate) fn set_recording_microphone(&mut self, enabled: bool) -> std::io::Result<()> {
+        self.recording_microphone = enabled;
+        let mut saved = PersistedAppSettings::load().unwrap_or_else(|| self.to_persisted());
+        saved.recording_microphone = enabled;
+        saved.try_save()?;
+        if let Some(last_saved) = &mut self.last_saved_settings {
+            last_saved.recording_microphone = enabled;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_microphone_source(
+        &mut self,
+        source: MicrophoneSource,
+    ) -> std::io::Result<()> {
+        let mut saved = PersistedAppSettings::load().unwrap_or_else(|| self.to_persisted());
+        saved.microphone_source = source.clone();
+        saved.try_save()?;
+        if let Some(last_saved) = &mut self.last_saved_settings {
+            last_saved.microphone_source = source.clone();
+        }
+        self.microphone_source = source;
+        Ok(())
+    }
+
     pub fn to_persisted(&self) -> PersistedAppSettings {
         PersistedAppSettings {
             format_preset: self.format_preset,
+            recording_microphone: self.recording_microphone,
+            microphone_source: self.microphone_source.clone(),
             auto_exposure: self.auto_exposure,
             ev_compensation: (self.ev_compensation * 10.0).round() / 10.0,
             iso_index: self.iso_index,
@@ -452,6 +518,8 @@ impl CameraAppState {
 
     pub fn apply_persisted(&mut self, p: &PersistedAppSettings) {
         self.format_preset = p.format_preset;
+        self.recording_microphone = p.recording_microphone;
+        self.microphone_source = p.microphone_source.clone();
         self.auto_exposure = p.auto_exposure;
         self.ev_compensation = p.ev_compensation;
         self.iso_index = p.iso_index.min(ISO_LIST.len() - 1);

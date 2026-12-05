@@ -112,6 +112,7 @@ impl Insta360App {
                                 self.leave_compact_mode(ui.ctx());
                                 return;
                             }
+                            self.render_microphone_status(ui, theme);
                             if !connected {
                                 ui.label("No camera connected");
                                 return;

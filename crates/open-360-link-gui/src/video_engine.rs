@@ -1,10 +1,10 @@
-use crate::state::{CameraAppState, FilterMode};
 use crate::formats::FormatCatalog;
+use crate::state::{CameraAppState, FilterMode, MicrophoneSource};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use open_360_link_protocol::DiscoveredCamera;
-use std::io::Write;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,6 +15,14 @@ mod ffmpeg_capture;
 mod macos;
 mod advertised;
 mod format_lookup;
+mod microphone;
+mod microphone_setup;
+mod recording;
+
+pub use microphone::{MicrophoneDevice, MicrophoneStatus};
+use microphone_setup::MicrophoneSetup;
+pub use recording::SavedRecording;
+use recording::{Recording, RecordingInput, RecordingSave};
 
 fn ffmpeg_command() -> Command {
     #[cfg(target_os = "macos")]
@@ -91,6 +99,137 @@ struct Format {
     width: usize,
     height: usize,
     fps: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingCodec {
+    #[default]
+    H264,
+    Hevc,
+}
+
+pub enum HevcAvailability {
+    Checking,
+    Available,
+    Unavailable(String),
+}
+
+#[derive(Clone, Copy)]
+enum RecordingEncoder {
+    X264,
+    X265,
+    #[cfg(target_os = "macos")]
+    VideoToolbox,
+}
+
+type HevcResult = Result<RecordingEncoder, String>;
+
+enum HevcProbe {
+    Checking(mpsc::Receiver<HevcResult>),
+    Finished(HevcResult),
+}
+
+fn recording_command(mut cmd: Command, mode: Format, encoder: RecordingEncoder) -> Command {
+    let size = format!("{}x{}", mode.width, mode.height);
+    let fps = mode.fps.to_string();
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        &size,
+        "-r",
+        &fps,
+        "-i",
+        "-",
+    ]);
+    match encoder {
+        RecordingEncoder::X264 => cmd.args(["-c:v", "libx264", "-preset", "ultrafast"]),
+        RecordingEncoder::X265 => cmd.args([
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+        ]),
+        #[cfg(target_os = "macos")]
+        RecordingEncoder::VideoToolbox => {
+            let bitrate = (mode.width * mode.height * mode.fps as usize / 12).max(250_000);
+            cmd.args([
+                "-c:v",
+                "hevc_videotoolbox",
+                "-allow_sw",
+                "0",
+                "-realtime",
+                "1",
+                "-b:v",
+                &bitrate.to_string(),
+            ])
+        }
+    };
+    if !matches!(encoder, RecordingEncoder::X264) {
+        cmd.args(["-tag:v", "hvc1", "-abort_on", "empty_output"]);
+    }
+    cmd.args(["-pix_fmt", "yuv420p"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+fn wait_for_ffmpeg(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            return child.wait();
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn probe_hevc(mode: Format, ffmpeg: fn() -> Command) -> HevcResult {
+    let candidates = [
+        #[cfg(target_os = "macos")]
+        RecordingEncoder::VideoToolbox,
+        RecordingEncoder::X265,
+    ];
+    for encoder in candidates {
+        // A sparse RGB frame tests the recorder's input format without a camera or a pipe writer.
+        let frame = tempfile::tempfile()
+            .and_then(|frame| {
+                frame.set_len((mode.width * mode.height * 3) as u64)?;
+                Ok(frame)
+            })
+            .map_err(|e| format!("Could not prepare the H.265 test frame: {e}"))?;
+        let mut child = recording_command(ffmpeg(), mode, encoder)
+            .args(["-f", "mp4", "-movflags", "+empty_moov+frag_keyframe", "-"])
+            .stdin(Stdio::from(frame))
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => {
+                    "FFmpeg was not found. Install FFmpeg with HEVC support.".into()
+                }
+                _ => format!("Could not run FFmpeg to check H.265: {e}"),
+            })?;
+        if wait_for_ffmpeg(&mut child, Duration::from_secs(5)).is_ok_and(|status| status.success())
+        {
+            return Ok(encoder);
+        }
+    }
+    Err(format!(
+        "FFmpeg could not encode H.265 at {}×{} ({} fps).",
+        mode.width, mode.height, mode.fps,
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,17 +312,17 @@ impl Pixels {
         image
     }
 
-    fn write_rgb(&self, stdin: &mut ChildStdin) -> std::io::Result<()> {
+    fn rgb(&self) -> Cow<'_, [u8]> {
         match self {
             #[cfg(any(test, not(target_os = "macos")))]
-            Self::Rgb(rgb) => stdin.write_all(rgb),
+            Self::Rgb(rgb) => Cow::Borrowed(rgb),
             #[cfg(target_os = "macos")]
             Self::Bgra(bgra) => {
                 let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
                 for p in bgra.chunks_exact(4) {
                     rgb.extend_from_slice(&[p[2], p[1], p[0]]);
                 }
-                stdin.write_all(&rgb)
+                Cow::Owned(rgb)
             }
         }
     }
@@ -192,12 +331,13 @@ impl Pixels {
 struct Frame {
     mode: Format,
     pixels: Pixels,
+    captured_at: Instant,
 }
 
 struct Stream {
     stop: AtomicBool,
     state: Mutex<(CaptureStatus, Option<Arc<Frame>>)>,
-    recording: Mutex<Option<mpsc::SyncSender<Arc<Frame>>>>,
+    recording: Mutex<Option<RecordingInput>>,
 }
 
 impl Stream {
@@ -212,13 +352,19 @@ impl Stream {
         self.stop.load(Ordering::Acquire)
     }
     fn publish(&self, mode: Format, pixels: Pixels) {
+        self.publish_at(mode, pixels, Instant::now());
+    }
+    fn publish_at(&self, mode: Format, pixels: Pixels, captured_at: Instant) {
         if self.stopped() {
             return;
         }
-        let frame = Arc::new(Frame { mode, pixels });
-        if let Some(sender) = self.recording.lock().unwrap().as_ref() {
-            // A slow encoder must never stall live preview or a capture restart.
-            let _ = sender.try_send(Arc::clone(&frame));
+        let frame = Arc::new(Frame {
+            mode,
+            pixels,
+            captured_at,
+        });
+        if let Some(recording) = self.recording.lock().unwrap().as_ref() {
+            recording.publish(&frame);
         }
         *self.state.lock().unwrap() = (
             CaptureStatus::Live {
@@ -231,12 +377,6 @@ impl Stream {
     }
 }
 
-struct Recording {
-    process: Child,
-    writer: std::thread::JoinHandle<std::io::Result<()>>,
-    path: PathBuf,
-}
-
 pub struct VideoPreviewEngine {
     devices: Vec<CaptureDevice>,
     formats: format_lookup::FormatLookup,
@@ -245,6 +385,10 @@ pub struct VideoPreviewEngine {
     stream: Arc<Stream>,
     worker: Option<std::thread::JoinHandle<()>>,
     recording: Option<Recording>,
+    saving_recording: Option<RecordingSave>,
+    microphone_setup: MicrophoneSetup,
+    hevc_probe: Option<(Format, HevcProbe)>,
+    recording_ffmpeg: fn() -> Command,
     texture_handle: Option<TextureHandle>,
     rendered: Option<(Arc<Frame>, Arc<ColorImage>)>,
     last_effects_key: (FilterMode, bool, u8),
@@ -253,6 +397,9 @@ pub struct VideoPreviewEngine {
 impl Drop for VideoPreviewEngine {
     fn drop(&mut self) {
         self.stop_physical_capture();
+        if let Some(save) = self.saving_recording.take() {
+            save.finish_on_exit();
+        }
     }
 }
 impl VideoPreviewEngine {
@@ -269,6 +416,10 @@ impl VideoPreviewEngine {
             stream: Arc::new(Stream::new(CaptureStatus::Idle)),
             worker: None,
             recording: None,
+            saving_recording: None,
+            microphone_setup: MicrophoneSetup::default(),
+            hevc_probe: None,
+            recording_ffmpeg: ffmpeg_command,
             texture_handle: None,
             rendered: None,
             last_effects_key: (FilterMode::None, false, 0),
@@ -288,6 +439,57 @@ impl VideoPreviewEngine {
         engine.devices = vec![device.clone()];
         engine.stream.publish(Format { width: 16, height: 8, fps: 30 }, Pixels::Rgb(vec![100; 16 * 8 * 3]));
         (engine, vec![device])
+    }
+
+    #[cfg(test)]
+    pub(super) fn recording_fixture_frame(&self, intensity: u8, elapsed: Duration) {
+        let at = self
+            .recording
+            .as_ref()
+            .map_or_else(Instant::now, |recording| recording.started_at() + elapsed);
+        self.stream.publish_at(
+            Format {
+                width: 128,
+                height: 128,
+                fps: 30,
+            },
+            Pixels::Rgb(vec![intensity; 128 * 128 * 3]),
+            at,
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_recording_ffmpeg(&mut self, ffmpeg: fn() -> Command) {
+        self.recording_ffmpeg = ffmpeg;
+        self.hevc_probe = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn recording_fixture_microphone(&mut self, failure: Option<&str>) {
+        use microphone::{MicrophoneCapture, MicrophoneTrack, SAMPLE_RATE};
+        use std::io::Write;
+
+        let fixture = if let Some(reason) = failure {
+            MicrophoneCapture::synthetic_unavailable(reason)
+        } else {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            let tone: Vec<_> = (0..SAMPLE_RATE * 3)
+                .flat_map(|sample| {
+                    let value = if sample / 48 % 2 == 0 {
+                        12_000_i16
+                    } else {
+                        -12_000_i16
+                    };
+                    value.to_le_bytes()
+                })
+                .collect();
+            file.write_all(&tone).unwrap();
+            MicrophoneCapture::synthetic(MicrophoneTrack {
+                file,
+                started_at: Instant::now() - Duration::from_millis(50),
+            })
+        };
+        self.microphone_setup.set_capture_fixture(fixture);
     }
 
     pub fn set_capture_format(&mut self, width: usize, height: usize, fps: u32) {
@@ -417,9 +619,11 @@ impl VideoPreviewEngine {
     }
 
     pub fn stop_physical_capture(&mut self) {
+        self.cancel_recording_microphone();
+        self.microphone_setup.clear_preview();
         self.stream.stop.store(true, Ordering::Release);
         if self.recording.is_some() {
-            let _ = self.stop_recording();
+            let _ = self.queue_recording_save(None);
         }
         self.stream = Arc::new(Stream::new(CaptureStatus::Idle));
         self.active_device = None;
@@ -520,119 +724,168 @@ impl VideoPreviewEngine {
         .map_err(|e| e.to_string())?;
         Ok(path)
     }
-    /// Starts recording the live video feed at the selected capture resolution to an `.mp4` file.
-    pub fn start_recording(&mut self, save_dir: &Path) -> Result<PathBuf, String> {
-        let CaptureStatus::Live {
-            width: w,
-            height: h,
-            fps,
-        } = self.capture_status()
-        else {
-            return Err("Wait for a live Link frame before recording.".into());
+    /// Begin probing only when settings or an explicit HEVC recording asks for it.
+    pub fn hevc_availability(&mut self, ctx: &Context) -> HevcAvailability {
+        let mode = match self.capture_status() {
+            CaptureStatus::Live { width, height, fps } => Format { width, height, fps },
+            _ => Format {
+                width: 128,
+                height: 128,
+                fps: 30,
+            },
         };
-        let _ = self.stop_recording();
-        std::fs::create_dir_all(save_dir)
-            .map_err(|e| format!("Failed to create video directory: {e}"))?;
+        if let Some((_, probe)) = self
+            .hevc_probe
+            .as_mut()
+            .filter(|(checked_mode, _)| *checked_mode == mode)
+        {
+            if let HevcProbe::Checking(reply) = probe {
+                *probe = HevcProbe::Finished(match reply.try_recv() {
+                    Ok(result) => result,
+                    Err(mpsc::TryRecvError::Empty) => return HevcAvailability::Checking,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Err("The FFmpeg H.265 check stopped unexpectedly.".into())
+                    }
+                });
+            }
+            return match probe {
+                HevcProbe::Checking(_) => HevcAvailability::Checking,
+                HevcProbe::Finished(Ok(_)) => HevcAvailability::Available,
+                HevcProbe::Finished(Err(reason)) => HevcAvailability::Unavailable(reason.clone()),
+            };
+        }
+        let (send, reply) = mpsc::channel();
+        let ctx = ctx.clone();
+        let ffmpeg = self.recording_ffmpeg;
+        std::thread::spawn(move || {
+            if send.send(probe_hevc(mode, ffmpeg)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        self.hevc_probe = Some((mode, HevcProbe::Checking(reply)));
+        HevcAvailability::Checking
+    }
 
+    /// Starts recording the live video feed at the selected capture resolution to an `.mp4` file.
+    pub fn start_recording(
+        &mut self,
+        save_dir: &Path,
+        codec: RecordingCodec,
+    ) -> Result<PathBuf, String> {
+        if self.recording.is_some() || self.saving_recording.is_some() {
+            return Err("Finish the current recording before starting another one.".into());
+        }
+        let first = self
+            .stream
+            .state
+            .lock()
+            .unwrap()
+            .1
+            .clone()
+            .ok_or("Wait for a live Link frame before recording.")?;
+        let mode = first.mode;
+        let encoder = match codec {
+            RecordingCodec::H264 => RecordingEncoder::X264,
+            RecordingCodec::Hevc => match &self.hevc_probe {
+                Some((checked_mode, HevcProbe::Finished(result))) if *checked_mode == mode => {
+                    *result.as_ref().map_err(Clone::clone)?
+                }
+                _ => {
+                    return Err(
+                        "Check H.265 availability for this capture format before recording.".into(),
+                    )
+                }
+            },
+        };
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let path = save_dir.join(format!("insta360_video_{ts}.mp4"));
-
-        let size_arg = format!("{w}x{h}");
-        let fps_arg = fps.to_string();
-
-        let mut cmd = ffmpeg_command();
-        cmd.args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            &size_arg,
-            "-r",
-            &fps_arg,
-            "-i",
-            "-",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(&path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to spawn ffmpeg recorder: {e}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to open ffmpeg recorder stdin".to_string())?;
-
-        let (sender, frames) = mpsc::sync_channel::<Arc<Frame>>(2);
-        // Include the current frame even when capture ends immediately after Record.
-        let first = self.stream.state.lock().unwrap().1.clone();
-        let writer = std::thread::spawn(move || {
-            let mut stdin = stdin;
-            for frame in first.into_iter().chain(frames) {
-                if frame.mode
-                    != (Format {
-                        width: w,
-                        height: h,
-                        fps,
-                    })
-                {
-                    break;
-                }
-                frame.pixels.write_rgb(&mut stdin)?;
-            }
-            stdin.flush()
-        });
-        *self.stream.recording.lock().unwrap() = Some(sender);
-        self.recording = Some(Recording {
-            process: child,
-            writer,
-            path: path.clone(),
-        });
+        let (recording, input) = Recording::start(
+            first,
+            path.clone(),
+            codec,
+            encoder,
+            self.microphone_setup.take_capture(),
+            self.recording_ffmpeg,
+        )?;
+        *self.stream.recording.lock().unwrap() = Some(input);
+        self.recording = Some(recording);
         Ok(path)
     }
 
-    /// Finalize pending frames, including a recording whose camera disconnected.
-    pub fn stop_recording(&mut self) -> Result<PathBuf, String> {
-        self.stream.recording.lock().unwrap().take();
-        let Some(mut recording) = self.recording.take() else {
-            return Err("No active recording to stop.".into());
+    pub fn microphone_status(&self) -> MicrophoneStatus {
+        self.recording.as_ref().map_or_else(
+            || self.microphone_setup.status(),
+            Recording::microphone_status,
+        )
+    }
+
+    pub fn update_preview_microphone(
+        &mut self,
+        enabled: bool,
+        source: &MicrophoneSource,
+        ctx: &Context,
+    ) {
+        let camera = if enabled && self.has_live_physical_frame() {
+            self.active_device.as_deref()
+        } else {
+            None
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let status = loop {
-            if let Some(exit) = recording.process.try_wait().map_err(|e| e.to_string())? {
-                break exit;
-            }
-            if Instant::now() >= deadline {
-                let _ = recording.process.kill();
-                break recording.process.wait().map_err(|e| e.to_string())?;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        };
-        recording
-            .writer
-            .join()
-            .map_err(|_| "Recording writer stopped.".to_string())?
-            .map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err("FFmpeg could not finish the recording.".into());
+        self.microphone_setup.update_preview(camera, source, ctx);
+    }
+
+    pub fn microphone_devices(&mut self, ctx: &Context) -> Option<Vec<MicrophoneDevice>> {
+        self.microphone_setup.list_devices(ctx)
+    }
+
+    pub fn prepare_recording_microphone(&mut self, ctx: &Context) -> bool {
+        self.microphone_setup.prepare_recording(ctx)
+    }
+
+    pub fn refresh_selected_microphone(&mut self) {
+        self.microphone_setup.refresh_selected_input();
+    }
+
+    pub fn cancel_recording_microphone(&mut self) {
+        drop(self.microphone_setup.take_capture());
+    }
+
+    pub fn is_saving_recording(&self) -> bool {
+        self.saving_recording.is_some()
+    }
+
+    pub fn save_recording(&mut self, ctx: &Context) -> Result<(), String> {
+        self.queue_recording_save(Some(ctx.clone()))
+    }
+
+    pub fn poll_saved_recording(&mut self) -> Option<Result<SavedRecording, String>> {
+        let encoder_exited = self
+            .recording
+            .as_mut()
+            .is_some_and(Recording::encoder_exited);
+        if self.recording.is_some()
+            && (encoder_exited
+                || self.stream.recording.lock().unwrap().is_none()
+                || matches!(self.capture_status(), CaptureStatus::Failed(_)))
+        {
+            let _ = self.queue_recording_save(None);
         }
-        Ok(recording.path)
+        let result = self.saving_recording.as_ref()?.poll()?;
+        self.saving_recording = None;
+        Some(result)
+    }
+
+    fn queue_recording_save(&mut self, ctx: Option<Context>) -> Result<(), String> {
+        let recording = self
+            .recording
+            .take()
+            .ok_or("No active recording to stop.")?;
+        self.stream.recording.lock().unwrap().take();
+        recording.stop_microphone();
+        self.saving_recording = Some(RecordingSave::start(recording, ctx));
+        Ok(())
     }
 }
 

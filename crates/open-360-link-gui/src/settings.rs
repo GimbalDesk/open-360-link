@@ -11,8 +11,9 @@ use crate::{
     preference_file::LocalPreference,
     shortcut_actions::ShortcutAction,
     shortcuts::{self, ShortcutBindings},
-    state::{CameraAppState, PreferenceTab},
+    state::{recording_microphone_supported, CameraAppState, MicrophoneSource, PreferenceTab},
     theme::InsTheme,
+    video_engine::{HevcAvailability, MicrophoneDevice, RecordingCodec},
 };
 
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Deserialize, Serialize)]
@@ -26,6 +27,10 @@ pub(crate) enum Appearance {
 
 impl LocalPreference for Appearance {
     const FILE_NAME: &'static str = "appearance.json";
+}
+
+impl LocalPreference for RecordingCodec {
+    const FILE_NAME: &'static str = "recording-codec.json";
 }
 
 impl Appearance {
@@ -94,8 +99,8 @@ fn sheet(screen: Rect, tab: PreferenceTab) -> Rect {
     Rect::from_center_size(screen.center(), vec2(available.x.min(780.0), height))
 }
 
-fn choice(ui: &mut Ui, label: &str, active: bool, width: f32, theme: &InsTheme) -> bool {
-    let button = Button::new(RichText::new(label).color(if active {
+fn choice(label: &str, active: bool, width: f32, theme: &InsTheme) -> Button<'static> {
+    Button::new(RichText::new(label).color(if active {
         theme.brand_text
     } else {
         theme.text01
@@ -115,8 +120,7 @@ fn choice(ui: &mut Ui, label: &str, active: bool, width: f32, theme: &InsTheme) 
         },
     ))
     .corner_radius(7.0)
-    .min_size(vec2(width, 34.0));
-    ui.add(button).clicked()
+    .min_size(vec2(width, 34.0))
 }
 
 fn navigation_row(ui: &mut Ui, label: &str, active: bool, compact: bool, theme: &InsTheme) -> bool {
@@ -253,7 +257,13 @@ fn open_capture_folder(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
+fn general(
+    ui: &mut Ui,
+    state: &mut CameraAppState,
+    theme: &InsTheme,
+    hevc: HevcAvailability,
+    microphone_devices: Option<&[MicrophoneDevice]>,
+) {
     heading(ui, "Appearance", theme);
     let width = ((ui.available_width() - 16.0) / 3.0).min(100.0);
     ui.horizontal_wrapped(|ui| {
@@ -262,7 +272,9 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
             (Appearance::Light, "Light"),
             (Appearance::Dark, "Dark"),
         ] {
-            if choice(ui, label, value == state.appearance, width, theme)
+            if ui
+                .add(choice(label, value == state.appearance, width, theme))
+                .clicked()
                 && value != state.appearance
             {
                 match value.save() {
@@ -347,6 +359,144 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
         );
         ui.add_space(4.0);
     }
+
+    ui.add_space(8.0);
+    heading(ui, "Recording codec", theme);
+    let selected = state.recording_codec();
+    ui.horizontal_wrapped(|ui| {
+        for (codec, label) in [
+            (RecordingCodec::H264, "H.264"),
+            (RecordingCodec::Hevc, "H.265 (HEVC)"),
+        ] {
+            let enabled =
+                codec == RecordingCodec::H264 || matches!(hevc, HevcAvailability::Available);
+            let clicked = ui
+                .add_enabled(enabled, choice(label, codec == selected, 84.0, theme))
+                .clicked();
+            if clicked && codec != selected {
+                match codec.save() {
+                    Ok(()) => {
+                        state.recording_codec = Some(codec);
+                        state.preparing_recording = false;
+                        clear_notice(ui.ctx());
+                    }
+                    Err(error) => {
+                        set_notice(ui.ctx(), format!("Could not save recording codec: {error}"));
+                    }
+                }
+            }
+        }
+        let explanation = match &hevc {
+            HevcAvailability::Checking => "Checking H.265 support…",
+            HevcAvailability::Unavailable(reason) => reason,
+            HevcAvailability::Available => return,
+        };
+        ui.label(RichText::new(explanation).small().color(theme.text02));
+    });
+
+    ui.add_space(8.0);
+    let mut microphone = state.recording_microphone && recording_microphone_supported();
+    if ui
+        .add_enabled(
+            recording_microphone_supported(),
+            egui::Checkbox::new(&mut microphone, "Use microphone for new recordings"),
+        )
+        .on_disabled_hover_text("Recording audio is available on macOS.")
+        .changed()
+    {
+        state.preparing_recording = false;
+        match state.set_recording_microphone(microphone) {
+            Ok(()) => clear_notice(ui.ctx()),
+            Err(error) => set_notice(
+                ui.ctx(),
+                format!("Could not save microphone setting. {error}"),
+            ),
+        }
+    }
+    if recording_microphone_supported() {
+        microphone_input(ui, state, microphone_devices, theme);
+    }
+}
+
+fn microphone_input(
+    ui: &mut Ui,
+    state: &mut CameraAppState,
+    devices: Option<&[MicrophoneDevice]>,
+    theme: &InsTheme,
+) {
+    const CAMERA: &str = "Camera microphone";
+    const MAC_DEFAULT: &str = "Mac default microphone";
+
+    let selected = &state.microphone_source;
+    let current = match selected {
+        MicrophoneSource::Camera => CAMERA,
+        MicrophoneSource::SystemDefault => MAC_DEFAULT,
+        MicrophoneSource::Manual(uid) => match devices {
+            None => "Finding selected microphone…",
+            Some(devices) => devices
+                .iter()
+                .find(|device| device.uid == *uid)
+                .map_or("Selected microphone unavailable", |device| {
+                    device.name.as_str()
+                }),
+        },
+    };
+
+    ui.add_space(4.0);
+    let label = ui.label(RichText::new("Microphone input").color(theme.text01));
+    let mut next = None;
+    egui::ComboBox::from_id_salt("microphone.input")
+        .width(ui.available_width().min(280.0))
+        .truncate()
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for (source, label) in [
+                (MicrophoneSource::Camera, CAMERA),
+                (MicrophoneSource::SystemDefault, MAC_DEFAULT),
+            ] {
+                if ui.selectable_label(*selected == source, label).clicked() {
+                    next = Some(source);
+                }
+            }
+            ui.separator();
+            ui.label(
+                RichText::new("Select a microphone manually")
+                    .small()
+                    .color(theme.text02),
+            );
+            match devices {
+                None => {
+                    ui.label("Finding microphones…");
+                }
+                Some([]) => {
+                    ui.label("No microphones found");
+                }
+                Some(devices) => {
+                    for device in devices {
+                        let is_selected =
+                            matches!(selected, MicrophoneSource::Manual(uid) if *uid == device.uid);
+                        if ui.selectable_label(is_selected, &device.name).clicked() {
+                            next = Some(MicrophoneSource::Manual(device.uid.clone()));
+                        }
+                    }
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+
+    if let Some(source) = next.filter(|source| source != selected) {
+        match state.set_microphone_source(source) {
+            Ok(()) => {
+                state.preparing_recording = false;
+                clear_notice(ui.ctx());
+            }
+            Err(error) => set_notice(
+                ui.ctx(),
+                format!("Could not save microphone input. {error}"),
+            ),
+        }
+    }
 }
 
 fn save_shortcuts(
@@ -372,9 +522,18 @@ fn save_shortcuts(
     }
 }
 
-fn section(ui: &mut Ui, state: &mut CameraAppState, connected: bool, theme: &InsTheme) -> bool {
+fn section(
+    ui: &mut Ui,
+    state: &mut CameraAppState,
+    connected: bool,
+    theme: &InsTheme,
+    recording_options: impl FnOnce() -> (HevcAvailability, Option<Vec<MicrophoneDevice>>),
+) -> bool {
     match state.preference_tab {
-        PreferenceTab::General => general(ui, state, theme),
+        PreferenceTab::General => {
+            let (hevc, microphones) = recording_options();
+            general(ui, state, theme, hevc, microphones.as_deref());
+        }
         PreferenceTab::Hotkeys => controls::show(ui, state, theme),
         PreferenceTab::GetLog => {
             heading(ui, "Camera logs", theme);
@@ -422,8 +581,14 @@ fn section(ui: &mut Ui, state: &mut CameraAppState, connected: bool, theme: &Ins
     false
 }
 
-/// Returns true only for the explicit camera log action. Appearance has no capture or USB handle.
-pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &InsTheme) -> bool {
+/// Returns true only for the explicit camera log action.
+pub fn show(
+    ctx: &Context,
+    state: &mut CameraAppState,
+    connected: bool,
+    theme: &InsTheme,
+    recording_options: impl FnOnce() -> (HevcAvailability, Option<Vec<MicrophoneDevice>>),
+) -> bool {
     let screen = ctx.content_rect();
     let card = sheet(screen, state.preference_tab);
     let compact = card.width() < 640.0;
@@ -576,7 +741,7 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
                             bottom: 12,
                         })
                         .show(ui, |ui| {
-                            logs = section(ui, state, connected, theme);
+                            logs = section(ui, state, connected, theme, recording_options);
                         });
                 });
         });
@@ -592,6 +757,40 @@ pub fn show(ctx: &Context, state: &mut CameraAppState, connected: bool, theme: &
 mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Theme};
+
+    #[test]
+    fn recording_codec_defaults_to_h264_and_restores_explicit_choices() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(RecordingCodec::FILE_NAME);
+        assert_eq!(RecordingCodec::load_from(&file), RecordingCodec::H264);
+        for codec in [RecordingCodec::Hevc, RecordingCodec::H264] {
+            codec.save_to(&file).unwrap();
+            assert_eq!(RecordingCodec::load_from(&file), codec);
+        }
+    }
+
+    #[test]
+    fn microphone_source_defaults_to_camera_and_restores_a_pinned_input() {
+        use crate::state::PersistedAppSettings;
+
+        let mut state = CameraAppState::default();
+        let mut legacy = serde_json::to_value(state.to_persisted()).unwrap();
+        legacy.as_object_mut().unwrap().remove("microphone_source");
+        state.apply_persisted(&serde_json::from_value(legacy).unwrap());
+        assert_eq!(state.microphone_source, MicrophoneSource::Camera);
+
+        for source in [
+            MicrophoneSource::SystemDefault,
+            MicrophoneSource::Manual("usb-microphone-uid".into()),
+        ] {
+            state.microphone_source = source.clone();
+            let json = serde_json::to_string(&state.to_persisted()).unwrap();
+            let saved = serde_json::from_str::<PersistedAppSettings>(&json).unwrap();
+            let mut reloaded = CameraAppState::default();
+            reloaded.apply_persisted(&saved);
+            assert_eq!(reloaded.microphone_source, source);
+        }
+    }
 
     #[test]
     fn saved_appearance_and_system_theme_changes_keep_the_preview_visible() {
@@ -701,7 +900,9 @@ mod tests {
                 |ctx| {
                     shortcuts::track_key_presses(ctx);
                     let theme = state.appearance.palette(ctx);
-                    show(ctx, state, false, &theme);
+                    show(ctx, state, false, &theme, || {
+                        panic!("Recording options are only checked in General")
+                    });
                 },
             );
             output.textures_delta.clear();
@@ -791,6 +992,7 @@ mod tests {
         crate::theme::configure(&ctx);
         let mut state = CameraAppState {
             show_preferences: true,
+            recording_codec: Some(RecordingCodec::H264),
             ..Default::default()
         };
         let mut visited = std::collections::HashSet::new();
@@ -816,7 +1018,9 @@ mod tests {
                         }
                         let _ = ui.button("Camera control");
                     });
-                    show(root_ui.ctx(), &mut state, false, &theme);
+                    show(root_ui.ctx(), &mut state, false, &theme, || {
+                        (HevcAvailability::Checking, None)
+                    });
                     if let Some(id) = root_ui.memory(|memory| memory.focused()) {
                         let response = root_ui.ctx().read_response(id).unwrap();
                         assert_eq!(response.layer_id.id, Id::unique("settings-sheet"));
@@ -831,11 +1035,13 @@ mod tests {
 
     #[test]
     fn sheet_resizes_navigates_and_intercepts_clicks_before_camera_controls() {
+        const HEVC_UNAVAILABLE: &str = "FFmpeg has no usable H.265 encoder.";
         for size in [vec2(440.0, 390.0), vec2(1160.0, 720.0)] {
             let ctx = Context::default();
             crate::theme::configure(&ctx);
             let mut state = CameraAppState {
                 show_preferences: true,
+                recording_codec: Some(RecordingCodec::H264),
                 ..Default::default()
             };
             let screen = Rect::from_min_size(Pos2::ZERO, size);
@@ -858,7 +1064,12 @@ mod tests {
                                 .interact(screen, Id::unique("camera-controls"), Sense::click())
                                 .clicked();
                         });
-                        assert!(!show(root_ui.ctx(), state, false, &theme));
+                        assert!(!show(root_ui.ctx(), state, false, &theme, || {
+                            (
+                                HevcAvailability::Unavailable(HEVC_UNAVAILABLE.into()),
+                                Some(Vec::new()),
+                            )
+                        }));
                     },
                 );
                 output.textures_delta.clear();
@@ -876,6 +1087,38 @@ mod tests {
             };
             frame(&mut state, vec![]);
             let labels = frame(&mut state, vec![]);
+            if size.x > 640.0 {
+                for label in ["Recording codec", "H.264", "H.265 (HEVC)", HEVC_UNAVAILABLE] {
+                    assert!(labels.iter().any(|(text, _)| text == label));
+                }
+                if recording_microphone_supported() {
+                    let scroll_from = labels
+                        .iter()
+                        .find(|(text, _)| text == "Recording codec")
+                        .unwrap()
+                        .1;
+                    frame(
+                        &mut state,
+                        vec![
+                            Event::PointerMoved(scroll_from),
+                            Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: vec2(0.0, -300.0),
+                                source: egui::MouseWheelSource::Unknown,
+                                phase: egui::TouchPhase::Move,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    );
+                    let visible = frame(&mut state, vec![]);
+                    for label in ["Microphone input", "Camera microphone"] {
+                        assert!(
+                            visible.iter().any(|(text, _)| text == label),
+                            "missing setting: {label}"
+                        );
+                    }
+                }
+            }
             let target = labels
                 .iter()
                 .find(|(label, _)| label == "Controls")

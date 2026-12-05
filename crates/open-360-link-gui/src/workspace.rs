@@ -2,12 +2,30 @@ use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, StrokeKind
 use open_360_link_protocol::{CameraModel, DiscoveredCamera, VideoMode};
 
 use crate::right_panel::render_right_settings_panel;
+use crate::state::{recording_microphone_supported, UiMode};
 use crate::theme::InsTheme;
 use crate::transport::DeviceSelection;
-use crate::video_engine::CaptureStatus;
-use crate::workspace_controls::{icon_button, mode_button, Icon};
+use crate::video_engine::{CaptureStatus, HevcAvailability, MicrophoneStatus, RecordingCodec};
+use crate::workspace_controls::{icon_button, mode_button, paint_microphone, Icon};
 use crate::{simulators_visible, Insta360App};
 use std::time::Instant;
+
+fn smooth_microphone_level(ui: &Ui, id: egui::Id, target: Option<f32>) -> f32 {
+    let time = ui.input(|input| input.time);
+    ui.ctx().data_mut(|data| {
+        let Some(target) = target else {
+            data.remove::<(f64, f32)>(id);
+            return 0.;
+        };
+        let target = target.clamp(0., 1.);
+        let (previous_time, previous) = data.get_temp(id).unwrap_or((time - 1. / 60., 0.));
+        let elapsed = (time - previous_time).clamp(0., 0.12) as f32;
+        let time_constant = if target > previous { 0.075 } else { 0.26 };
+        let level = previous + (target - previous) * (1. - (-elapsed / time_constant).exp());
+        data.insert_temp(id, (time, level));
+        level
+    })
+}
 
 fn camera_label(camera: &DiscoveredCamera, connected: &[DiscoveredCamera]) -> String {
     if connected
@@ -259,6 +277,9 @@ impl Insta360App {
                 ui.horizontal(|ui| {
                     ui.set_min_height(38.);
                     let (label, color) = match status {
+                        _ if self.video_engine.is_saving_recording() => {
+                            ("Saving recording…", theme.text02)
+                        }
                         _ if !self.state.preview_open
                             && matches!(self.selected_device, DeviceSelection::Usb(_)) =>
                         {
@@ -266,6 +287,9 @@ impl Insta360App {
                         }
                         CaptureStatus::Live { .. } if self.state.is_recording => {
                             ("Recording", theme.error)
+                        }
+                        CaptureStatus::Live { .. } if self.state.preparing_recording => {
+                            ("Preparing recording…", theme.text02)
                         }
                         CaptureStatus::Live { .. } => ("Live preview", theme.brand_text),
                         CaptureStatus::Starting => ("Connecting", theme.text02),
@@ -296,6 +320,7 @@ impl Insta360App {
                         if icon_button(ui, Icon::Compact, "Compact controls").clicked() {
                             self.enter_compact_mode(ui.ctx());
                         }
+                        self.render_microphone_status(ui, theme);
                         if matches!(status, CaptureStatus::Live { .. })
                             && self.has_camera_controls()
                             && self.controller.capabilities().support_ptz_drag
@@ -320,6 +345,102 @@ impl Insta360App {
                 ui.add_space(5.);
                 self.preview_footer(ui, theme, &status, wide);
             });
+    }
+
+    pub(super) fn render_microphone_status(&mut self, ui: &mut Ui, theme: &InsTheme) {
+        let supported = recording_microphone_supported();
+        let enabled = self.state.recording_microphone;
+        let recording = self.state.is_recording;
+        let clickable = supported && !recording && !self.state.preparing_recording;
+        let status = if !supported {
+            MicrophoneStatus::Unavailable("Recording audio is available on macOS.".into())
+        } else if enabled || recording {
+            self.video_engine.microphone_status()
+        } else {
+            MicrophoneStatus::Off
+        };
+        let (label, mut help, crossed, level) = match status {
+            MicrophoneStatus::Off if enabled && !recording => (
+                "Microphone enabled for recording",
+                "Microphone enabled for recording.".into(),
+                false,
+                None,
+            ),
+            MicrophoneStatus::Off => ("Microphone off", "Microphone off.".into(), true, None),
+            MicrophoneStatus::Starting => (
+                "Microphone preparing",
+                "Preparing the microphone.".into(),
+                false,
+                None,
+            ),
+            MicrophoneStatus::Ready(name) => (
+                "Microphone ready",
+                format!("Microphone ready for recording · {name}"),
+                false,
+                None,
+            ),
+            MicrophoneStatus::Active(level) => (
+                "Microphone recording",
+                "Recording microphone audio.".into(),
+                false,
+                Some(level),
+            ),
+            MicrophoneStatus::Unavailable(reason) => ("Microphone unavailable", reason, true, None),
+        };
+
+        let (size, icon_size) = match self.state.ui_mode {
+            UiMode::MainWindow => (38., 22.),
+            UiMode::Toolbar => (25., 19.),
+        };
+        let sense = if clickable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), sense);
+        let role = if clickable {
+            egui::Role::Button
+        } else {
+            egui::Role::Image
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(role, ui.is_enabled(), label));
+        let visuals = if clickable {
+            ui.style().interact(&response)
+        } else {
+            &ui.visuals().widgets.inactive
+        };
+        let border = if response.has_focus() {
+            ui.visuals().selection.stroke
+        } else {
+            visuals.bg_stroke
+        };
+        ui.painter()
+            .rect(rect, 9., visuals.weak_bg_fill, border, StrokeKind::Middle);
+        let level = smooth_microphone_level(ui, response.id.with("level"), level);
+        paint_microphone(
+            ui.painter(),
+            Rect::from_center_size(rect.center(), Vec2::splat(icon_size)),
+            if crossed {
+                theme.error
+            } else {
+                theme.brand_text
+            },
+            level,
+            crossed.then_some(visuals.weak_bg_fill),
+        );
+        if clickable {
+            help.push_str(if enabled {
+                " Click to turn it off."
+            } else {
+                " Click to turn it on."
+            });
+        }
+        if response.on_hover_text(help).clicked() {
+            if let Err(error) = self.state.set_recording_microphone(!enabled) {
+                self.state
+                    .show_toast(format!("Could not save microphone setting. {error}"), true);
+            }
+        }
     }
 
     pub(crate) fn render_notice(&self, ctx: &egui::Context, theme: &InsTheme) {
@@ -362,6 +483,7 @@ impl Insta360App {
             }
             self.auto_select_insta360_video_feed();
         } else {
+            self.state.preparing_recording = false;
             self.video_engine.stop_physical_capture();
         }
     }
@@ -517,14 +639,20 @@ impl Insta360App {
                 ))
                 .layout(Layout::right_to_left(Align::Center)),
         );
-        right.add_enabled_ui(live || self.state.is_recording, |ui| {
+        let saving_recording = self.video_engine.is_saving_recording();
+        right.add_enabled_ui((live || self.state.is_recording) && !saving_recording, |ui| {
             let (icon, label) = if self.state.is_recording {
                 (Icon::Stop, "Stop recording")
+            } else if self.state.preparing_recording {
+                (Icon::Stop, "Cancel recording setup")
             } else {
                 (Icon::Record, "Record video")
             };
-            if icon_button(ui, icon, label).clicked() {
-                self.toggle_recording();
+            let response = icon_button(ui, icon, label);
+            if saving_recording {
+                response.on_disabled_hover_text("Wait for the current recording to finish saving.");
+            } else if response.clicked() {
+                self.toggle_recording(ui.ctx());
             }
         });
         right.add_enabled_ui(live, |ui| {
@@ -642,34 +770,189 @@ impl Insta360App {
             .on_hover_text("Camera framing mode");
     }
 
-    fn toggle_recording(&mut self) {
+    pub(super) fn toggle_recording(&mut self, ctx: &egui::Context) {
         if self.state.is_recording {
-            let saved = self.video_engine.stop_recording();
-            self.state.is_recording = false;
-            self.state.recording_started = None;
-            match saved {
-                Ok(path) => self
-                    .state
-                    .show_toast(format!("Saved {}", path.display()), false),
-                Err(message) => self.state.show_toast(message, true),
-            }
-        } else {
-            match self.video_engine.start_recording(&self.state.recording_dir) {
-                Ok(_) => {
-                    self.state.is_recording = true;
-                    self.state.recording_started = Some(Instant::now());
+            match self.video_engine.save_recording(ctx) {
+                Ok(()) => {
+                    self.state.is_recording = false;
+                    self.state.recording_started = None;
                 }
                 Err(message) => self.state.show_toast(message, true),
+            }
+        } else if self.video_engine.is_saving_recording() {
+            return;
+        } else if self.state.preparing_recording {
+            self.state.preparing_recording = false;
+            self.video_engine.cancel_recording_microphone();
+        } else {
+            if self.state.recording_microphone {
+                self.video_engine.refresh_selected_microphone();
+            }
+            self.state.preparing_recording = true;
+            self.poll_recording_preparation(ctx);
+        }
+    }
+
+    pub(super) fn poll_recording_preparation(&mut self, ctx: &egui::Context) {
+        if !self.state.preparing_recording
+            || !self.state.preview_open
+            || !self.video_engine.has_live_physical_frame()
+        {
+            self.state.preparing_recording = false;
+            self.video_engine.cancel_recording_microphone();
+            return;
+        }
+        let codec = self.state.recording_codec();
+        if codec == RecordingCodec::Hevc {
+            match self.video_engine.hevc_availability(ctx) {
+                HevcAvailability::Checking => return,
+                HevcAvailability::Unavailable(reason) => {
+                    self.state.preparing_recording = false;
+                    self.video_engine.cancel_recording_microphone();
+                    self.state
+                        .show_toast(format!("{reason} Choose H.264 in App settings."), true);
+                    return;
+                }
+                HevcAvailability::Available => {}
+            }
+        }
+        if self.state.recording_microphone
+            && recording_microphone_supported()
+            && !self.video_engine.prepare_recording_microphone(ctx)
+        {
+            return;
+        }
+        self.state.preparing_recording = false;
+        self.begin_recording(codec);
+    }
+
+    pub(super) fn poll_saved_recording(&mut self) {
+        let Some(result) = self.video_engine.poll_saved_recording() else {
+            return;
+        };
+        match result {
+            Ok(saved) => {
+                let message = format!("Saved {}", saved.path.display());
+                if let Some(warning) = saved.audio_warning {
+                    self.state.show_toast(format!("{message}\n{warning}"), true);
+                } else {
+                    self.state.show_toast(message, false);
+                }
+            }
+            Err(message) => self.state.show_toast(message, true),
+        }
+    }
+
+    fn begin_recording(&mut self, codec: RecordingCodec) {
+        match self
+            .video_engine
+            .start_recording(&self.state.recording_dir, codec)
+        {
+            Ok(_) => {
+                self.state.is_recording = true;
+                self.state.recording_started = Some(Instant::now());
+                if let MicrophoneStatus::Unavailable(reason) = self.video_engine.microphone_status()
+                {
+                    self.state.show_toast(
+                        format!("Recording without microphone audio. {reason}"),
+                        true,
+                    );
+                }
+            }
+            Err(message) => {
+                self.video_engine.cancel_recording_microphone();
+                self.state.show_toast(message, true);
             }
         }
     }
 }
 
 #[cfg(test)]
-mod framing_menu_tests {
+mod tests {
     use super::*;
     use crate::state::CameraAppState;
     use open_360_link_protocol::{Insta360CameraController, MockCameraTransport};
+
+    #[test]
+    fn microphone_icon_keeps_its_size_and_reports_enabled_state() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::configure(&ctx);
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        let theme = InsTheme::new(false);
+        let mut previous_bounds = None;
+        for enabled in [true, false] {
+            app.state.recording_microphone = enabled;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(760., 500.),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_workspace(ui, &theme));
+            output.textures_delta.clear();
+            let expected = match (recording_microphone_supported(), enabled) {
+                (true, true) => "Microphone enabled for recording",
+                (true, false) => "Microphone off",
+                (false, _) => "Microphone unavailable",
+            };
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let mic = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(expected));
+            let bounds = mic.unwrap().1.bounds().unwrap();
+            assert_eq!(bounds.x1 - bounds.x0, 38.);
+            if let Some(previous) = previous_bounds {
+                assert_eq!(previous, bounds);
+            }
+            previous_bounds = Some(bounds);
+            assert!(!output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, egui::Shape::Text(text) if text.galley.text() == expected)
+            }));
+            let crossed = output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, egui::Shape::LineSegment { points, stroke }
+                    if stroke.color == theme.error
+                        && points[1].x - points[0].x > 14.
+                        && points[1].y - points[0].y > 14.)
+            });
+            assert_eq!(crossed, !enabled || !recording_microphone_supported());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn microphone_level_rises_gradually_inside_the_icon() {
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        app.state.is_recording = true;
+        app.video_engine.recording_fixture_microphone(None);
+        let theme = InsTheme::new(false);
+        let mut height = 0.;
+        for time in [1.0, 1.05, 1.10] {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_microphone_status(ui, &theme));
+            output.textures_delta.clear();
+            let (body, fill) = output
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme.brand_text => {
+                        Some((rect.rect, rect.rect.intersect(entry.clip_rect)))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(fill.bottom(), body.bottom());
+            assert!(fill.height() > height && fill.height() < body.height() / 2.);
+            height = fill.height();
+        }
+    }
 
     #[test]
     fn original_link_has_no_empty_more_menu_and_keeps_desk_angle_accessible() {

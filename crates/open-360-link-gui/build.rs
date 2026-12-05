@@ -10,9 +10,12 @@ fn main() {
         return;
     }
     let source = "src/video_engine/avfoundation.m";
+    let microphone = "src/video_engine/microphone.m";
     println!("cargo:rerun-if-changed={source}");
+    println!("cargo:rerun-if-changed={microphone}");
     cc::Build::new()
         .file(source)
+        .file(microphone)
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("link_avfoundation");

@@ -209,6 +209,7 @@ def main():
             "CFBundleShortVersionString": version,
             "CFBundleVersion": version.split("-", 1)[0].split("+", 1)[0],
             "NSCameraUsageDescription": "Show live video from your selected webcam.",
+            "NSMicrophoneUsageDescription": "Include microphone audio in your video recordings.",
             "NSHighResolutionCapable": True,
         }
         if revision:

@@ -195,6 +195,52 @@ pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     response.on_hover_text(label)
 }
 
+pub(crate) fn paint_microphone(
+    painter: &Painter,
+    rect: Rect,
+    color: Color32,
+    level: f32,
+    slash_background: Option<Color32>,
+) {
+    let scale = rect.width() / 24.;
+    let p = |x: f32, y: f32| rect.min + Vec2::new(x, y) * scale;
+    let body = Rect::from_min_max(p(8., 2.), p(16., 14.));
+    let stroke = Stroke::new(1.7 * scale, color);
+    if level > 0. {
+        let fill = Rect::from_min_max(
+            egui::pos2(body.left(), body.bottom() - level * body.height()),
+            body.max,
+        );
+        painter
+            .with_clip_rect(fill)
+            .rect_filled(body, 4. * scale, color);
+    }
+    painter.rect_stroke(body, 4. * scale, stroke, StrokeKind::Middle);
+    painter.add(Shape::line(
+        [
+            (5., 10.),
+            (5., 13.),
+            (6., 16.),
+            (8., 18.),
+            (12., 19.),
+            (16., 18.),
+            (18., 16.),
+            (19., 13.),
+            (19., 10.),
+        ]
+        .map(|(x, y)| p(x, y))
+        .to_vec(),
+        stroke,
+    ));
+    painter.line_segment([p(12., 19.), p(12., 22.)], stroke);
+    painter.line_segment([p(8., 22.), p(16., 22.)], stroke);
+    if let Some(background) = slash_background {
+        let slash = [p(3., 3.), p(21., 21.)];
+        painter.line_segment(slash, Stroke::new(4.2 * scale, background));
+        painter.line_segment(slash, stroke);
+    }
+}
+
 pub(crate) fn mode_button(
     ui: &mut Ui,
     icon: Icon,

@@ -44,7 +44,9 @@ impl ControlsPage {
             |ctx| {
                 shortcuts::track_key_presses(ctx);
                 let palette = self.state.appearance.palette(ctx);
-                show(ctx, &mut self.state, false, &palette);
+                show(ctx, &mut self.state, false, &palette, || {
+                    (HevcAvailability::Checking, None)
+                });
             },
         );
         output.textures_delta.clear();

@@ -1,6 +1,6 @@
 use super::{
     microphone::{MicrophoneCapture, MicrophoneTrack, SAMPLE_RATE},
-    recording_command, wait_for_ffmpeg, Frame, MicrophoneStatus, RecordingCodec, RecordingEncoder,
+    recording_command, wait_for_process, Frame, MicrophoneStatus, RecordingCodec, RecordingEncoder,
 };
 use egui::Context;
 use std::{
@@ -155,7 +155,7 @@ impl Recording {
 
     fn finish(mut self) -> Result<SavedRecording, String> {
         let microphone = self.microphone.take().map(MicrophoneCapture::stop);
-        let status = wait_for_ffmpeg(&mut self.process, Duration::from_secs(15))
+        let status = wait_for_process(&mut self.process, Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
         let written = self.writer.join();
         if !status.success() {

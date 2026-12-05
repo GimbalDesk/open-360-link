@@ -1,5 +1,6 @@
 use crate::state::MicrophoneSource;
 use std::{
+    io::{self, BufWriter, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
@@ -24,29 +25,18 @@ pub struct MicrophoneDevice {
     pub name: String,
 }
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as platform;
 #[cfg(target_os = "macos")]
-pub(super) use native::{microphone_devices, microphone_permission, resolve_microphone};
-
-#[cfg(not(target_os = "macos"))]
-const UNSUPPORTED: &str = "Microphone recording is available on macOS.";
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn microphone_devices() -> Vec<MicrophoneDevice> {
-    Vec::new()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn microphone_permission(_request: bool) -> Result<(), String> {
-    Err(UNSUPPORTED.into())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn resolve_microphone(
-    _source: &MicrophoneSource,
-    _camera_uid: Option<&str>,
-) -> Result<MicrophoneDevice, String> {
-    Err(UNSUPPORTED.into())
-}
+use native as platform;
+pub(super) use platform::{microphone_devices, microphone_permission, resolve_microphone};
+#[cfg(target_os = "windows")]
+use windows as platform;
 
 pub(super) struct MicrophoneTrack {
     pub(super) file: tempfile::NamedTempFile,
@@ -64,13 +54,120 @@ pub(super) struct MicrophoneCapture {
     result: mpsc::Receiver<MicrophoneOutput>,
 }
 
+struct Audio {
+    file: BufWriter<tempfile::NamedTempFile>,
+    first_sample: Option<(i64, Instant)>,
+    written: u64,
+    error: Option<String>,
+}
+
+impl Audio {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            file: BufWriter::new(tempfile::NamedTempFile::new()?),
+            first_sample: None,
+            written: 0,
+            error: None,
+        })
+    }
+
+    fn write(&mut self, pcm: &[u8], timestamp_ns: i64, start: Instant) -> io::Result<()> {
+        let (first_stamp, first_start) = *self.first_sample.get_or_insert((timestamp_ns, start));
+        let elapsed = start.saturating_duration_since(first_start);
+        let estimated_offset =
+            (elapsed.as_nanos() * u128::from(SAMPLE_RATE) / 1_000_000_000) as u64;
+        let offset = if first_stamp == i64::MIN || timestamp_ns == i64::MIN {
+            estimated_offset
+        } else {
+            let offset = (i128::from(timestamp_ns.saturating_sub(first_stamp))
+                * i128::from(SAMPLE_RATE)
+                / 1_000_000_000)
+                .max(0) as u64;
+            if offset.abs_diff(estimated_offset) > u64::from(SAMPLE_RATE) * 2 {
+                estimated_offset
+            } else {
+                offset
+            }
+        };
+        // Tolerate small clock jitter. Keep real gaps on the timeline.
+        let tolerance = u64::from(SAMPLE_RATE) / 200;
+        let gap = offset.saturating_sub(self.written);
+        if gap > tolerance {
+            let zeros = [0; 4096];
+            let mut bytes = gap * 2;
+            while bytes > 0 {
+                let chunk = bytes.min(zeros.len() as u64) as usize;
+                self.file.write_all(&zeros[..chunk])?;
+                bytes -= chunk as u64;
+            }
+            self.written += gap;
+        }
+        let overlap = self.written.saturating_sub(offset);
+        let skip = if overlap > tolerance {
+            (pcm.len() / 2).min(overlap as usize)
+        } else {
+            0
+        };
+        let bytes = &pcm[skip * 2..];
+        self.file.write_all(bytes)?;
+        self.written += (bytes.len() / 2) as u64;
+        Ok(())
+    }
+
+    fn finish(self, warning: Option<String>) -> MicrophoneOutput {
+        let warning = self.error.or(warning);
+        if let Some((_, started_at)) = self.first_sample.filter(|_| self.written > 0) {
+            match self.file.into_inner() {
+                Ok(file) => MicrophoneOutput {
+                    track: Some(MicrophoneTrack { file, started_at }),
+                    warning,
+                },
+                Err(error) => MicrophoneOutput {
+                    warning: Some(format!("Could not save microphone audio: {error}")),
+                    ..Default::default()
+                },
+            }
+        } else {
+            MicrophoneOutput {
+                warning: warning.or_else(|| Some("The microphone sent no audio.".into())),
+                ..Default::default()
+            }
+        }
+    }
+}
+
 struct State {
     stopped: AtomicBool,
     status: Mutex<MicrophoneStatus>,
 }
 
+impl State {
+    fn write_audio(
+        &self,
+        audio: &mut Audio,
+        pcm: &[u8],
+        timestamp_ns: i64,
+        started_at: Instant,
+    ) -> io::Result<()> {
+        if pcm.is_empty() || pcm.len() % 2 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Incomplete microphone samples",
+            ));
+        }
+        audio.write(pcm, timestamp_ns, started_at)?;
+        let power = pcm
+            .chunks_exact(2)
+            .map(|sample| (f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0).powi(2))
+            .sum::<f32>();
+        let db = 10.0 * (power / (pcm.len() / 2) as f32).log10();
+        let level = ((db + 55.0) / 50.0).clamp(0.0, 1.0);
+        *self.status.lock().unwrap() = MicrophoneStatus::Active(level);
+        Ok(())
+    }
+}
+
 impl MicrophoneCapture {
-    #[cfg(target_os = "macos")]
     pub(super) fn start(device: MicrophoneDevice) -> Self {
         let shared = Arc::new(State {
             stopped: AtomicBool::new(false),
@@ -79,7 +176,7 @@ impl MicrophoneCapture {
         let (send, result) = mpsc::channel();
         let capture_state = Arc::clone(&shared);
         std::thread::spawn(move || {
-            let output = native::capture(&capture_state, &device);
+            let output = platform::capture(&capture_state, &device);
             if let Some(reason) = &output.warning {
                 *capture_state.status.lock().unwrap() =
                     MicrophoneStatus::Unavailable(reason.clone());
@@ -87,11 +184,6 @@ impl MicrophoneCapture {
             let _ = send.send(output);
         });
         Self { shared, result }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn start(_device: MicrophoneDevice) -> Self {
-        Self::unavailable(UNSUPPORTED.into())
     }
 
     pub(super) fn unavailable(reason: String) -> Self {
@@ -155,13 +247,9 @@ impl Drop for MicrophoneCapture {
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{
-        MicrophoneDevice, MicrophoneOutput, MicrophoneSource, MicrophoneStatus, MicrophoneTrack,
-        State, SAMPLE_RATE,
-    };
+    use super::{Audio, MicrophoneDevice, MicrophoneOutput, MicrophoneSource, State, SAMPLE_RATE};
     use std::{
         ffi::{c_char, c_void, CStr, CString},
-        io::{self, BufWriter, Write},
         sync::{atomic::Ordering, Mutex},
         time::{Duration, Instant},
     };
@@ -266,59 +354,6 @@ mod native {
         })
     }
 
-    struct Audio {
-        file: BufWriter<tempfile::NamedTempFile>,
-        first_sample: Option<(i64, Instant)>,
-        written: u64,
-        error: Option<String>,
-    }
-
-    impl Audio {
-        fn write(&mut self, pcm: &[u8], timestamp_ns: i64, start: Instant) -> io::Result<()> {
-            let (first_stamp, first_start) =
-                *self.first_sample.get_or_insert((timestamp_ns, start));
-            let elapsed = start.saturating_duration_since(first_start);
-            let estimated_offset =
-                (elapsed.as_nanos() * u128::from(SAMPLE_RATE) / 1_000_000_000) as u64;
-            let offset = if first_stamp == i64::MIN || timestamp_ns == i64::MIN {
-                estimated_offset
-            } else {
-                let offset = (i128::from(timestamp_ns.saturating_sub(first_stamp))
-                    * i128::from(SAMPLE_RATE)
-                    / 1_000_000_000)
-                    .max(0) as u64;
-                if offset.abs_diff(estimated_offset) > u64::from(SAMPLE_RATE) * 2 {
-                    estimated_offset
-                } else {
-                    offset
-                }
-            };
-            // Tolerate small clock jitter. Keep real gaps on the timeline.
-            let tolerance = u64::from(SAMPLE_RATE) / 200;
-            let gap = offset.saturating_sub(self.written);
-            if gap > tolerance {
-                let zeros = [0; 4096];
-                let mut bytes = gap * 2;
-                while bytes > 0 {
-                    let chunk = bytes.min(zeros.len() as u64) as usize;
-                    self.file.write_all(&zeros[..chunk])?;
-                    bytes -= chunk as u64;
-                }
-                self.written += gap;
-            }
-            let overlap = self.written.saturating_sub(offset);
-            let skip = if overlap > tolerance {
-                (pcm.len() / 2).min(overlap as usize)
-            } else {
-                0
-            };
-            let bytes = &pcm[skip * 2..];
-            self.file.write_all(bytes)?;
-            self.written += (bytes.len() / 2) as u64;
-            Ok(())
-        }
-    }
-
     struct Callback<'a> {
         state: &'a State,
         audio: Mutex<Audio>,
@@ -345,17 +380,13 @@ mod native {
         let now = Instant::now();
         let start = now.checked_sub(Duration::from_nanos(age_ns)).unwrap_or(now);
         let mut audio = callback.audio.lock().unwrap();
-        if let Err(error) = audio.write(pcm, timestamp_ns, start) {
+        if let Err(error) = callback
+            .state
+            .write_audio(&mut audio, pcm, timestamp_ns, start)
+        {
             audio.error = Some(format!("Could not save microphone audio: {error}"));
             return false;
         }
-        let power = pcm
-            .chunks_exact(2)
-            .map(|sample| (f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0).powi(2))
-            .sum::<f32>();
-        let db = 10.0 * (power / count as f32).log10();
-        let level = ((db + 55.0) / 50.0).clamp(0.0, 1.0);
-        *callback.state.status.lock().unwrap() = MicrophoneStatus::Active(level);
         true
     }
 
@@ -366,8 +397,8 @@ mod native {
                 ..Default::default()
             };
         };
-        let file = match tempfile::NamedTempFile::new() {
-            Ok(file) => file,
+        let audio = match Audio::new() {
+            Ok(audio) => audio,
             Err(error) => {
                 return MicrophoneOutput {
                     warning: Some(format!("Could not prepare microphone audio: {error}")),
@@ -377,12 +408,7 @@ mod native {
         };
         let callback = Callback {
             state,
-            audio: Mutex::new(Audio {
-                file: BufWriter::new(file),
-                first_sample: None,
-                written: 0,
-                error: None,
-            }),
+            audio: Mutex::new(audio),
         };
         let mut error = [0; 512];
         // The native capture drains its delegate queue before returning.
@@ -397,24 +423,10 @@ mod native {
                 error.len(),
             );
         }
-        let audio = callback.audio.into_inner().unwrap();
-        let warning = audio.error.or_else(|| reported_error(&error));
-        if let Some((_, started_at)) = audio.first_sample.filter(|_| audio.written > 0) {
-            match audio.file.into_inner() {
-                Ok(file) => MicrophoneOutput {
-                    track: Some(MicrophoneTrack { file, started_at }),
-                    warning,
-                },
-                Err(error) => MicrophoneOutput {
-                    warning: Some(format!("Could not save microphone audio: {error}")),
-                    ..Default::default()
-                },
-            }
-        } else {
-            MicrophoneOutput {
-                warning: warning.or_else(|| Some("The microphone sent no audio.".into())),
-                ..Default::default()
-            }
-        }
+        callback
+            .audio
+            .into_inner()
+            .unwrap()
+            .finish(reported_error(&error))
     }
 }

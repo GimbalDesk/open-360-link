@@ -32,7 +32,7 @@ open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
 
 **Windows — Scoop or WinGet.** Install the controller from the ZIP above. To add FFmpeg, run `scoop install ffmpeg` or `winget install --id Gyan.FFmpeg --exact` in PowerShell.
 
-**Ubuntu — APT.** Install the controller from the Linux archive above. Install FFmpeg with `sudo apt install ffmpeg`.
+**Ubuntu — APT.** Install the controller from the Linux archive above. Install FFmpeg and the microphone client tools with `sudo apt install ffmpeg pulseaudio-utils`.
 
 ## Quickstart
 
@@ -44,7 +44,7 @@ Connect your Link by USB and select **Manual**. Drag a point in the preview to r
 | macOS preview startup | With 16:9 selected, the app requests a supported landscape resolution and frame rate before starting capture. Select 9:16 for portrait. |
 | Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
 | App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. On macOS, the icon you choose in **General** appears in the Dock and Command-Tab while the app runs. Finder displays Orbit Lens. |
-| Record video | Use **Record video** below the live preview, then **Stop recording** to save an MP4. Choose the codec and, on macOS, the microphone input in **App settings → General**. [Recording guide](docs/recording.md) |
+| Record video | Use **Record video** below the live preview, then **Stop recording** to save an MP4. Choose the codec and microphone input in **App settings → General**. [Recording guide](docs/recording.md) |
 | Keyboard shortcuts | Change camera shortcuts in **App settings → Controls**. See the [defaults and setup guide](docs/shortcuts.md). |
 
 ### Save a position
@@ -156,7 +156,7 @@ H.264 is the default on all platforms and requires FFmpeg with `libx264`. To rec
 
 On macOS, the app prefers FFmpeg's `hevc_videotoolbox` hardware encoder. It can use `libx265` for software encoding on macOS, Windows, and Linux. If FFmpeg can't encode HEVC on your machine, the option is disabled and the settings explain why.
 
-The macOS app records audio from the selected camera's microphone by default. You can follow the Mac's default input, choose another microphone, or turn audio off. MP4 recording on Windows and Linux is video-only. [Microphone controls and recording behavior](docs/recording.md)
+On macOS, Windows, and Linux, recordings use the selected camera's microphone by default. You can use the system default input, choose another microphone, or turn audio off. Linux microphone capture uses `pactl` and `parec` with PulseAudio or PipeWire's PulseAudio server. [Microphone controls and recording behavior](docs/recording.md)
 
 ### Linux (`V4L2` & `uvcvideo`)
 

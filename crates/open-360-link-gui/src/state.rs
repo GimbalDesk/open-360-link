@@ -177,7 +177,7 @@ pub struct CameraAppState {
 pub struct PersistedAppSettings {
     #[serde(default, deserialize_with = "crate::formats::load_preference")]
     pub format_preset: CaptureFormat,
-    #[serde(default = "recording_microphone_supported")]
+    #[serde(default = "recording_microphone_default")]
     pub recording_microphone: bool,
     #[serde(default)]
     pub microphone_source: MicrophoneSource,
@@ -216,8 +216,8 @@ pub struct PersistedAppSettings {
     pub low_resolution_mode: bool,
 }
 
-pub(crate) const fn recording_microphone_supported() -> bool {
-    cfg!(target_os = "macos")
+const fn recording_microphone_default() -> bool {
+    true
 }
 
 impl PersistedAppSettings {
@@ -292,7 +292,7 @@ impl Default for CameraAppState {
             screenshot_dir: home.join("Pictures"),
             recording_dir: home.join("Movies"),
             recording_codec: None,
-            recording_microphone: recording_microphone_supported(),
+            recording_microphone: recording_microphone_default(),
             microphone_source: MicrophoneSource::default(),
             toast_message: None,
 

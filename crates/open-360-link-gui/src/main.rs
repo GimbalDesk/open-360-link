@@ -726,7 +726,7 @@ impl eframe::App for Insta360App {
         self.video_engine
             .set_capture_format(target_w as usize, target_h as usize, target_fps);
         self.video_engine.update_preview_microphone(
-            state::recording_microphone_supported() && self.state.recording_microphone,
+            self.state.recording_microphone,
             &self.state.microphone_source,
             ctx,
         );

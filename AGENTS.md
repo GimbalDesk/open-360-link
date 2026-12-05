@@ -1,5 +1,6 @@
 # Controller development
 
+- Implement features across macOS, Windows, and Linux whenever feasible. Keep controls and user-visible behavior consistent. Run the available checks on each platform and document any limitations or verification gaps.
 - Name YAML files with the `.yaml` extension. Write each item in a nonempty YAML sequence on its own `- item` line, including single-item sequences. Use `[]` for empty sequences.
 - Pin GitHub Actions to major-version tags such as `actions/checkout@v7`.
 - Keep multiline shell and Python scripts in standalone files under `scripts/ci/`. Invoke them from single-line workflow steps and task definitions.

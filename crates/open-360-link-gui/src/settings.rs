@@ -11,7 +11,7 @@ use crate::{
     preference_file::LocalPreference,
     shortcut_actions::ShortcutAction,
     shortcuts::{self, ShortcutBindings},
-    state::{recording_microphone_supported, CameraAppState, MicrophoneSource, PreferenceTab},
+    state::{CameraAppState, MicrophoneSource, PreferenceTab},
     theme::InsTheme,
     video_engine::{HevcAvailability, MicrophoneDevice, RecordingCodec},
 };
@@ -395,13 +395,9 @@ fn general(
     });
 
     ui.add_space(8.0);
-    let mut microphone = state.recording_microphone && recording_microphone_supported();
+    let mut microphone = state.recording_microphone;
     if ui
-        .add_enabled(
-            recording_microphone_supported(),
-            egui::Checkbox::new(&mut microphone, "Use microphone for new recordings"),
-        )
-        .on_disabled_hover_text("Recording audio is available on macOS.")
+        .checkbox(&mut microphone, "Use microphone for new recordings")
         .changed()
     {
         state.preparing_recording = false;
@@ -413,9 +409,7 @@ fn general(
             ),
         }
     }
-    if recording_microphone_supported() {
-        microphone_input(ui, state, microphone_devices, theme);
-    }
+    microphone_input(ui, state, microphone_devices, theme);
 }
 
 fn microphone_input(
@@ -425,12 +419,12 @@ fn microphone_input(
     theme: &InsTheme,
 ) {
     const CAMERA: &str = "Camera microphone";
-    const MAC_DEFAULT: &str = "Mac default microphone";
+    const SYSTEM_DEFAULT: &str = "System default microphone";
 
     let selected = &state.microphone_source;
     let current = match selected {
         MicrophoneSource::Camera => CAMERA,
-        MicrophoneSource::SystemDefault => MAC_DEFAULT,
+        MicrophoneSource::SystemDefault => SYSTEM_DEFAULT,
         MicrophoneSource::Manual(uid) => match devices {
             None => "Finding selected microphone…",
             Some(devices) => devices
@@ -452,7 +446,7 @@ fn microphone_input(
         .show_ui(ui, |ui| {
             for (source, label) in [
                 (MicrophoneSource::Camera, CAMERA),
-                (MicrophoneSource::SystemDefault, MAC_DEFAULT),
+                (MicrophoneSource::SystemDefault, SYSTEM_DEFAULT),
             ] {
                 if ui.selectable_label(*selected == source, label).clicked() {
                     next = Some(source);
@@ -1091,32 +1085,30 @@ mod tests {
                 for label in ["Recording codec", "H.264", "H.265 (HEVC)", HEVC_UNAVAILABLE] {
                     assert!(labels.iter().any(|(text, _)| text == label));
                 }
-                if recording_microphone_supported() {
-                    let scroll_from = labels
-                        .iter()
-                        .find(|(text, _)| text == "Recording codec")
-                        .unwrap()
-                        .1;
-                    frame(
-                        &mut state,
-                        vec![
-                            Event::PointerMoved(scroll_from),
-                            Event::MouseWheel {
-                                unit: egui::MouseWheelUnit::Point,
-                                delta: vec2(0.0, -300.0),
-                                source: egui::MouseWheelSource::Unknown,
-                                phase: egui::TouchPhase::Move,
-                                modifiers: Modifiers::NONE,
-                            },
-                        ],
+                let scroll_from = labels
+                    .iter()
+                    .find(|(text, _)| text == "Recording codec")
+                    .unwrap()
+                    .1;
+                frame(
+                    &mut state,
+                    vec![
+                        Event::PointerMoved(scroll_from),
+                        Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, -300.0),
+                            source: egui::MouseWheelSource::Unknown,
+                            phase: egui::TouchPhase::Move,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+                let visible = frame(&mut state, vec![]);
+                for label in ["Microphone input", "Camera microphone"] {
+                    assert!(
+                        visible.iter().any(|(text, _)| text == label),
+                        "missing setting: {label}"
                     );
-                    let visible = frame(&mut state, vec![]);
-                    for label in ["Microphone input", "Camera microphone"] {
-                        assert!(
-                            visible.iter().any(|(text, _)| text == label),
-                            "missing setting: {label}"
-                        );
-                    }
                 }
             }
             let target = labels

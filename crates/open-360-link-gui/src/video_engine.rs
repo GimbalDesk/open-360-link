@@ -183,7 +183,7 @@ fn recording_command(mut cmd: Command, mode: Format, encoder: RecordingEncoder) 
     cmd
 }
 
-fn wait_for_ffmpeg(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatus> {
+fn wait_for_process(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
@@ -221,7 +221,7 @@ fn probe_hevc(mode: Format, ffmpeg: fn() -> Command) -> HevcResult {
                 }
                 _ => format!("Could not run FFmpeg to check H.265: {e}"),
             })?;
-        if wait_for_ffmpeg(&mut child, Duration::from_secs(5)).is_ok_and(|status| status.success())
+        if wait_for_process(&mut child, Duration::from_secs(5)).is_ok_and(|status| status.success())
         {
             return Ok(encoder);
         }

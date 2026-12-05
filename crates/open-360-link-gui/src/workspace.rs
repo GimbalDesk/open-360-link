@@ -2,7 +2,7 @@ use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, StrokeKind
 use open_360_link_protocol::{CameraModel, DiscoveredCamera, VideoMode};
 
 use crate::right_panel::render_right_settings_panel;
-use crate::state::{recording_microphone_supported, UiMode};
+use crate::state::UiMode;
 use crate::theme::InsTheme;
 use crate::transport::DeviceSelection;
 use crate::video_engine::{CaptureStatus, HevcAvailability, MicrophoneStatus, RecordingCodec};
@@ -348,13 +348,10 @@ impl Insta360App {
     }
 
     pub(super) fn render_microphone_status(&mut self, ui: &mut Ui, theme: &InsTheme) {
-        let supported = recording_microphone_supported();
         let enabled = self.state.recording_microphone;
         let recording = self.state.is_recording;
-        let clickable = supported && !recording && !self.state.preparing_recording;
-        let status = if !supported {
-            MicrophoneStatus::Unavailable("Recording audio is available on macOS.".into())
-        } else if enabled || recording {
+        let clickable = !recording && !self.state.preparing_recording;
+        let status = if enabled || recording {
             self.video_engine.microphone_status()
         } else {
             MicrophoneStatus::Off
@@ -816,10 +813,7 @@ impl Insta360App {
                 HevcAvailability::Available => {}
             }
         }
-        if self.state.recording_microphone
-            && recording_microphone_supported()
-            && !self.video_engine.prepare_recording_microphone(ctx)
-        {
+        if self.state.recording_microphone && !self.video_engine.prepare_recording_microphone(ctx) {
             return;
         }
         self.state.preparing_recording = false;
@@ -892,10 +886,10 @@ mod tests {
             };
             let mut output = ctx.run_ui(input, |ui| app.render_workspace(ui, &theme));
             output.textures_delta.clear();
-            let expected = match (recording_microphone_supported(), enabled) {
-                (true, true) => "Microphone enabled for recording",
-                (true, false) => "Microphone off",
-                (false, _) => "Microphone unavailable",
+            let expected = if enabled {
+                "Microphone enabled for recording"
+            } else {
+                "Microphone off"
             };
             let tree = output.platform_output.accesskit_update.unwrap();
             let mic = tree
@@ -917,11 +911,10 @@ mod tests {
                         && points[1].x - points[0].x > 14.
                         && points[1].y - points[0].y > 14.)
             });
-            assert_eq!(crossed, !enabled || !recording_microphone_supported());
+            assert_eq!(crossed, !enabled);
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn microphone_level_rises_gradually_inside_the_icon() {
         let ctx = egui::Context::default();

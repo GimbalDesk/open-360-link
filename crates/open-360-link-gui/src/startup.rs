@@ -643,20 +643,15 @@ mod tests {
             let (mut app, camera, devices) = connected_fixture();
             app.state.recording_codec = Some(RecordingCodec::load_from(&pref_file));
             app.state.recording_dir = directory.path().join("recordings");
-            app.state.recording_microphone = cfg!(target_os = "macos");
+            app.state.recording_microphone = true;
             app.video_engine
                 .recording_fixture_frame(100, Duration::ZERO);
             assert_eq!(app.video_engine.microphone_status(), MicrophoneStatus::Off);
-            if app.state.recording_microphone {
-                app.toggle_recording(&ctx);
-                assert!(app.state.preparing_recording);
-                assert!(!app.state.is_recording);
-            }
+            app.toggle_recording(&ctx);
+            assert!(app.state.preparing_recording);
+            assert!(!app.state.is_recording);
             app.video_engine
                 .recording_fixture_microphone(denied.then_some("Microphone permission denied."));
-            if !app.state.recording_microphone {
-                app.toggle_recording(&ctx);
-            }
             wait_for_recording_setup(&mut app, &ctx);
             assert!(app.state.is_recording, "{:?}", app.state.toast_message);
             assert!(match app.video_engine.microphone_status() {

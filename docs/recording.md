@@ -38,7 +38,7 @@ cargo test --locked --workspace
 cargo test --locked -p open-360-link-gui refreshing_during_recording_keeps_a_decodable_video -- --ignored --nocapture
 ```
 
-From a source checkout on Linux, use the fixture launcher to check PCM data from the default and manually selected inputs, and to check what happens when the audio server moves the stream. Install the server and client tools for the backend you want to test. The launcher creates an isolated audio server and two synthetic inputs.
+From a source checkout on Linux, use the fixture launcher to check PCM data from the default and manually selected inputs. The fixture verifies that PulseAudio capture drops the audio track after a stream move and that PipeWire keeps the pinned stream on the selected input. Install the server and client tools for the backend you want to test. The launcher creates an isolated audio server and two synthetic inputs.
 
 ```sh
 bash scripts/ci/test-linux-microphone.sh pulseaudio

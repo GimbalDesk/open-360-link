@@ -304,6 +304,13 @@ mod tests {
             .unwrap()
     }
 
+    fn assert_saved_pcm(capture: MicrophoneCapture) {
+        let output = capture.stop();
+        assert!(output.warning.is_none(), "{:?}", output.warning);
+        let track = output.track.unwrap();
+        assert!(track.file.as_file().metadata().unwrap().len() >= u64::from(SAMPLE_RATE) / 50 * 2);
+    }
+
     #[test]
     #[ignore = "requires a PulseAudio server with open360_default and open360_manual synthetic sources"]
     fn linux_microphone_captures_the_selected_pulse_input() {
@@ -344,23 +351,49 @@ mod tests {
                 .find(|stream| stream["properties"]["application.name"] == "Open 360 Link")
                 .unwrap();
             assert_eq!(stream["source"].as_u64(), Some(source_index));
-            (capture, stream["index"].as_u64().unwrap())
+            (capture, stream["index"].as_u64().unwrap(), source_index)
         };
 
         for input in [&default, &selected] {
-            let (capture, _) = start(input);
-            let output = capture.stop();
-            assert!(output.warning.is_none(), "{:?}", output.warning);
-            let track = output.track.unwrap();
-            assert!(track.file.as_file().metadata().unwrap().len() >= u64::from(SAMPLE_RATE) / 50 * 2);
+            let (capture, _, _) = start(input);
+            assert_saved_pcm(capture);
         }
 
-        let (capture, stream) = start(&selected);
-        command_output(
-            "pactl",
-            &["move-source-output", &stream.to_string(), "open360_default"],
-        )
-        .unwrap();
+        let info: Value =
+            serde_json::from_str(&command_output("pactl", &["-f", "json", "info"]).unwrap())
+                .unwrap();
+        let pipewire = info["server_name"]
+            .as_str()
+            .unwrap()
+            .contains(" (on PipeWire ");
+        let (capture, stream, source) = start(&selected);
+        let moved = Command::new("pactl")
+            .args(["move-source-output", &stream.to_string(), "open360_default"])
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&moved.stderr);
+        if pipewire {
+            // PipeWire rejects a move of a node with node.dont-reconnect=true.
+            assert!(!moved.status.success(), "PipeWire moved a pinned stream");
+            assert!(
+                error.contains("Invalid argument"),
+                "Unexpected move error: {error}"
+            );
+            let stream = pulse_list("source-outputs")
+                .into_iter()
+                .find(|entry| entry["index"].as_u64() == Some(stream))
+                .expect("PipeWire closed the pinned stream");
+            assert_eq!(stream["source"].as_u64(), Some(source));
+            assert!(matches!(capture.status(), MicrophoneStatus::Active(_)));
+            assert_saved_pcm(capture);
+            return;
+        }
+
+        assert!(
+            moved.status.success(),
+            "PulseAudio could not move the stream: {error}"
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
         while !matches!(capture.status(), MicrophoneStatus::Unavailable(_)) {
             assert!(

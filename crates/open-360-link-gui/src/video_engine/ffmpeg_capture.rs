@@ -113,39 +113,66 @@ pub(super) fn devices() -> Vec<CaptureDevice> {
 }
 
 #[cfg(any(test, target_os = "windows"))]
-fn directshow_devices(list: &str) -> Vec<CaptureDevice> {
+fn directshow_devices(
+    list: &str,
+    address_for: impl Fn(&str) -> Option<(u8, u8)>,
+) -> Result<Vec<CaptureDevice>, String> {
     let mut result = Vec::new();
     let mut video = false;
     for line in list.lines() {
         if line.contains("Alternative name") {
-            if video {
-                if let Some(input) = line.split('"').nth(1) {
-                    let path = input.to_ascii_lowercase();
-                    let parse =
-                        |tag: &str| u16::from_str_radix(path.split_once(tag)?.1.get(..4)?, 16).ok();
-                    if path.starts_with("@device_pnp_") && path.contains("usb#") {
-                        if let (Some(vid), Some(pid)) = (parse("vid_"), parse("pid_")) {
-                            result.push(CaptureDevice {
-                                input: input.into(),
-                                vid,
-                                pid,
-                                address: None,
-                            });
-                        }
-                    }
-                }
+            let is_video = std::mem::take(&mut video);
+            let Some(input) = line.split('"').nth(1).filter(|_| is_video) else {
+                continue;
+            };
+            let path = input.to_ascii_lowercase();
+            if !path.starts_with("@device_pnp_") || !path.contains("usb#") {
+                continue;
             }
-            video = false;
+            let parse = |tag: &str| u16::from_str_radix(path.split_once(tag)?.1.get(..4)?, 16).ok();
+            let (Some(vid), Some(pid)) = (parse("vid_"), parse("pid_")) else {
+                continue;
+            };
+            if open_360_link_protocol::is_insta360_link_device(vid, pid) {
+                result.push(CaptureDevice {
+                    input: input.into(),
+                    vid,
+                    pid,
+                    address: address_for(input),
+                });
+            }
         } else if line.contains('"') {
             video = line.trim_end().ends_with("(video)");
         }
     }
-    result
+    // FFmpeg deliberately returns a non-success status after listing devices.
+    if !result.is_empty() {
+        return Ok(result);
+    }
+    if let Some(detail) = list.lines().find(|line| {
+        let line = line.to_ascii_lowercase();
+        line.contains("unknown input format") || line.contains("unrecognized option")
+    }) {
+        return Err(format!(
+            "Install FFmpeg 5.1 or later with DirectShow support and add it to PATH. {detail}"
+        ));
+    }
+    let detail = list.lines().find(|line| {
+        line.contains("Could not enumerate video devices")
+            || line.contains("Could not enumerate system devices")
+            || line.contains("Could not create capture graph")
+    });
+    let mut message = "DirectShow did not list the selected Link. In Windows Settings → Privacy & security → Camera, allow desktop apps to access the camera, then refresh.".to_owned();
+    if let Some(detail) = detail {
+        message.push(' ');
+        message.push_str(detail);
+    }
+    Err(message)
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn devices() -> Vec<CaptureDevice> {
-    ffmpeg_command()
+pub(super) fn devices() -> Result<Vec<CaptureDevice>, String> {
+    let output = ffmpeg_command()
         .args([
             "-hide_banner",
             "-f",
@@ -156,8 +183,13 @@ pub(super) fn devices() -> Vec<CaptureDevice> {
             "dummy",
         ])
         .output()
-        .map(|out| directshow_devices(&String::from_utf8_lossy(&out.stderr)))
-        .unwrap_or_default()
+        .map_err(|error| {
+            format!("Could not start FFmpeg for the preview. Install FFmpeg 5.1 or later with DirectShow support and add it to PATH. {error}")
+        })?;
+    let cameras = open_360_link_protocol::transport::windows_camera_addresses();
+    directshow_devices(&String::from_utf8_lossy(&output.stderr), |input| {
+        super::windows_device::camera_address(input, &cameras)
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -186,6 +218,53 @@ fn frame_header(reader: &mut impl BufRead) -> Result<(usize, usize), String> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+fn fallback_modes(
+    requested: Format,
+    advertised: Vec<crate::formats::CaptureFormat>,
+) -> Vec<Format> {
+    let score = |mode: &Format| {
+        let spatial = (mode.width as f64 / requested.width as f64).log2().abs()
+            + (mode.height as f64 / requested.height as f64).log2().abs();
+        spatial * 1000. + f64::from(mode.fps.abs_diff(requested.fps))
+    };
+    let nearest = advertised
+        .into_iter()
+        .filter(|mode| {
+            (1..=8192).contains(&mode.width)
+                && (1..=8192).contains(&mode.height)
+                && (1..=120).contains(&mode.fps)
+                && mode.is_vertical() == (requested.height > requested.width)
+        })
+        .map(|mode| Format {
+            width: mode.width as usize,
+            height: mode.height as usize,
+            fps: mode.fps,
+        })
+        .filter(|mode| *mode != requested)
+        .min_by(|a, b| score(a).total_cmp(&score(b)));
+    let mut modes: Vec<_> = nearest.into_iter().collect();
+    let mut add = |mode| {
+        if !modes.contains(&mode) {
+            modes.push(mode);
+        }
+    };
+    if requested.fps > 30 {
+        add(Format {
+            fps: 30,
+            ..requested
+        });
+    }
+    if requested.width > requested.height && (requested.width, requested.height) != (1280, 720) {
+        add(Format {
+            width: 1280,
+            height: 720,
+            fps: 30,
+        });
+    }
+    modes
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(super) fn run(
     device: &CaptureDevice,
     requested: Format,
@@ -195,20 +274,19 @@ pub(super) fn run(
     let input = &open_node(device, true)?;
     #[cfg(target_os = "windows")]
     let input = device;
-    let mut modes = vec![requested];
-    if requested.fps > 30 {
-        modes.push(Format {
-            fps: 30,
-            ..requested
-        });
-    }
-    if requested.width > requested.height && (requested.width, requested.height) != (1280, 720) {
-        modes.push(Format {
-            width: 1280,
-            height: 720,
-            fps: 30,
-        });
-    }
+    let modes = std::iter::once(requested).chain(
+        std::iter::once_with(|| {
+            if stream.stopped() {
+                return Vec::new();
+            }
+            #[cfg(target_os = "linux")]
+            let advertised = v4l2_input::formats(input);
+            #[cfg(target_os = "windows")]
+            let advertised = directshow_formats::formats(input);
+            fallback_modes(requested, advertised)
+        })
+        .flatten(),
+    );
     let mut error = "No supported capture mode was available.".to_owned();
     for mode in modes {
         for (pixel, rate) in capture_options(input, mode) {
@@ -226,7 +304,11 @@ pub(super) fn run(
             }
         }
     }
-    Err(error)
+    if stream.stopped() {
+        Ok(())
+    } else {
+        Err(error)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -370,7 +452,7 @@ mod tests {
             pid,
             address,
         };
-        engine.set_capture_devices(vec![
+        engine.set_capture_devices(Ok(vec![
             make("Mac camera", 0x9999, None),
             make(
                 "Link A",
@@ -382,24 +464,41 @@ mod tests {
                 a.product_id,
                 Some((b.bus_number, b.device_address)),
             ),
-        ]);
+        ]));
         let connected = vec![a.clone(), b.clone()];
         assert_eq!(engine.capture_device_for(&a, &connected), Some("Link A"));
         assert_eq!(engine.capture_device_for(&b, &connected), Some("Link B"));
         assert!(engine.capture_device_for(&a, &[]).is_none());
-        let windows_input = "@device_pnp_usb#vid_2e1a&pid_4c01#xyz";
+        const FIRST: &str = r"@device_pnp_\\?\usb#vid_2e1a&pid_4c01&mi_00#first#{video}\global";
+        const SECOND: &str = r"@device_pnp_\\?\usb#vid_2e1a&pid_4c01&mi_00#second#{video}\global";
         let listing = r#"[dshow @ 1] "OBS Camera" (video)
 [dshow @ 1]   Alternative name "@device_sw_virtual"
 [dshow @ 1] "Insta360 Link" (video)
-[dshow @ 1]   Alternative name "@device_pnp_usb#vid_2e1a&pid_4c01#xyz"
+[dshow @ 1]   Alternative name "@device_pnp_\\?\usb#vid_2e1a&pid_4c01&mi_00#second#{video}\global"
+[dshow @ 1] "Insta360 Link" (video)
+[dshow @ 1]   Alternative name "@device_pnp_\\?\usb#vid_2e1a&pid_4c01&mi_00#first#{video}\global"
 [dshow @ 1] "Insta360 Link" (audio)
 [dshow @ 1]   Alternative name "@device_pnp_usb#vid_2e1a&pid_4c01#mic""#;
-        engine.set_capture_devices(directshow_devices(listing));
-        assert!(engine.capture_device_for(&a, &connected).is_none());
-        assert_eq!(
-            engine.capture_device_for(&a, &[a.clone()]),
-            Some(windows_input)
-        );
-    }
+        engine.set_capture_devices(directshow_devices(listing, |input| match input {
+            FIRST => Some((a.bus_number, a.device_address)),
+            SECOND => Some((b.bus_number, b.device_address)),
+            _ => panic!("unexpected DirectShow input: {input}"),
+        }));
+        assert_eq!(engine.capture_device_for(&a, &connected), Some(FIRST));
+        assert_eq!(engine.capture_device_for(&b, &connected), Some(SECOND));
 
+        engine.set_capture_devices(directshow_devices(listing, |input| {
+            (input == FIRST).then_some((a.bus_number, a.device_address))
+        }));
+        assert_eq!(engine.capture_device_for(&a, &connected), Some(FIRST));
+        assert!(engine.capture_device_for(&b, &connected).is_none());
+
+        engine.set_capture_devices(directshow_devices(listing, |_| None));
+        assert!(engine.capture_device_for(&a, &connected).is_none());
+
+        let listing = r#"[dshow @ 1] "Insta360 Link" (video)
+[dshow @ 1]   Alternative name "@device_pnp_\\?\usb#vid_2e1a&pid_4c01&mi_00#first#{video}\global""#;
+        engine.set_capture_devices(directshow_devices(listing, |_| None));
+        assert_eq!(engine.capture_device_for(&a, &[a.clone()]), Some(FIRST));
+    }
 }

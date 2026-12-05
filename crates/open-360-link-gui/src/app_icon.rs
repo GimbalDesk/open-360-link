@@ -2,6 +2,69 @@ use serde::{Deserialize, Serialize};
 
 use crate::preference_file::LocalPreference;
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum WindowBackend {
+    X11(u32),
+    Wayland,
+}
+
+#[cfg(target_os = "linux")]
+fn backend_id() -> egui::Id {
+    egui::Id::unique("linux-window-backend")
+}
+
+pub(crate) fn init_window_chrome(cc: &eframe::CreationContext<'_>) {
+    #[cfg(target_os = "linux")]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let backend = cc
+            .window_handle()
+            .ok()
+            .and_then(|handle| match handle.as_raw() {
+                RawWindowHandle::Wayland(_) => Some(WindowBackend::Wayland),
+                RawWindowHandle::Xcb(handle) => Some(WindowBackend::X11(handle.window.get())),
+                RawWindowHandle::Xlib(handle) => {
+                    u32::try_from(handle.window).ok().map(WindowBackend::X11)
+                }
+                _ => None,
+            });
+        if let Some(backend) = backend {
+            cc.egui_ctx
+                .data_mut(|data| data.insert_temp(backend_id(), backend));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cc;
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn use_wayland_window_fixture(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(backend_id(), WindowBackend::Wayland));
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn x11_window(ctx: &egui::Context) -> Option<u32> {
+    match ctx.data(|data| data.get_temp(backend_id())) {
+        Some(WindowBackend::X11(window)) => Some(window),
+        _ => None,
+    }
+}
+
+pub(crate) fn supports_window_chrome(ctx: &egui::Context) -> bool {
+    #[cfg(target_os = "linux")]
+    return !matches!(
+        ctx.data(|data| data.get_temp(backend_id())),
+        Some(WindowBackend::Wayland)
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ctx;
+        true
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppIcon {

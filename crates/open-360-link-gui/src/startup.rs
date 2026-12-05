@@ -34,7 +34,11 @@ struct Session {
 
 enum Event {
     SelectionLost(Vec<DiscoveredCamera>),
-    Devices(Vec<DiscoveredCamera>, DiscoveredCamera, Vec<CaptureDevice>),
+    Devices(
+        Vec<DiscoveredCamera>,
+        DiscoveredCamera,
+        Result<Vec<CaptureDevice>, String>,
+    ),
     Finished(Result<Option<Session>, String>),
 }
 
@@ -446,7 +450,7 @@ mod tests {
             job.send(Event::Devices(
                 vec![camera.camera_info().clone()],
                 camera.camera_info().clone(),
-                vec![],
+                Ok(vec![]),
             ));
             after_open.recv_timeout(TEST_LIMIT).unwrap();
             read_session(GuiTransport::Mock(camera), job).map(Some)
@@ -501,6 +505,25 @@ mod tests {
     }
 
     #[test]
+    fn preview_discovery_failure_keeps_camera_controls_and_explains_the_error() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        let camera = MockCameraTransport::new(CameraModel::Link);
+        const ERROR: &str = "Install FFmpeg with DirectShow support.";
+        app.startup.spawn(&ctx, TEST_LIMIT, move |job| {
+            let info = camera.camera_info().clone();
+            job.send(Event::Devices(vec![info.clone()], info, Err(ERROR.into())));
+            read_session(GuiTransport::Mock(camera), job).map(Some)
+        });
+        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+        let frame = paint(&mut app, &ctx, None);
+        assert!(app.has_camera_controls());
+        assert!(has_text(&frame, "Preview unavailable"));
+        assert!(has_text(&frame, ERROR));
+    }
+
+    #[test]
     fn timeout_can_retry_with_a_stuck_driver_and_a_late_result_cannot_replace_the_selection() {
         let ctx = Context::default();
         crate::theme::configure(&ctx);
@@ -511,7 +534,7 @@ mod tests {
         app.startup.spawn(&ctx, Duration::ZERO, move |job| {
             first_gate.recv_timeout(TEST_LIMIT).unwrap();
             let info = late_camera.camera_info().clone();
-            job.send(Event::Devices(vec![info.clone()], info, vec![]));
+            job.send(Event::Devices(vec![info.clone()], info, Ok(vec![])));
             read_session(GuiTransport::Mock(late_camera), job).map(Some)
         });
         app.poll_discovery(&ctx);
@@ -595,7 +618,7 @@ mod tests {
             let (finish, gate) = mpsc::channel();
             app.discover_with(&ctx, Some(info.clone()), move |job, preferred, old| {
                 let info = preferred.unwrap();
-                job.send(Event::Devices(vec![info.clone()], info, devices));
+                job.send(Event::Devices(vec![info.clone()], info, Ok(devices)));
                 gate.recv_timeout(TEST_LIMIT).unwrap();
                 read_session(old.expect("refresh must reuse the open interface"), job).map(Some)
             });
@@ -664,7 +687,7 @@ mod tests {
             let info = camera.camera_info().clone();
             app.discover_with(&ctx, Some(info), |job, preferred, old| {
                 let selected = preferred.unwrap();
-                job.send(Event::Devices(vec![selected.clone()], selected, devices));
+                job.send(Event::Devices(vec![selected.clone()], selected, Ok(devices)));
                 read_session(old.unwrap(), job).map(Some)
             });
             wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
@@ -753,28 +776,55 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_hevc_reports_failure_without_disturbing_the_live_preview() {
+    fn unavailable_recording_encoders_report_failure_without_disturbing_the_live_preview() {
         let ctx = Context::default();
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _, _) = connected_fixture();
         app.state.recording_dir = directory.path().to_owned();
-        app.state.recording_codec = Some(RecordingCodec::Hevc);
-        app.video_engine
-            .recording_fixture_frame(100, Duration::ZERO);
+        app.video_engine.recording_fixture_frame(100, Duration::ZERO);
         // The test runner accepts no FFmpeg options, so every encode fails on every platform.
         app.video_engine.set_recording_ffmpeg(|| {
             std::process::Command::new(std::env::current_exe().unwrap())
         });
 
+        for (codec, explanation) in [
+            (RecordingCodec::H264, "libx264 support"),
+            (RecordingCodec::Hevc, "choose H.264"),
+        ] {
+            app.state.recording_codec = Some(codec);
+            for _ in 0..2 {
+                app.toggle_recording(&ctx);
+                assert!(app.state.preparing_recording, "Retry a completed failed probe");
+                wait_for_recording_setup(&mut app, &ctx);
+                assert!(!app.state.is_recording);
+                assert!(
+                    matches!(&app.state.toast_message, Some((text, _, true)) if text.contains("could not encode") && text.contains(explanation))
+                );
+                assert!(app.video_engine.has_live_physical_frame());
+                assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn starting_another_recording_rechecks_a_denied_microphone() {
+        let ctx = Context::default();
+        let (mut app, _, _) = connected_fixture();
+        app.state.recording_microphone = true;
+        let directory = tempfile::tempdir().unwrap();
+        app.state.recording_dir = directory.path().to_owned();
+        app.video_engine.set_recording_ffmpeg(|| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+        });
+        app.video_engine.set_h264_probe_fixture();
+        app.video_engine.set_microphone_permission_failure_fixture();
+        assert!(matches!(app.video_engine.microphone_status(), MicrophoneStatus::Unavailable(_)));
+
         app.toggle_recording(&ctx);
+
         assert!(app.state.preparing_recording);
-        wait_for_recording_setup(&mut app, &ctx);
         assert!(!app.state.is_recording);
-        assert!(
-            matches!(&app.state.toast_message, Some((text, _, true)) if text.contains("could not encode H.265") && text.contains("Choose H.264"))
-        );
-        assert!(app.video_engine.has_live_physical_frame());
-        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+        assert!(matches!(app.video_engine.microphone_status(), MicrophoneStatus::Starting));
     }
 
     #[test]
@@ -787,6 +837,7 @@ mod tests {
         app.state.recording_microphone = false;
         app.video_engine
             .set_recording_ffmpeg(|| std::process::Command::new(std::env::current_exe().unwrap()));
+        app.video_engine.set_h264_probe_fixture();
         app.video_engine.recording_fixture_microphone(None);
         app.toggle_recording(&ctx);
         assert!(app.video_engine.is_recording());
@@ -823,7 +874,7 @@ mod tests {
                 assert_eq!(preferred.as_ref(), Some(target.camera_info()));
                 gate.recv_timeout(TEST_LIMIT).unwrap();
                 let info = preferred.unwrap();
-                job.send(Event::Devices(vec![info.clone()], info, vec![]));
+                job.send(Event::Devices(vec![info.clone()], info, Ok(vec![])));
                 Err("Interface busy".into())
             },
         );

@@ -165,6 +165,17 @@ impl MicrophoneSetup {
     }
 
     pub(super) fn refresh_selected_input(&mut self) {
+        if let Some(permission) = &mut self.permission {
+            permission.poll();
+        }
+        if self
+            .permission
+            .as_ref()
+            .and_then(Background::result)
+            .is_some_and(Result::is_err)
+        {
+            self.permission = None;
+        }
         if let Some(selected) = &mut self.selection {
             if selected
                 .device
@@ -178,6 +189,16 @@ impl MicrophoneSetup {
                 selected.device = None;
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_permission_failure_fixture(&mut self, camera: String) {
+        self.selection = Some(Selection {
+            camera,
+            source: MicrophoneSource::Camera,
+            device: None,
+        });
+        self.permission = Some(Background::Done(Err("Microphone permission denied.".into())));
     }
 
     #[cfg(test)]

@@ -102,6 +102,21 @@ fn usb_bus_number(device: &nusb::DeviceInfo) -> Option<u8> {
         .then_some(bus as u8)
 }
 
+/// Maps physical Windows PnP instances to the USB identity used by camera discovery.
+#[cfg(target_os = "windows")]
+pub fn windows_camera_addresses() -> Vec<(std::ffi::OsString, (u8, u8))> {
+    nusb::list_devices()
+        .wait()
+        .into_iter()
+        .flatten()
+        .filter(|device| is_insta360_link_device(device.vendor_id(), device.product_id()))
+        .filter_map(|device| {
+            let address = (usb_bus_number(&device)?, device.device_address());
+            Some((device.instance_id().to_owned(), address))
+        })
+        .collect()
+}
+
 /// Enumerates all connected Insta360 Link family cameras across Linux, Windows, and macOS using `nusb`.
 pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError> {
     let devices = nusb::list_devices()
@@ -434,7 +449,13 @@ impl NusbTransport {
             })
             .ok_or(TransportError::DeviceNotFound)?;
 
-        let device = dev_info.open().wait().ok();
+        let device = dev_info.open().wait();
+        #[cfg(target_os = "windows")]
+        let device = Some(device.map_err(|error| {
+            TransportError::Usb(format!("Could not open Windows camera controls: {error}"))
+        })?);
+        #[cfg(not(target_os = "windows"))]
+        let device = device.ok();
         if let Some(ref dev) = device {
             if let Ok(cfg) = dev.active_configuration() {
                 let raw: &[u8] = cfg.descriptors().as_bytes();
@@ -447,7 +468,19 @@ impl NusbTransport {
         // live webcam video capture and UVC/XU control transfers operate simultaneously.
         let interface = device
             .as_ref()
-            .and_then(|d| d.claim_interface(info.unit_ids.control_interface).wait().ok());
+            .map(|d| d.claim_interface(info.unit_ids.control_interface).wait())
+            .transpose();
+        #[cfg(target_os = "windows")]
+        let interface = interface.map_err(|error| {
+            TransportError::Usb(format!(
+                "Could not claim camera VideoControl interface {}: {error}. Windows camera \
+                 controls require a WinUSB-compatible control interface. DirectShow preview \
+                 uses the Windows video driver.",
+                info.unit_ids.control_interface,
+            ))
+        })?;
+        #[cfg(not(target_os = "windows"))]
+        let interface = interface.ok().flatten();
 
         #[cfg(target_os = "linux")]
         let linux_device = LinuxUsbDevice::from(&dev_info);
@@ -469,7 +502,7 @@ impl NusbTransport {
             ));
         }
 
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         if device.is_none() {
             return Err(TransportError::Usb(
                 "Could not open USB device".to_string(),
@@ -584,13 +617,7 @@ impl UvcControlTransport for NusbTransport {
                         4 => i32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]),
                         _ => 0,
                     };
-                    if linux_v4l2_set_ctrl(v4l, cid, val).is_ok() {
-                        return Ok(());
-                    }
-                    if cid == V4L2_CID_POWER_LINE_FREQUENCY && val == 3 {
-                        return linux_v4l2_set_ctrl(v4l, cid, 2);
-                    }
-                    Err(TransportError::Usb("V4L2 set_ctrl failed".to_string()))
+                    linux_v4l2_set_ctrl(v4l, cid, val)
                 } else {
                     Err(TransportError::Usb("unmapped V4L2 control".to_string()))
                 }

@@ -5,7 +5,7 @@ use super::{
 use egui::Context;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{mpsc, Arc, Mutex},
@@ -14,6 +14,7 @@ use std::{
 };
 
 const NANOS_PER_SECOND: u128 = Duration::from_secs(1).as_nanos();
+const ENCODER_LOG: &str = "encoder.log";
 
 pub(super) struct RecordingInput {
     sender: mpsc::SyncSender<Arc<Frame>>,
@@ -104,11 +105,17 @@ impl Recording {
             .map_err(|e| format!("Failed to create video directory: {e}"))?;
         let staging = tempfile::tempdir_in(directory)
             .map_err(|e| format!("Could not prepare the recording directory: {e}"))?;
+        let log = fs::File::create(staging.path().join(ENCODER_LOG))
+            .map_err(|error| format!("Could not prepare the FFmpeg log: {error}"))?;
         let mut process = recording_command(ffmpeg(), first.mode, encoder)
             .arg(staging.path().join("video.mp4"))
             .stdin(Stdio::piped())
+            .stderr(log)
             .spawn()
-            .map_err(|e| format!("Failed to spawn ffmpeg recorder: {e}"))?;
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => format!("FFmpeg was not found. {}", codec.requirement()),
+                _ => format!("Could not start the FFmpeg recorder: {error}"),
+            })?;
         let stdin = process.stdin.take().expect("FFmpeg stdin was piped");
 
         let started_at = Instant::now();
@@ -159,10 +166,17 @@ impl Recording {
             .map_err(|e| e.to_string())?;
         let written = self.writer.join();
         if !status.success() {
-            return Err(match self.codec {
-                RecordingCodec::H264 => "FFmpeg could not finish the recording.",
-                RecordingCodec::Hevc => "FFmpeg could not finish the H.265 recording. You can choose H.264 in App settings.",
-            }.into());
+            let mut diagnostic = Vec::new();
+            if let Ok(log) = fs::File::open(self.staging.path().join(ENCODER_LOG)) {
+                let _ = log.take(4096).read_to_end(&mut diagnostic);
+            }
+            let diagnostic = String::from_utf8_lossy(&diagnostic);
+            let detail = diagnostic.lines().find(|line| !line.trim().is_empty());
+            let message = format!("FFmpeg could not finish the recording. {}", self.codec.requirement());
+            return Err(match detail {
+                Some(detail) => format!("{message} {detail}"),
+                None => message,
+            });
         }
         written
             .map_err(|_| "Recording writer stopped.".to_string())?

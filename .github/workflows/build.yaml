@@ -156,6 +156,26 @@ jobs:
         if: env.TARGET == steps.host.outputs.target
         run: cargo test --locked --release --workspace --target "$TARGET"
 
+      - name: Install recording test tools
+        if: env.TARGET == steps.host.outputs.target
+        run: bash scripts/ci/install-recording-test-tools.sh
+
+      - name: Verify synthetic H.264 and HEVC recording
+        if: env.TARGET == steps.host.outputs.target
+        run: cargo test --locked --release --target "$TARGET" -p open-360-link-gui refreshing_during_recording_keeps_a_decodable_video -- --ignored --nocapture
+
+      - name: Verify microphone routing with PulseAudio
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/test-linux-microphone.sh pulseaudio --release --target "$TARGET"
+
+      - name: Install PipeWire audio server and session manager
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y pipewire-pulse wireplumber dbus-daemon
+
+      - name: Verify microphone routing with PipeWire
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/test-linux-microphone.sh pipewire --release --target "$TARGET"
+
       - name: Cross-compile the Apple Silicon workspace tests on Intel
         if: matrix.os == 'macos-15' && runner.arch == 'X64'
         run: cargo test --locked --release --workspace --target "$TARGET" --no-run

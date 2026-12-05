@@ -322,38 +322,40 @@ mod tests {
             resolve_microphone(&MicrophoneSource::Manual("open360_missing".into()), None).is_err()
         );
 
-        let selected_index = pulse_list("sources")
-            .into_iter()
-            .find(|source| source["name"] == selected.uid)
-            .unwrap()["index"]
-            .as_u64()
-            .unwrap();
-        let start = || {
-            let capture = MicrophoneCapture::start(selected.clone());
+        let start = |input: &MicrophoneDevice| {
+            let source_index = pulse_list("sources")
+                .into_iter()
+                .find(|source| source["name"] == input.uid)
+                .unwrap()["index"]
+                .as_u64()
+                .unwrap();
+            let capture = MicrophoneCapture::start(input.clone());
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
                 match capture.status() {
                     MicrophoneStatus::Active(_) => break,
                     MicrophoneStatus::Unavailable(reason) => panic!("{reason}"),
                     _ if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-                    _ => panic!("Synthetic microphone did not start in time"),
+                    _ => panic!("Synthetic microphone {} did not start in time", input.uid),
                 }
             }
             let stream = pulse_list("source-outputs")
                 .into_iter()
                 .find(|stream| stream["properties"]["application.name"] == "Open 360 Link")
                 .unwrap();
-            assert_eq!(stream["source"].as_u64(), Some(selected_index));
+            assert_eq!(stream["source"].as_u64(), Some(source_index));
             (capture, stream["index"].as_u64().unwrap())
         };
 
-        let (capture, _) = start();
-        let output = capture.stop();
-        assert!(output.warning.is_none(), "{:?}", output.warning);
-        let track = output.track.unwrap();
-        assert!(track.file.as_file().metadata().unwrap().len() >= u64::from(SAMPLE_RATE) / 50 * 2);
+        for input in [&default, &selected] {
+            let (capture, _) = start(input);
+            let output = capture.stop();
+            assert!(output.warning.is_none(), "{:?}", output.warning);
+            let track = output.track.unwrap();
+            assert!(track.file.as_file().metadata().unwrap().len() >= u64::from(SAMPLE_RATE) / 50 * 2);
+        }
 
-        let (capture, stream) = start();
+        let (capture, stream) = start(&selected);
         command_output(
             "pactl",
             &["move-source-output", &stream.to_string(), "open360_default"],

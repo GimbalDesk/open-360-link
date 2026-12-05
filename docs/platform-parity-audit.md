@@ -4,6 +4,12 @@ Audited `origin/master` at [`18c77e7d70455ec8c77aae7508307acf6db0b170`](https://
 
 Shared recording behavior passed on macOS with synthetic video and audio. All five native CI targets ran the camera-free suite. The most consequential gaps before shipping the merged feature are the Homebrew HEAD microphone permission metadata, Windows camera controls with stock drivers, and Windows preview selection with two identical cameras. Live microphone routing still needs a hardware pass on all three platforms.
 
+## Follow-up on the audit branch
+
+The matrix below describes the audited merge. The follow-up adds encoder preflight and recovery, DirectShow camera identity and preview diagnostics, Linux anti-flicker error handling, REST and WebSocket errors, Windows and X11 background shortcuts, and Wayland capability feedback. It also adds native CI fixtures for MP4 and Linux audio routing, and ships the documentation with the archives. The Homebrew bundle permission fix is tracked in the [tap branch](https://github.com/GimbalDesk/homebrew-tap/compare/master...fix/platform-parity).
+
+The controller changes passed the local macOS arm64 workspace and synthetic MP4 suites. Windows x64 MSVC and Linux arm64 passed workspace cross-checks. Stock Windows UVC control, native Windows and X11 registration, and physical audio routing still need the hardware checks below. Wayland uses focused shortcuts. Windows and Linux continue to use software HEVC until hardware encode performance and compatibility can be measured.
+
 ## Feature matrix
 
 **R** = runtime-verified for the named fixture or package smoke, **C** = compile-verified, **S** = source-only, **U** = unverified on an actual device, OS service, or desktop, and **—** = unavailable in that product or platform. A fixture result covers only the behavior named. All physical camera and audio paths are marked separately from shared behavior. Model and firmware capability limits apply on all three OSes. The advertised models are Link, Link 2, Link 2C, and Link 2 Pro. The built-in simulators cover Link, Link 2, and Link 2C. [Hardware matrix](../README.md#supported-hardware)

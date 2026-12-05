@@ -92,8 +92,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
         });
     });
     ui.add_space(4.0);
-    #[cfg(target_os = "macos")]
-    {
+    if crate::global_hotkeys::supports_background(ui.ctx()) {
         let mut enabled = state.shortcut_bindings.background_enabled();
         let changed = ui
             .scope(|ui| {
@@ -110,9 +109,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
             bindings.set_background_enabled(enabled);
             save_shortcuts(ui.ctx(), state, bindings, None);
         }
+    } else {
+        ui.label(
+            RichText::new("Shortcuts work while Open 360 Link is focused on this desktop.")
+                .color(theme.text02),
+        );
     }
-    #[cfg(not(target_os = "macos"))]
-    ui.label(RichText::new("Shortcuts work while Open 360 Link is focused.").color(theme.text02));
     notice(ui, None);
     ui.add_space(10.0);
 

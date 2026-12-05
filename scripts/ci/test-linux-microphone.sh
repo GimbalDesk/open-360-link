@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+backend=${1:?Specify pulseaudio or pipewire}
+shift
+if [[ "$backend" == pipewire ]]; then
+  # WirePlumber needs a session bus, separate from the desktop or runner session.
+  exec dbus-run-session -- bash "$0" pipewire-session "$@"
+fi
+
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR=$(mktemp -d)
+export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+pids=()
+cleanup() {
+  status=$?
+  if (( status != 0 )); then
+    cat "$XDG_RUNTIME_DIR"/*.log >&2 || true
+  fi
+  if (( ${#pids[@]} )); then
+    kill "${pids[@]}" 2>/dev/null || true
+    wait "${pids[@]}" 2>/dev/null || true
+  fi
+  rm -rf "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+
+case "$backend" in
+  pulseaudio)
+    mkdir -p "$XDG_RUNTIME_DIR/pulse"
+    pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 \
+      -L "module-native-protocol-unix socket=$XDG_RUNTIME_DIR/pulse/native" > "$XDG_RUNTIME_DIR/pulse.log" 2>&1 &
+    pids+=("$!")
+    ;;
+  pipewire-session)
+    pipewire > "$XDG_RUNTIME_DIR/pipewire.log" 2>&1 &
+    pids+=("$!")
+    wireplumber > "$XDG_RUNTIME_DIR/wireplumber.log" 2>&1 &
+    pids+=("$!")
+    pipewire-pulse > "$XDG_RUNTIME_DIR/pipewire-pulse.log" 2>&1 &
+    pids+=("$!")
+    ;;
+  *) printf 'Unsupported audio backend: %s\n' "$backend" >&2; exit 1 ;;
+esac
+
+for (( attempt = 0; attempt < 50; attempt++ )); do
+  if pactl info >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.1
+done
+pactl info
+for input in default manual; do
+  pactl load-module module-null-sink "sink_name=open360_${input}_sink"
+  pactl load-module module-remap-source "master=open360_${input}_sink.monitor" "source_name=open360_$input"
+done
+pactl set-default-source open360_default
+cargo test --locked "$@" -p open-360-link-gui linux_microphone_captures_the_selected_pulse_input -- --ignored --nocapture

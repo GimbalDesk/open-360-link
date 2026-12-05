@@ -164,6 +164,7 @@ impl Insta360App {
 
     fn clear_camera_interaction(&mut self) -> ActiveCameraCommands {
         self.video_engine.invalidate_format_catalog();
+        self.state.preparing_recording = false;
         let active = ActiveCameraCommands {
             moving: self.state.last_ptz_cmd != (0, 0, 0, 0) || self.state.nudge_stop_at.is_some(),
             editing_tracking_zones: self.state.show_pause_track_overlay,
@@ -577,7 +578,12 @@ impl Insta360App {
     fn render_modals(&mut self, ctx: &egui::Context, theme: &InsTheme) {
         if self.state.show_preferences {
             let connected = self.has_camera_controls() && matches!(self.selected_device, DeviceSelection::Usb(_));
-            if settings::show(ctx, &mut self.state, connected, theme) {
+            if settings::show(ctx, &mut self.state, connected, theme, || {
+                (
+                    self.video_engine.hevc_availability(ctx),
+                    self.video_engine.microphone_devices(ctx),
+                )
+            }) {
                 let message = match self.controller.switch_msc_readonly_class() {
                     Ok(()) => "Camera is restarting in USB log mode.".to_owned(),
                     Err(error) => format!("Could not enter USB log mode: {error}"),
@@ -719,10 +725,20 @@ impl eframe::App for Insta360App {
         let target_fps = self.state.format_preset.fps();
         self.video_engine
             .set_capture_format(target_w as usize, target_h as usize, target_fps);
+        self.video_engine.update_preview_microphone(
+            self.state.recording_microphone,
+            &self.state.microphone_source,
+            ctx,
+        );
 
+        self.poll_saved_recording();
         if self.state.is_recording && !self.video_engine.is_recording() {
             self.state.is_recording = false;
             self.state.recording_started = None;
+        }
+        self.poll_recording_preparation(ctx);
+        if self.video_engine.is_saving_recording() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
 
         // Continuous repaint loop matching active capture framerate (16ms for 60fps, 33ms for 30fps)

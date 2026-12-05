@@ -373,7 +373,12 @@ impl Insta360App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{settings::Appearance, theme::InsTheme};
+    use crate::{
+        preference_file::LocalPreference,
+        settings::Appearance,
+        theme::InsTheme,
+        video_engine::{MicrophoneStatus, RecordingCodec},
+    };
     use egui::{
         output::OutputEvent, Event as InputEvent, FullOutput, Key, Modifiers, RawInput, Rect,
     };
@@ -622,37 +627,180 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an FFmpeg installation with libx264"]
+    #[ignore = "requires FFmpeg with libx264 and HEVC encoding support, plus ffprobe"]
     fn refreshing_during_recording_keeps_a_decodable_video() {
         let ctx = Context::default();
+        for (saved_codec, expected_codec, expected_tag, denied) in [
+            (None, "h264", "avc1", false),
+            (Some(RecordingCodec::Hevc), "hevc", "hvc1", false),
+            (Some(RecordingCodec::H264), "h264", "avc1", true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let pref_file = directory.path().join("recording-codec.json");
+            if let Some(codec) = saved_codec {
+                codec.save_to(&pref_file).unwrap();
+            }
+            let (mut app, camera, devices) = connected_fixture();
+            app.state.recording_codec = Some(RecordingCodec::load_from(&pref_file));
+            app.state.recording_dir = directory.path().join("recordings");
+            app.state.recording_microphone = true;
+            app.video_engine
+                .recording_fixture_frame(100, Duration::ZERO);
+            assert_eq!(app.video_engine.microphone_status(), MicrophoneStatus::Off);
+            app.toggle_recording(&ctx);
+            assert!(app.state.preparing_recording);
+            assert!(!app.state.is_recording);
+            app.video_engine
+                .recording_fixture_microphone(denied.then_some("Microphone permission denied."));
+            wait_for_recording_setup(&mut app, &ctx);
+            assert!(app.state.is_recording, "{:?}", app.state.toast_message);
+            assert!(match app.video_engine.microphone_status() {
+                MicrophoneStatus::Unavailable(reason) =>
+                    denied && reason.contains("permission denied"),
+                MicrophoneStatus::Active(level) => !denied && level > 0.0,
+                _ => false,
+            });
+
+            let info = camera.camera_info().clone();
+            app.discover_with(&ctx, Some(info), |job, preferred, old| {
+                let selected = preferred.unwrap();
+                job.send(Event::Devices(vec![selected.clone()], selected, devices));
+                read_session(old.unwrap(), job).map(Some)
+            });
+            wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+            app.poll_discovery(&ctx);
+            assert!(app.video_engine.is_recording());
+            // A capture stall must keep the original duration and audio timeline.
+            app.video_engine
+                .recording_fixture_frame(120, Duration::from_millis(200));
+            app.toggle_recording(&ctx);
+            assert!(!app.video_engine.is_recording());
+            wait_until(|| {
+                app.poll_saved_recording();
+                !app.video_engine.is_saving_recording()
+            });
+            let (toast, _, warning) = app.state.toast_message.as_ref().unwrap();
+            assert!(toast.starts_with("Saved "), "{toast}");
+            assert_eq!(*warning, denied, "{toast}");
+            assert_eq!(toast.contains("Microphone permission denied"), denied);
+
+            let mut recordings = app.state.recording_dir.read_dir().unwrap();
+            let path = recordings.next().unwrap().unwrap().path();
+            assert!(recordings.next().is_none());
+            let probe = std::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-count_frames",
+                    "-show_entries",
+                    "stream=codec_name,codec_tag_string,nb_read_frames:stream_tags=encoder",
+                    "-of",
+                    "default=noprint_wrappers=1",
+                ])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                probe.status.success(),
+                "{}",
+                String::from_utf8_lossy(&probe.stderr)
+            );
+            let metadata = String::from_utf8(probe.stdout).unwrap();
+            eprintln!("{metadata}");
+            assert!(metadata
+                .lines()
+                .any(|line| line == format!("codec_name={expected_codec}")));
+            assert!(metadata
+                .lines()
+                .any(|line| line == format!("codec_tag_string={expected_tag}")));
+            let video_frames = metadata
+                .lines()
+                .find_map(|line| line.strip_prefix("nb_read_frames="))
+                .unwrap()
+                .parse::<u32>()
+                .unwrap();
+            assert!(video_frames >= 7, "{metadata}");
+            assert_eq!(
+                metadata.lines().any(|line| line == "codec_name=aac"),
+                !denied
+            );
+            if !denied {
+                let sound = std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-i"])
+                    .arg(&path)
+                    .args(["-map", "0:a:0", "-f", "s16le", "-"])
+                    .output()
+                    .unwrap();
+                assert!(
+                    sound.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&sound.stderr)
+                );
+                assert!(sound.stdout.chunks_exact(2).any(|bytes| {
+                    i16::from_le_bytes(bytes.try_into().unwrap()).unsigned_abs() > 5_000
+                }));
+            }
+        }
+    }
+
+    fn wait_for_recording_setup(app: &mut Insta360App, ctx: &Context) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while app.state.preparing_recording {
+            assert!(Instant::now() < deadline, "recording setup did not finish");
+            app.poll_recording_preparation(ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn unavailable_hevc_reports_failure_without_disturbing_the_live_preview() {
+        let ctx = Context::default();
         let directory = tempfile::tempdir().unwrap();
-        let (mut app, camera, devices) = connected_fixture();
-        let info = camera.camera_info().clone();
-        let path = app.video_engine.start_recording(directory.path()).unwrap();
-        app.state.is_recording = true;
-        app.discover_with(&ctx, Some(info), |job, preferred, old| {
-            let selected = preferred.unwrap();
-            job.send(Event::Devices(vec![selected.clone()], selected, devices));
-            read_session(old.unwrap(), job).map(Some)
+        let (mut app, _, _) = connected_fixture();
+        app.state.recording_dir = directory.path().to_owned();
+        app.state.recording_codec = Some(RecordingCodec::Hevc);
+        app.video_engine
+            .recording_fixture_frame(100, Duration::ZERO);
+        // The test runner accepts no FFmpeg options, so every encode fails on every platform.
+        app.video_engine.set_recording_ffmpeg(|| {
+            std::process::Command::new(std::env::current_exe().unwrap())
         });
-        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
-        app.poll_discovery(&ctx);
-        assert!(app.video_engine.is_recording());
-        app.video_engine.stop_physical_capture();
-        assert!(!app.video_engine.is_recording());
-        assert_eq!(directory.path().read_dir().unwrap().count(), 1);
-        let frame = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(path)
-            .args(["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
-            .output()
-            .unwrap();
+
+        app.toggle_recording(&ctx);
+        assert!(app.state.preparing_recording);
+        wait_for_recording_setup(&mut app, &ctx);
+        assert!(!app.state.is_recording);
         assert!(
-            frame.status.success(),
-            "{}",
-            String::from_utf8_lossy(&frame.stderr)
+            matches!(&app.state.toast_message, Some((text, _, true)) if text.contains("could not encode H.265") && text.contains("Choose H.264"))
         );
-        assert_eq!(frame.stdout.len(), 16 * 8 * 3);
+        assert!(app.video_engine.has_live_physical_frame());
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn recorder_exit_releases_the_microphone_and_reports_the_error() {
+        let ctx = Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _, _) = connected_fixture();
+        app.state.recording_dir = directory.path().to_owned();
+        app.state.recording_codec = Some(RecordingCodec::H264);
+        app.state.recording_microphone = false;
+        app.video_engine
+            .set_recording_ffmpeg(|| std::process::Command::new(std::env::current_exe().unwrap()));
+        app.video_engine.recording_fixture_microphone(None);
+        app.toggle_recording(&ctx);
+        assert!(app.video_engine.is_recording());
+
+        wait_until(|| {
+            app.poll_saved_recording();
+            !app.video_engine.is_recording() && !app.video_engine.is_saving_recording()
+        });
+        assert_eq!(app.video_engine.microphone_status(), MicrophoneStatus::Off);
+        assert!(
+            matches!(&app.state.toast_message, Some((text, _, true)) if text.contains("could not finish the recording"))
+        );
+        assert!(app.video_engine.has_live_physical_frame());
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]

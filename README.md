@@ -13,7 +13,7 @@ Open the [latest GitHub release](https://github.com/GimbalDesk/open-360-link/rel
 | Windows x64 | `-windows-x86_64.zip` | Right-click the ZIP, choose **Extract All**, then open `open-360-link-gui.exe` inside the extracted folder. |
 | Linux x86-64 or ARM64 | `-linux-x86_64.tar.gz` or `-linux-arm64.tar.gz` | Extract the archive. Open a terminal in the folder containing the executables and run `./open-360-link-gui`. |
 
-For live preview on **Windows and Linux**, install FFmpeg 5.1 or later and make sure `ffmpeg` is on your `PATH`. macOS uses the built-in camera framework for preview. MP4 recording on all three platforms requires FFmpeg with libx264. [Platform notes](#platform-notes)
+For live preview on **Windows and Linux**, install FFmpeg 5.1 or later and make sure `ffmpeg` is on your `PATH`. macOS uses the built-in camera framework for preview. MP4 recording on all three platforms requires FFmpeg and defaults to H.264. [Recording requirements](#mp4-recording)
 
 The Windows and Linux archives include the GUI, CLI, and server. On macOS, the DMG contains the desktop app. The matching macOS `.tar.gz` includes all three executables. Linux binaries are built on Ubuntu 24.04. Distributions with an older glibc can [build from source](#building-from-source).
 
@@ -32,7 +32,7 @@ open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
 
 **Windows — Scoop or WinGet.** Install the controller from the ZIP above. To add FFmpeg, run `scoop install ffmpeg` or `winget install --id Gyan.FFmpeg --exact` in PowerShell.
 
-**Ubuntu — APT.** Install the controller from the Linux archive above. Install FFmpeg with `sudo apt install ffmpeg`.
+**Ubuntu — APT.** Install the controller from the Linux archive above. Install FFmpeg and the microphone client tools with `sudo apt install ffmpeg pulseaudio-utils`.
 
 ## Quickstart
 
@@ -44,6 +44,7 @@ Connect your Link by USB and select **Manual**. Drag a point in the preview to r
 | macOS preview startup | With 16:9 selected, the app requests a supported landscape resolution and frame rate before starting capture. Select 9:16 for portrait. |
 | Framing and presets | Pan, tilt, and zoom beside the preview. Even in a small window, each saved preset has a menu to rename it. Enter saves the new name and Escape cancels. |
 | App settings | Choose your camera at the top of the sidebar. **App settings** stays at the bottom while you scroll through camera controls. On macOS, the icon you choose in **General** appears in the Dock and Command-Tab while the app runs. Finder displays Orbit Lens. |
+| Record video | Use **Record video** below the live preview, then **Stop recording** to save an MP4. Choose the codec and microphone input in **App settings → General**. [Recording guide](docs/recording.md) |
 | Keyboard shortcuts | Change camera shortcuts in **App settings → Controls**. See the [defaults and setup guide](docs/shortcuts.md). |
 
 ### Save a position
@@ -120,7 +121,7 @@ uv run --no-project python scripts/ci/build-macos-app.py
 open "dist/Open 360 Link.app"
 ```
 
-The script builds for the native architecture of your Mac and signs the bundle locally. You can move it to Applications. Live preview uses AVFoundation. For MP4 recording, install FFmpeg with `brew install ffmpeg` or make an FFmpeg build with `libx264` available on your PATH.
+The script builds for the native architecture of your Mac and signs the bundle locally. You can move it to Applications. Live preview uses AVFoundation. For MP4 recording, install FFmpeg with `brew install ffmpeg` or make a compatible FFmpeg build available on your `PATH`. [Recording requirements](#mp4-recording)
 
 To package the app in a drag-to-install disk image, create a virtual environment with `uv` and install the pinned packaging dependencies.
 
@@ -149,7 +150,13 @@ The compiled binaries will be placed in `target/release/`:
 
 For video preview on Linux and Windows, install standard **FFmpeg 5.1 or later** and make sure `ffmpeg` is on your `PATH`. Use a build with V4L2 on Linux or DirectShow on Windows. The preview uses `-fps_mode`, introduced in [FFmpeg 5.1](https://github.com/FFmpeg/FFmpeg/blob/n5.1/fftools/ffmpeg_opt.c#L3859-L3863).
 
-MP4 recording requires FFmpeg with the `libx264` encoder on all platforms.
+### MP4 recording
+
+H.264 is the default on all platforms and requires FFmpeg with `libx264`. To record in H.265, open **App settings → General** and choose **H.265 (HEVC)** under **Recording codec** next to the recording folder. The app remembers your choice and uses it for the next MP4 recording.
+
+On macOS, the app prefers FFmpeg's `hevc_videotoolbox` hardware encoder. It can use `libx265` for software encoding on macOS, Windows, and Linux. If FFmpeg can't encode HEVC on your machine, the option is disabled and the settings explain why.
+
+On macOS, Windows, and Linux, recordings use the selected camera's microphone by default. You can use the system default input, choose another microphone, or turn audio off. Linux microphone capture uses `pactl` and `parec` with PulseAudio or PipeWire's PulseAudio server. [Microphone controls and recording behavior](docs/recording.md)
 
 ### Linux (`V4L2` & `uvcvideo`)
 

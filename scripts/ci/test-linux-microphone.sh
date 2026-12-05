@@ -51,8 +51,14 @@ for (( attempt = 0; attempt < 50; attempt++ )); do
 done
 pactl info
 for input in default manual; do
-  pactl load-module module-null-sink "sink_name=open360_${input}_sink"
-  pactl load-module module-remap-source "master=open360_${input}_sink.monitor" "source_name=open360_$input"
+  if [[ "$backend" == pulseaudio ]]; then
+    # A direct source avoids stalls when the sink monitor is reopened.
+    pactl load-module module-null-source "source_name=open360_$input" \
+      format=s16le rate=48000 channels=1 channel_map=mono max_latency_msec=20
+  else
+    pactl load-module module-null-sink "sink_name=open360_${input}_sink"
+    pactl load-module module-remap-source "master=open360_${input}_sink.monitor" "source_name=open360_$input"
+  fi
 done
 pactl set-default-source open360_default
 cargo test --locked "$@" -p open-360-link-gui linux_microphone_captures_the_selected_pulse_input -- --ignored --nocapture

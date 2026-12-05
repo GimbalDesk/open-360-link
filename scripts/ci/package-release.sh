@@ -39,6 +39,8 @@ for tool in gui ctl server; do
   cp "$bin_dir/open-360-link-$tool$exe" "$STAGE_DIR/"
 done
 cp README.md "$STAGE_DIR/"
+mkdir -p "$STAGE_DIR/docs"
+cp docs/{recording,shortcuts,vendor-controls,vendor-shortcuts,PROTOCOL}.md "$STAGE_DIR/docs/"
 
 if [[ "$EXT" == zip ]]; then
   cp assets/fonts/Inter-LICENSE.txt "$STAGE_DIR/"
@@ -57,6 +59,9 @@ else
   tar -xzf "$archive" -C "$stage/check"
 fi
 unpacked="$stage/check/$STAGE_NAME"
+for guide in recording shortcuts vendor-controls vendor-shortcuts PROTOCOL; do
+  cmp "docs/$guide.md" "$unpacked/docs/$guide.md"
+done
 for tool in gui ctl server; do
   cmp "$bin_dir/open-360-link-$tool$exe" "$unpacked/open-360-link-$tool$exe"
   if [[ "$ASSET_SUFFIX" == macos-* ]]; then

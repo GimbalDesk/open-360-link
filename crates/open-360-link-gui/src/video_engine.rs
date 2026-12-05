@@ -18,6 +18,8 @@ mod format_lookup;
 mod microphone;
 mod microphone_setup;
 mod recording;
+#[cfg(target_os = "windows")]
+mod windows_device;
 
 pub use microphone::{MicrophoneDevice, MicrophoneStatus};
 use microphone_setup::MicrophoneSetup;
@@ -109,7 +111,23 @@ pub enum RecordingCodec {
     Hevc,
 }
 
-pub enum HevcAvailability {
+impl RecordingCodec {
+    fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::Hevc => "H.265",
+        }
+    }
+
+    fn requirement(self) -> &'static str {
+        match self {
+            Self::H264 => "Install FFmpeg with libx264 support.",
+            Self::Hevc => "Install FFmpeg with HEVC support or choose H.264 in App settings.",
+        }
+    }
+}
+
+pub enum RecordingAvailability {
     Checking,
     Available,
     Unavailable(String),
@@ -123,11 +141,11 @@ enum RecordingEncoder {
     VideoToolbox,
 }
 
-type HevcResult = Result<RecordingEncoder, String>;
+type EncoderResult = Result<RecordingEncoder, String>;
 
-enum HevcProbe {
-    Checking(mpsc::Receiver<HevcResult>),
-    Finished(HevcResult),
+enum EncoderProbe {
+    Checking(mpsc::Receiver<EncoderResult>),
+    Finished(EncoderResult),
 }
 
 fn recording_command(mut cmd: Command, mode: Format, encoder: RecordingEncoder) -> Command {
@@ -175,9 +193,9 @@ fn recording_command(mut cmd: Command, mode: Format, encoder: RecordingEncoder) 
         }
     };
     if !matches!(encoder, RecordingEncoder::X264) {
-        cmd.args(["-tag:v", "hvc1", "-abort_on", "empty_output"]);
+        cmd.args(["-tag:v", "hvc1"]);
     }
-    cmd.args(["-pix_fmt", "yuv420p"])
+    cmd.args(["-pix_fmt", "yuv420p", "-abort_on", "empty_output"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     cmd
@@ -197,29 +215,32 @@ fn wait_for_process(child: &mut Child, timeout: Duration) -> std::io::Result<Exi
     }
 }
 
-fn probe_hevc(mode: Format, ffmpeg: fn() -> Command) -> HevcResult {
-    let candidates = [
-        #[cfg(target_os = "macos")]
-        RecordingEncoder::VideoToolbox,
-        RecordingEncoder::X265,
-    ];
-    for encoder in candidates {
+fn probe_encoder(codec: RecordingCodec, mode: Format, ffmpeg: fn() -> Command) -> EncoderResult {
+    let candidates: &[RecordingEncoder] = match codec {
+        RecordingCodec::H264 => &[RecordingEncoder::X264],
+        RecordingCodec::Hevc => &[
+            #[cfg(target_os = "macos")]
+            RecordingEncoder::VideoToolbox,
+            RecordingEncoder::X265,
+        ],
+    };
+    for &encoder in candidates {
         // A sparse RGB frame tests the recorder's input format without a camera or a pipe writer.
         let frame = tempfile::tempfile()
             .and_then(|frame| {
                 frame.set_len((mode.width * mode.height * 3) as u64)?;
                 Ok(frame)
             })
-            .map_err(|e| format!("Could not prepare the H.265 test frame: {e}"))?;
+            .map_err(|e| format!("Could not prepare the recording test frame: {e}"))?;
         let mut child = recording_command(ffmpeg(), mode, encoder)
             .args(["-f", "mp4", "-movflags", "+empty_moov+frag_keyframe", "-"])
             .stdin(Stdio::from(frame))
             .spawn()
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
-                    "FFmpeg was not found. Install FFmpeg with HEVC support.".into()
+                    format!("FFmpeg was not found. {}", codec.requirement())
                 }
-                _ => format!("Could not run FFmpeg to check H.265: {e}"),
+                _ => format!("Could not run FFmpeg to check {}: {e}", codec.name()),
             })?;
         if wait_for_process(&mut child, Duration::from_secs(5)).is_ok_and(|status| status.success())
         {
@@ -227,8 +248,8 @@ fn probe_hevc(mode: Format, ffmpeg: fn() -> Command) -> HevcResult {
         }
     }
     Err(format!(
-        "FFmpeg could not encode H.265 at {}×{} ({} fps).",
-        mode.width, mode.height, mode.fps,
+        "FFmpeg could not encode {} at {}×{} ({} fps). {}",
+        codec.name(), mode.width, mode.height, mode.fps, codec.requirement(),
     ))
 }
 
@@ -258,10 +279,19 @@ impl CaptureDevice {
             return None;
         }
         let mut matches = devices.iter().filter(|dev| dev.matches(selected));
-        let device = matches.next()?;
-        (matches.next().is_none()
-            && connected.iter().filter(|cam| device.matches(cam)).count() == 1)
-            .then_some(device)
+        let mut exact = matches.clone().filter(|dev| dev.address.is_some());
+        let device = match exact.next() {
+            Some(device) if exact.next().is_none() => device,
+            Some(_) => return None,
+            None => {
+                let device = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                device
+            }
+        };
+        (connected.iter().filter(|cam| device.matches(cam)).count() == 1).then_some(device)
     }
 }
 
@@ -379,6 +409,7 @@ impl Stream {
 
 pub struct VideoPreviewEngine {
     devices: Vec<CaptureDevice>,
+    capture_discovery_error: Option<String>,
     formats: format_lookup::FormatLookup,
     active_device: Option<String>,
     requested: Format,
@@ -387,7 +418,7 @@ pub struct VideoPreviewEngine {
     recording: Option<Recording>,
     saving_recording: Option<RecordingSave>,
     microphone_setup: MicrophoneSetup,
-    hevc_probe: Option<(Format, HevcProbe)>,
+    encoder_probes: [Option<(Format, EncoderProbe)>; 2],
     recording_ffmpeg: fn() -> Command,
     texture_handle: Option<TextureHandle>,
     rendered: Option<(Arc<Frame>, Arc<ColorImage>)>,
@@ -406,6 +437,7 @@ impl VideoPreviewEngine {
     pub(crate) fn idle() -> Self {
         Self {
             devices: Vec::new(),
+            capture_discovery_error: None,
             formats: Default::default(),
             active_device: None,
             requested: Format {
@@ -418,7 +450,7 @@ impl VideoPreviewEngine {
             recording: None,
             saving_recording: None,
             microphone_setup: MicrophoneSetup::default(),
-            hevc_probe: None,
+            encoder_probes: [None, None],
             recording_ffmpeg: ffmpeg_command,
             texture_handle: None,
             rendered: None,
@@ -461,7 +493,21 @@ impl VideoPreviewEngine {
     #[cfg(test)]
     pub(super) fn set_recording_ffmpeg(&mut self, ffmpeg: fn() -> Command) {
         self.recording_ffmpeg = ffmpeg;
-        self.hevc_probe = None;
+        self.encoder_probes = [None, None];
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_h264_probe_fixture(&mut self) {
+        let stream = self.stream.state.lock().unwrap();
+        let mode = stream.1.as_ref().unwrap().mode;
+        self.encoder_probes[RecordingCodec::H264 as usize] =
+            Some((mode, EncoderProbe::Finished(Ok(RecordingEncoder::X264))));
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_microphone_permission_failure_fixture(&mut self) {
+        self.microphone_setup
+            .set_permission_failure_fixture(self.active_device.clone().unwrap());
     }
 
     #[cfg(test)]
@@ -520,18 +566,25 @@ impl VideoPreviewEngine {
         matches!(self.capture_status(), CaptureStatus::Live { .. })
     }
 
-    pub(super) fn discover_capture_devices() -> Vec<CaptureDevice> {
+    pub(super) fn discover_capture_devices() -> Result<Vec<CaptureDevice>, String> {
         #[cfg(target_os = "macos")]
         let mut devices = macos::devices();
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        #[cfg(target_os = "linux")]
         let mut devices = ffmpeg_capture::devices();
+        #[cfg(target_os = "windows")]
+        let mut devices = ffmpeg_capture::devices()?;
         devices.retain(|d| open_360_link_protocol::is_insta360_link_device(d.vid, d.pid));
-        devices
+        Ok(devices)
     }
 
-    pub(super) fn set_capture_devices(&mut self, devices: Vec<CaptureDevice>) {
+    pub(super) fn set_capture_devices(&mut self, devices: Result<Vec<CaptureDevice>, String>) {
         self.invalidate_format_catalog();
-        self.devices = devices;
+        self.capture_discovery_error = devices.as_ref().err().cloned();
+        self.devices = devices.unwrap_or_default();
+    }
+
+    pub(super) fn capture_discovery_error(&self) -> Option<&str> {
+        self.capture_discovery_error.as_deref()
     }
 
     pub(super) fn prepare_format_catalog(
@@ -724,8 +777,12 @@ impl VideoPreviewEngine {
         .map_err(|e| e.to_string())?;
         Ok(path)
     }
-    /// Begin probing only when settings or an explicit HEVC recording asks for it.
-    pub fn hevc_availability(&mut self, ctx: &Context) -> HevcAvailability {
+    /// Probe the selected codec at the actual capture size before starting the microphone.
+    pub fn encoder_availability(
+        &mut self,
+        codec: RecordingCodec,
+        ctx: &Context,
+    ) -> RecordingAvailability {
         let mode = match self.capture_status() {
             CaptureStatus::Live { width, height, fps } => Format { width, height, fps },
             _ => Format {
@@ -734,36 +791,43 @@ impl VideoPreviewEngine {
                 fps: 30,
             },
         };
-        if let Some((_, probe)) = self
-            .hevc_probe
+        let slot = &mut self.encoder_probes[codec as usize];
+        if let Some((_, probe)) = slot
             .as_mut()
             .filter(|(checked_mode, _)| *checked_mode == mode)
         {
-            if let HevcProbe::Checking(reply) = probe {
-                *probe = HevcProbe::Finished(match reply.try_recv() {
+            if let EncoderProbe::Checking(reply) = probe {
+                *probe = EncoderProbe::Finished(match reply.try_recv() {
                     Ok(result) => result,
-                    Err(mpsc::TryRecvError::Empty) => return HevcAvailability::Checking,
+                    Err(mpsc::TryRecvError::Empty) => return RecordingAvailability::Checking,
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        Err("The FFmpeg H.265 check stopped unexpectedly.".into())
+                        Err("The FFmpeg encoder check stopped unexpectedly.".into())
                     }
                 });
             }
             return match probe {
-                HevcProbe::Checking(_) => HevcAvailability::Checking,
-                HevcProbe::Finished(Ok(_)) => HevcAvailability::Available,
-                HevcProbe::Finished(Err(reason)) => HevcAvailability::Unavailable(reason.clone()),
+                EncoderProbe::Checking(_) => RecordingAvailability::Checking,
+                EncoderProbe::Finished(Ok(_)) => RecordingAvailability::Available,
+                EncoderProbe::Finished(Err(reason)) => RecordingAvailability::Unavailable(reason.clone()),
             };
         }
         let (send, reply) = mpsc::channel();
         let ctx = ctx.clone();
         let ffmpeg = self.recording_ffmpeg;
         std::thread::spawn(move || {
-            if send.send(probe_hevc(mode, ffmpeg)).is_ok() {
+            if send.send(probe_encoder(codec, mode, ffmpeg)).is_ok() {
                 ctx.request_repaint();
             }
         });
-        self.hevc_probe = Some((mode, HevcProbe::Checking(reply)));
-        HevcAvailability::Checking
+        *slot = Some((mode, EncoderProbe::Checking(reply)));
+        RecordingAvailability::Checking
+    }
+
+    pub fn retry_failed_encoder(&mut self, codec: RecordingCodec) {
+        let slot = &mut self.encoder_probes[codec as usize];
+        if matches!(slot, Some((_, EncoderProbe::Finished(Err(_))))) {
+            *slot = None;
+        }
     }
 
     /// Starts recording the live video feed at the selected capture resolution to an `.mp4` file.
@@ -784,18 +848,11 @@ impl VideoPreviewEngine {
             .clone()
             .ok_or("Wait for a live Link frame before recording.")?;
         let mode = first.mode;
-        let encoder = match codec {
-            RecordingCodec::H264 => RecordingEncoder::X264,
-            RecordingCodec::Hevc => match &self.hevc_probe {
-                Some((checked_mode, HevcProbe::Finished(result))) if *checked_mode == mode => {
-                    *result.as_ref().map_err(Clone::clone)?
-                }
-                _ => {
-                    return Err(
-                        "Check H.265 availability for this capture format before recording.".into(),
-                    )
-                }
-            },
+        let encoder = match &self.encoder_probes[codec as usize] {
+            Some((checked_mode, EncoderProbe::Finished(result))) if *checked_mode == mode => {
+                *result.as_ref().map_err(Clone::clone)?
+            }
+            _ => return Err("The recording format changed. Try starting the recording again.".into()),
         };
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)

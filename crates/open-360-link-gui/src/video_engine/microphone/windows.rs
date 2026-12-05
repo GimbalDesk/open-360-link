@@ -1,4 +1,5 @@
 use super::{Audio, MicrophoneDevice, MicrophoneOutput, MicrophoneSource, State, SAMPLE_RATE};
+use crate::video_engine::windows_device::{interface_node, locate_node};
 use std::{
     mem::size_of,
     sync::atomic::Ordering,
@@ -10,15 +11,9 @@ use windows::{
     Devices::Enumeration::{DeviceAccessInformation, DeviceAccessStatus, DeviceClass},
     Win32::{
         Devices::{
-            DeviceAndDriverInstallation::{
-                CM_Get_DevNode_PropertyW, CM_Get_Device_Interface_PropertyW, CM_Locate_DevNodeW,
-                CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS,
-            },
+            DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS},
             FunctionDiscovery::{PKEY_Device_ContainerId, PKEY_Device_FriendlyName},
-            Properties::{
-                DEVPKEY_Device_ContainerId, DEVPKEY_Device_InstanceId, DEVPROPTYPE,
-                DEVPROP_TYPE_GUID, DEVPROP_TYPE_STRING,
-            },
+            Properties::{DEVPKEY_Device_ContainerId, DEVPROPTYPE, DEVPROP_TYPE_GUID},
         },
         Foundation::{E_ACCESSDENIED, PROPERTYKEY},
         Media::Audio::{
@@ -104,21 +99,19 @@ fn endpoint_info(device: &IMMDevice) -> Option<MicrophoneDevice> {
     Some(MicrophoneDevice { uid, name })
 }
 
-fn device_container(instance: &HSTRING) -> Option<GUID> {
-    let mut node = 0;
+fn node_container(node: u32) -> Option<GUID> {
     let mut kind = DEVPROPTYPE(0);
     let mut guid = GUID::zeroed();
     let mut size = size_of::<GUID>() as u32;
     unsafe {
-        if CM_Locate_DevNodeW(&mut node, instance, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS
-            || CM_Get_DevNode_PropertyW(
-                node,
-                &DEVPKEY_Device_ContainerId,
-                &mut kind,
-                Some((&mut guid as *mut GUID).cast()),
-                &mut size,
-                0,
-            ) != CR_SUCCESS
+        if CM_Get_DevNode_PropertyW(
+            node,
+            &DEVPKEY_Device_ContainerId,
+            &mut kind,
+            Some((&mut guid as *mut GUID).cast()),
+            &mut size,
+            0,
+        ) != CR_SUCCESS
         {
             return None;
         }
@@ -127,33 +120,7 @@ fn device_container(instance: &HSTRING) -> Option<GUID> {
 }
 
 fn interface_container(path: &str) -> Option<GUID> {
-    let mut kind = DEVPROPTYPE(0);
-    let mut instance = [0u16; 200];
-    let mut size = size_of::<[u16; 200]>() as u32;
-    let result = unsafe {
-        CM_Get_Device_Interface_PropertyW(
-            &HSTRING::from(path),
-            &DEVPKEY_Device_InstanceId,
-            &mut kind,
-            Some(instance.as_mut_ptr().cast()),
-            &mut size,
-            0,
-        )
-    };
-    let id = if result == CR_SUCCESS && kind == DEVPROP_TYPE_STRING {
-        let length = instance.iter().position(|&unit| unit == 0)?;
-        HSTRING::from_wide(&instance[..length])
-    } else {
-        // A DirectShow KS path can include a pin reference suffix. Its first
-        // three components still identify the exact PnP instance.
-        let mut parts = path.strip_prefix(r"\\?\")?.split('#');
-        let (bus, hardware, instance) = (parts.next()?, parts.next()?, parts.next()?);
-        if !bus.eq_ignore_ascii_case("usb") || instance.is_empty() || parts.next().is_none() {
-            return None;
-        }
-        HSTRING::from(format!("{bus}\\{hardware}\\{instance}"))
-    };
-    device_container(&id)
+    interface_node(path).and_then(node_container)
 }
 
 fn camera_container(camera_uid: &str) -> Option<GUID> {
@@ -167,7 +134,8 @@ fn endpoint_matches_camera(device: &IMMDevice, uid: &str, camera: GUID) -> bool 
     if property(device, &PKEY_Device_ContainerId, |value| unsafe {
         PropVariantToGUID(value).ok()
     }) == Some(camera)
-        || device_container(&HSTRING::from(format!("SWD\\MMDEVAPI\\{uid}"))) == Some(camera)
+        || locate_node(&HSTRING::from(format!("SWD\\MMDEVAPI\\{uid}"))).and_then(node_container)
+            == Some(camera)
     {
         return true;
     }

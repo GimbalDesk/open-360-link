@@ -3,6 +3,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State,
     },
+    http::StatusCode,
     response::{Html, Response},
     routing::{get, post},
     Json, Router,
@@ -331,57 +332,62 @@ pub struct CamerasResponse {
 pub fn apply_ptz<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &PtzRequest,
-) {
+) -> Result<(), TransportError> {
     if req.reset_gimbal {
-        let _ = ctrl.reset_gimbal();
+        ctrl.reset_gimbal()?;
     }
     if req.stop {
-        let _ = ctrl.stop_pantilt_relative();
+        ctrl.stop_pantilt_relative()?;
     }
     if req.pan_speed.is_some()
         || req.pan_dir.is_some()
         || req.tilt_speed.is_some()
         || req.tilt_dir.is_some()
     {
-        let _ = ctrl.set_pantilt_relative_ext(
+        ctrl.set_pantilt_relative_ext(
             req.pan_speed.unwrap_or(0),
             req.pan_dir.unwrap_or(0),
             req.tilt_speed.unwrap_or(0),
             req.tilt_dir.unwrap_or(0),
-        );
+        )?;
     }
     if req.pan_arcsec.is_some() || req.tilt_arcsec.is_some() {
-        let (cur_p, cur_t) = ctrl.get_pantilt_absolute().unwrap_or((0, 0));
-        let p = req.pan_arcsec.unwrap_or(cur_p);
-        let t = req.tilt_arcsec.unwrap_or(cur_t);
-        let _ = ctrl.set_pantilt_absolute(p, t);
+        let (pan, tilt) = match (req.pan_arcsec, req.tilt_arcsec) {
+            (Some(pan), Some(tilt)) => (pan, tilt),
+            (pan, tilt) => {
+                let (current_pan, current_tilt) = ctrl.get_pantilt_absolute()?;
+                (pan.unwrap_or(current_pan), tilt.unwrap_or(current_tilt))
+            }
+        };
+        ctrl.set_pantilt_absolute(pan, tilt)?;
     }
     if let Some(zoom) = req.zoom {
-        let _ = ctrl.set_zoom(zoom);
+        ctrl.set_zoom(zoom)?;
     }
     if let Some(roll) = req.roll {
-        let _ = ctrl.set_roll(roll);
+        ctrl.set_roll(roll)?;
     }
     if let Some(focus) = req.focus {
-        let _ = ctrl.set_focus(focus);
+        ctrl.set_focus(focus)?;
     }
     if let Some(af) = req.auto_focus {
-        let _ = ctrl.set_auto_focus(af);
+        ctrl.set_auto_focus(af)?;
     }
     if req.reset_bias {
-        let _ = ctrl.reset_composition_bias();
+        ctrl.reset_composition_bias()?;
     } else if let (Some(x), Some(y)) = (req.bias_x, req.bias_y) {
-        let _ = ctrl.set_composition_bias(x, y);
+        ctrl.set_composition_bias(x, y)?;
     }
     if let Some(hp) = req.host_ptz {
-        let _ = ctrl.set_host_ptz(&hp);
+        ctrl.set_host_ptz(&hp)?;
     }
+    Ok(())
 }
 
 pub fn apply_mode<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &ModeRequest,
-) {
+) -> Result<(), TransportError> {
     let (_, mut aux) = ctrl.get_video_mode().unwrap_or_default();
     if let Some(p) = req.pitch {
         aux.pitch = p;
@@ -389,136 +395,133 @@ pub fn apply_mode<T: UvcControlTransport>(
     if let Some(z) = req.zoom {
         aux.zoom = z;
     }
-    let _ = ctrl.set_video_mode(req.mode, &aux);
+    ctrl.set_video_mode(req.mode, &aux)
 }
 
 pub fn apply_preset<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &PresetRequest,
-) {
+) -> Result<(), CommandError> {
     match req.action.to_ascii_lowercase().as_str() {
-        "save" | "add" => {
-            let _ = ctrl.add_preset_position(req.index);
-        }
-        "recall" | "set" => {
-            let _ = ctrl.recall_preset_position(req.index);
-        }
-        "delete" | "del" => {
-            let _ = ctrl.delete_preset_position(req.index);
-        }
-        _ => {}
+        "save" | "add" => ctrl.add_preset_position(req.index)?,
+        "recall" | "set" => ctrl.recall_preset_position(req.index)?,
+        "delete" | "del" => ctrl.delete_preset_position(req.index)?,
+        _ => return Err(CommandError::InvalidRequest("Unknown preset action.")),
     }
+    Ok(())
 }
 
 pub fn apply_image<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &ImageRequest,
-) {
+) -> Result<(), TransportError> {
     if let Some(b) = req.brightness {
-        let _ = ctrl.set_brightness(b);
+        ctrl.set_brightness(b)?;
     }
     if let Some(c) = req.contrast {
-        let _ = ctrl.set_contrast(c);
+        ctrl.set_contrast(c)?;
     }
     if let Some(s) = req.saturation {
-        let _ = ctrl.set_saturation(s);
+        ctrl.set_saturation(s)?;
     }
     if let Some(s) = req.sharpness {
-        let _ = ctrl.set_sharpness(s);
+        ctrl.set_sharpness(s)?;
     }
     if let Some(wb_auto) = req.wb_auto {
-        let _ = ctrl.set_auto_white_balance(wb_auto);
+        ctrl.set_auto_white_balance(wb_auto)?;
     }
     if let Some(wb_k) = req.wb_kelvin {
-        let _ = ctrl.set_white_balance_temperature(wb_k);
+        ctrl.set_white_balance_temperature(wb_k)?;
     }
     if let Some(ae) = req.auto_exposure {
-        let _ = ctrl.set_auto_exposure(ae);
+        ctrl.set_auto_exposure(ae)?;
     }
     if let Some(iso) = req.iso {
-        let _ = ctrl.set_iso(iso);
+        ctrl.set_iso(iso)?;
     }
     if let Some(shutter) = req.shutter_speed {
-        let _ = ctrl.set_shutter_speed(shutter);
+        ctrl.set_shutter_speed(shutter)?;
     }
     if let Some(ev) = req.ev_compensation {
-        let _ = ctrl.set_exposure_compensation(ev);
+        ctrl.set_exposure_compensation(ev)?;
     }
     if let Some(hdr) = req.hdr {
-        let _ = ctrl.set_hdr(hdr);
+        ctrl.set_hdr(hdr)?;
     }
     if let Some(fm) = req.filter_mode {
-        let _ = ctrl.set_filter(fm);
+        ctrl.set_filter(fm)?;
     }
+    Ok(())
 }
 
 pub fn apply_tracking<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &TrackingRequest,
-) {
+) -> Result<(), TransportError> {
     if let Some(speed) = req.track_speed {
-        let _ = ctrl.set_track_speed(speed);
+        ctrl.set_track_speed(speed)?;
     }
     if let Some(style) = req.composition_style {
-        let _ = ctrl.set_composition_style(style);
+        ctrl.set_composition_style(style)?;
     }
     if let Some(all) = req.all_gestures {
-        let _ = ctrl.set_all_gestures_enabled(all);
+        ctrl.set_all_gestures_enabled(all)?;
     }
     if let Some((g, en)) = req.gesture {
-        let _ = ctrl.set_gesture_enabled(g, en);
+        ctrl.set_gesture_enabled(g, en)?;
     }
     if let Some((g, func)) = req.gesture_binding {
-        let _ = ctrl.set_gesture_binding_func(g, func);
+        ctrl.set_gesture_binding_func(g, func)?;
     }
     if let Some(areas) = &req.forbidden_areas {
-        let _ = ctrl.set_track_forbidden_areas(areas);
+        ctrl.set_track_forbidden_areas(areas)?;
     }
     if let Some(en) = req.forbidden_area_enabled {
-        let _ = ctrl.set_track_forbidden_area_enabled(en);
+        ctrl.set_track_forbidden_area_enabled(en)?;
     }
     if let Some(sw) = req.force_smart_whiteboard {
-        let _ = ctrl.force_smart_whiteboard(sw);
+        ctrl.force_smart_whiteboard(sw)?;
     }
+    Ok(())
 }
 
 pub fn apply_audio<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &AudioRequest,
-) {
+) -> Result<(), TransportError> {
     if let Some(mode) = req.audio_mode {
-        let _ = ctrl.set_audio_capture_mode(mode);
+        ctrl.set_audio_capture_mode(mode)?;
     }
     if let Some(denoise) = req.audio_denoise {
-        let _ = ctrl.set_audio_noise_reduction(denoise);
+        ctrl.set_audio_noise_reduction(denoise)?;
     }
+    Ok(())
 }
 
 pub fn apply_system<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &SystemRequest,
-) {
+) -> Result<(), TransportError> {
     if let Some(pm) = req.privacy_mode {
-        let _ = ctrl.set_privacy_mode(pm);
+        ctrl.set_privacy_mode(pm)?;
     }
     if let Some(hc) = req.horizontal_correction {
-        let _ = ctrl.set_horizontal_correction(hc);
+        ctrl.set_horizontal_correction(hc)?;
     }
     if let Some(plf) = req.power_line_frequency {
-        let _ = ctrl.set_power_line_frequency(plf);
+        ctrl.set_power_line_frequency(plf)?;
     }
     if let Some((func, en)) = req.extend_function {
-        let _ = ctrl.set_extend_function(func, en);
+        ctrl.set_extend_function(func, en)?;
     }
     if let Some((bit, en, mask)) = req.iq_switch {
-        let _ = ctrl.set_iq_switch(bit, en, mask);
+        ctrl.set_iq_switch(bit, en, mask)?;
     }
-    if let Some(reset) = req.factory_reset {
-        if reset {
-            let _ = ctrl.load_factory_default();
-            let _ = ctrl.restore_factory_settings(false);
-        }
+    if req.factory_reset == Some(true) {
+        ctrl.load_factory_default()?;
+        ctrl.restore_factory_settings(false)?;
     }
+    Ok(())
 }
 
 // ============================================================================
@@ -529,15 +532,96 @@ async fn index_handler() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
+#[derive(Debug)]
+pub enum CommandError {
+    InvalidRequest(&'static str),
+    Transport(TransportError),
+}
+
+impl From<TransportError> for CommandError {
+    fn from(error: TransportError) -> Self {
+        Self::Transport(error)
+    }
+}
+
+impl CommandError {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
+            Self::Transport(TransportError::DeviceNotFound) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Transport(TransportError::MissingUnit(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Transport(_) => StatusCode::BAD_GATEWAY,
+        }
+    }
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidRequest(message) => formatter.write_str(message),
+            Self::Transport(error) => std::fmt::Display::fmt(error, formatter),
+        }
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum CommandReply {
+    Snapshot(CameraStateSnapshot),
+    Failed {
+        status: u16,
+        error: String,
+        state: CameraStateSnapshot,
+    },
+}
+
+fn run_command(state: &AppState, cmd: WsClientMessage) -> (StatusCode, Json<CommandReply>) {
+    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
+    let result = match cmd {
+        WsClientMessage::GetState => Ok(()),
+        WsClientMessage::Ptz(req) => apply_ptz(&ctrl, &req).map_err(CommandError::from),
+        WsClientMessage::Mode(req) => apply_mode(&ctrl, &req).map_err(CommandError::from),
+        WsClientMessage::Preset(req) => apply_preset(&ctrl, &req),
+        WsClientMessage::Image(req) => apply_image(&ctrl, &req).map_err(CommandError::from),
+        WsClientMessage::Tracking(req) => apply_tracking(&ctrl, &req).map_err(CommandError::from),
+        WsClientMessage::Audio(req) => apply_audio(&ctrl, &req).map_err(CommandError::from),
+        WsClientMessage::System(req) => apply_system(&ctrl, &req).map_err(CommandError::from),
+    };
+    let snapshot = capture_snapshot(&ctrl);
+    match result {
+        Ok(()) => (StatusCode::OK, Json(CommandReply::Snapshot(snapshot))),
+        Err(error) => {
+            let status = error.status();
+            (
+                status,
+                Json(CommandReply::Failed {
+                    status: status.as_u16(),
+                    error: error.to_string(),
+                    state: snapshot,
+                }),
+            )
+        }
+    }
+}
+
 async fn get_cameras_handler(State(state): State<AppState>) -> Json<CamerasResponse> {
-    let active = {
+    let (active, simulated) = {
         let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-        ctrl.camera_info().clone()
+        (
+            ctrl.camera_info().clone(),
+            matches!(ctrl.transport(), ServerTransport::Mock(_)),
+        )
     };
-    let connected = match list_connected_cameras() {
-        Ok(cams) if !cams.is_empty() => cams,
-        _ => vec![active.clone()],
+    let mut connected = if simulated {
+        Vec::new()
+    } else {
+        list_connected_cameras().unwrap_or_default()
     };
+    if connected.is_empty() {
+        connected.push(active.clone());
+    }
     Json(CamerasResponse { active, connected })
 }
 
@@ -549,64 +633,50 @@ async fn get_state_handler(State(state): State<AppState>) -> Json<CameraStateSna
 async fn ptz_handler(
     State(state): State<AppState>,
     Json(req): Json<PtzRequest>,
-) -> Json<CameraStateSnapshot> {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    apply_ptz(&ctrl, &req);
-    Json(capture_snapshot(&ctrl))
+) -> (StatusCode, Json<CommandReply>) {
+    run_command(&state, WsClientMessage::Ptz(req))
 }
 
 async fn mode_handler(
     State(state): State<AppState>,
     Json(req): Json<ModeRequest>,
-) -> Json<CameraStateSnapshot> {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    apply_mode(&ctrl, &req);
-    Json(capture_snapshot(&ctrl))
+) -> (StatusCode, Json<CommandReply>) {
+    run_command(&state, WsClientMessage::Mode(req))
 }
 
 async fn preset_handler(
     State(state): State<AppState>,
     Json(req): Json<PresetRequest>,
-) -> Json<CameraStateSnapshot> {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    apply_preset(&ctrl, &req);
-    Json(capture_snapshot(&ctrl))
+) -> (StatusCode, Json<CommandReply>) {
+    run_command(&state, WsClientMessage::Preset(req))
 }
 
 async fn image_handler(
     State(state): State<AppState>,
     Json(req): Json<ImageRequest>,
-) -> Json<CameraStateSnapshot> {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    apply_image(&ctrl, &req);
-    Json(capture_snapshot(&ctrl))
+) -> (StatusCode, Json<CommandReply>) {
+    run_command(&state, WsClientMessage::Image(req))
 }
 
 async fn tracking_handler(
     State(state): State<AppState>,
     Json(req): Json<TrackingRequest>,
-) -> Json<CameraStateSnapshot> {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    apply_tracking(&ctrl, &req);
-    Json(capture_snapshot(&ctrl))
+) -> (StatusCode, Json<CommandReply>) {
+    run_command(&state, WsClientMessage::Tracking(req))
 }
 
 async fn audio_handler(
     State(state): State<AppState>,
     Json(req): Json<AudioRequest>,
-) -> Json<CameraStateSnapshot> {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    apply_audio(&ctrl, &req);
-    Json(capture_snapshot(&ctrl))
+) -> (StatusCode, Json<CommandReply>) {
+    run_command(&state, WsClientMessage::Audio(req))
 }
 
 async fn system_handler(
     State(state): State<AppState>,
     Json(req): Json<SystemRequest>,
-) -> Json<CameraStateSnapshot> {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    apply_system(&ctrl, &req);
-    Json(capture_snapshot(&ctrl))
+) -> (StatusCode, Json<CommandReply>) {
+    run_command(&state, WsClientMessage::System(req))
 }
 
 async fn ws_handler(
@@ -653,22 +723,8 @@ async fn handle_ws_socket(mut socket: WebSocket, state: AppState) {
             }
         };
 
-        let updated_snapshot = {
-            let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-            match cmd {
-                WsClientMessage::GetState => {}
-                WsClientMessage::Ptz(req) => apply_ptz(&ctrl, &req),
-                WsClientMessage::Mode(req) => apply_mode(&ctrl, &req),
-                WsClientMessage::Preset(req) => apply_preset(&ctrl, &req),
-                WsClientMessage::Image(req) => apply_image(&ctrl, &req),
-                WsClientMessage::Tracking(req) => apply_tracking(&ctrl, &req),
-                WsClientMessage::Audio(req) => apply_audio(&ctrl, &req),
-                WsClientMessage::System(req) => apply_system(&ctrl, &req),
-            }
-            capture_snapshot(&ctrl)
-        };
-
-        if let Ok(json_str) = serde_json::to_string(&updated_snapshot) {
+        let (_, Json(reply)) = run_command(&state, cmd);
+        if let Ok(json_str) = serde_json::to_string(&reply) {
             if socket.send(Message::Text(json_str.into())).await.is_err() {
                 break;
             }
@@ -728,6 +784,8 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
     .status-pill { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; padding: 0.3rem 0.7rem; border-radius: 999px; background: #21262d; border: 1px solid var(--card-border); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #da3633; transition: background 0.3s; }
     .dot.online { background: #2ea043; box-shadow: 0 0 8px #2ea043; }
+    [hidden] { display: none !important; }
+    #command-error { margin-bottom: 1rem; color: #ffaba8; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.5rem; }
     .card { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius); padding: 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
     .card h2 { font-size: 1.05rem; color: var(--text-bright); border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 0.5rem; display: flex; justify-content: space-between; align-items: center; }
@@ -772,12 +830,13 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       <span id="ws-status">Connecting WS</span>
     </div>
   </header>
+  <p id="command-error" role="alert" hidden></p>
 
   <div class="grid">
     <!-- PTZ Controls -->
     <div class="card">
       <h2>Gimbal & PTZ <span>🎮</span></h2>
-      <div class="dpad-container">
+      <div class="dpad-container" data-capability="has_physical_gimbal" hidden>
         <button class="dpad-btn" onmousedown="startMove(0,1)" onmouseup="stopMove()" title="Tilt Up">▲</button>
         <div class="dpad-row">
           <button class="dpad-btn" onmousedown="startMove(-1,0)" onmouseup="stopMove()" title="Pan Left">◀</button>
@@ -792,7 +851,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
         <input type="range" id="zoom" min="100" max="400" value="100" oninput="updateLabel('val-zoom', this.value+'%')" onchange="sendPtz({zoom: parseInt(this.value)})">
       </div>
 
-      <div class="form-group">
+      <div class="form-group" data-capability="support_roll_adjustment" hidden>
         <label>Roll Angle <span class="val" id="val-roll">0°</span></label>
         <input type="range" id="roll" min="-1800" max="1800" value="0" oninput="updateLabel('val-roll', (this.value/10)+'°')" onchange="sendPtz({roll: parseInt(this.value)})">
       </div>
@@ -817,17 +876,17 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       <div class="form-group">
         <label>Active Video Mode</label>
         <div class="btn-row" id="mode-buttons">
-          <button onclick="sendMode('Normal')">Normal</button>
-          <button onclick="sendMode('AutoTracking')">AI Tracking</button>
-          <button onclick="sendMode('WhiteBoard')">Whiteboard</button>
-          <button onclick="sendMode('OverheadShot')">Overhead</button>
-          <button onclick="sendMode('DeskView')">DeskView</button>
-          <button onclick="sendMode('AutoFraming')">Auto Framing</button>
-          <button onclick="sendMode('SmartWhiteBoard')">Smart Whiteboard</button>
+          <button data-mode="Normal" onclick="sendMode('Normal')">Normal</button>
+          <button data-mode="AutoTracking" data-capability="support_auto_track" hidden onclick="sendMode('AutoTracking')">AI Tracking</button>
+          <button data-mode="WhiteBoard" onclick="sendMode('WhiteBoard')">Whiteboard</button>
+          <button data-mode="OverheadShot" data-model="Link" hidden onclick="sendMode('OverheadShot')">Overhead</button>
+          <button data-mode="DeskView" onclick="sendMode('DeskView')">DeskView</button>
+          <button data-mode="AutoFraming" data-capability="support_auto_framing" hidden onclick="sendMode('AutoFraming')">Auto Framing</button>
+          <button data-mode="SmartWhiteBoard" data-exclude-model="Link" hidden onclick="sendMode('SmartWhiteBoard')">Smart Whiteboard</button>
         </div>
       </div>
 
-      <div class="form-group" style="margin-top: 0.5rem;">
+      <div class="form-group" style="margin-top: 0.5rem;" data-capability="has_physical_gimbal" data-exclude-model="Link" hidden>
         <label>Preset Positions</label>
         <div class="presets-grid">
           <div class="preset-box" id="pbox-0"><span>Slot 0</span><div class="preset-btns"><button onclick="sendPreset('recall', 0)">Recall</button><button onclick="sendPreset('save', 0)">Save</button></div></div>
@@ -843,7 +902,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
     <!-- AI Tracking & Gestures -->
     <div class="card">
       <h2>AI Tracking & Gestures <span>🖐️</span></h2>
-      <div class="form-group">
+      <div class="form-group" data-capability="support_track_speed" hidden>
         <label>Tracking Speed</label>
         <div class="btn-row">
           <button id="spd-Slow" onclick="sendTracking({track_speed: 'Slow'})">Slow</button>
@@ -925,7 +984,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
         <input type="range" id="contrast" min="0" max="100" value="50" oninput="updateLabel('val-contrast', this.value)" onchange="sendImage({contrast: parseInt(this.value)})">
       </div>
 
-      <div class="form-group">
+      <div class="form-group" data-hardware-filter hidden>
         <label>Hardware Color Filter</label>
         <select id="filter-mode" onchange="sendImage({filter_mode: this.value})">
           <option value="None">None (Natural)</option>
@@ -944,18 +1003,18 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
     <!-- Audio & System -->
     <div class="card">
       <h2>Audio & System <span>⚙️</span></h2>
-      <div class="form-group">
+      <div class="form-group" data-capability="support_audio_capture_mode" hidden>
         <label>Microphone Capture Mode</label>
         <select id="audio-mode" onchange="sendAudio({audio_mode: this.value})">
           <option value="VoiceFocus">Voice Focus (Directional)</option>
           <option value="VoiceSuppression">Noise Suppression (Wide)</option>
           <option value="MusicBalance">Music Balance</option>
           <option value="Original">Original Sound</option>
-          <option value="SoundWall">Sound Wall (Audio Fence)</option>
+          <option value="SoundWall" data-capability="support_sound_wall" hidden>Sound Wall (Audio Fence)</option>
         </select>
       </div>
 
-      <div class="toggle-row">
+      <div class="toggle-row" data-capability="support_ai_denoise" hidden>
         <span>AI Microphone Denoise</span>
         <label class="switch">
           <input type="checkbox" id="denoise-toggle" onchange="sendAudio({audio_denoise: this.checked})">
@@ -973,7 +1032,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
         </select>
       </div>
 
-      <div class="toggle-row">
+      <div class="toggle-row" data-capability="support_privacy_mode" hidden>
         <span>Privacy Sleep Mode</span>
         <label class="switch">
           <input type="checkbox" id="privacy-toggle" onchange="sendSystem({privacy_mode: this.checked})">
@@ -981,7 +1040,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
         </label>
       </div>
 
-      <div class="toggle-row">
+      <div class="toggle-row" data-capability="support_horizontal_correction" hidden>
         <span>Horizontal Level Correction</span>
         <label class="switch">
           <input type="checkbox" id="horiz-toggle" onchange="sendSystem({horizontal_correction: this.checked})">
@@ -1017,27 +1076,47 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
 
       ws.onmessage = (evt) => {
         try {
-          const snapshot = JSON.parse(evt.data);
-          renderSnapshot(snapshot);
-        } catch (e) {
-          console.error('Failed to parse snapshot:', e);
+          renderReply(JSON.parse(evt.data));
+        } catch (error) {
+          showError(`Could not read the camera response: ${error.message}`);
         }
       };
     }
 
-    function sendCommand(type, payload) {
-      const msg = { type, ...payload };
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(msg));
+    function showError(message) {
+      const notice = document.getElementById('command-error');
+      notice.textContent = message;
+      notice.hidden = !message;
+    }
+
+    function renderReply(reply) {
+      if (reply.error) {
+        showError(reply.error);
+        renderSnapshot(reply.state);
       } else {
-        fetch(`/api/${type}`, {
+        renderSnapshot(reply);
+      }
+    }
+
+    async function sendCommand(type, payload) {
+      showError('');
+      try {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type, ...payload }));
+          return;
+        }
+        const response = await fetch(`/api/${type}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
-        })
-        .then(res => res.json())
-        .then(snapshot => renderSnapshot(snapshot))
-        .catch(err => console.error(err));
+        });
+        if (!response.ok && !response.headers.get('content-type')?.includes('application/json')) {
+          throw new Error(await response.text());
+        }
+        renderReply(await response.json());
+      } catch (error) {
+        if (stateCache) renderSnapshot(stateCache);
+        showError(`Could not change the camera: ${error.message}`);
       }
     }
 
@@ -1070,7 +1149,16 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
 
     function renderSnapshot(s) {
       stateCache = s;
-      document.getElementById('cam-model').textContent = s.model;
+      const model = typeof s.model === 'string' ? s.model : Object.keys(s.model)[0];
+      document.getElementById('cam-model').textContent = model;
+      document.querySelectorAll('[data-capability], [data-model], [data-exclude-model], [data-hardware-filter]').forEach(element => {
+        const { capability, model: required, excludeModel } = element.dataset;
+        const hardwareFilter = ['Link2', 'Link2C', 'Puc3Gimbal', 'Puc3Host'].includes(model);
+        element.hidden = (capability !== undefined && !s.capabilities[capability])
+          || (required !== undefined && model !== required)
+          || model === excludeModel
+          || (element.hasAttribute('data-hardware-filter') && !hardwareFilter);
+      });
       document.getElementById('cam-details').textContent = `${s.device_info.device_name || 'Insta360 Camera'} • FW: ${s.device_info.firmware_version || 'N/A'} • SN: ${s.device_info.serial_number || 'N/A'}`;
 
       // Sliders & Toggles
@@ -1109,9 +1197,8 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
       document.getElementById('horiz-toggle').checked = s.horizontal_correction;
 
       // Mode buttons
-      const modeContainer = document.getElementById('mode-buttons');
-      Array.from(modeContainer.children).forEach(btn => {
-        btn.className = (btn.textContent.trim().replace(/\s/g,'') === s.video_mode) ? 'active' : '';
+      document.querySelectorAll('[data-mode]').forEach(button => {
+        button.classList.toggle('active', button.dataset.mode === s.video_mode);
       });
 
       // Tracking speed
@@ -1141,7 +1228,7 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
     fetch('/api/state')
       .then(r => r.json())
       .then(renderSnapshot)
-      .catch(console.error);
+      .catch(error => showError(`Could not read camera state: ${error.message}`));
   </script>
 </body>
 </html>

@@ -49,7 +49,9 @@ impl Insta360App {
         self.state.toolbar_popup = ToolbarPopup::None;
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(COMPACT_MIN));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(COMPACT_SIZE));
-        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+        if crate::app_icon::supports_window_chrome(ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+        }
     }
 
     pub(super) fn leave_compact_mode(&mut self, ctx: &Context) {
@@ -61,7 +63,9 @@ impl Insta360App {
             d.remove::<WindowRestore>(id);
             prior
         });
-        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+        if crate::app_icon::supports_window_chrome(ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+        }
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(MAIN_MIN));
         if let Some(restore) = restore {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(restore.size.max(MAIN_MIN)));
@@ -104,9 +108,14 @@ impl Insta360App {
                             PresetAvailability::Disconnected
                         );
                         ui.horizontal_wrapped(|ui| {
+                            let full_window_tip = if crate::app_icon::supports_window_chrome(ui.ctx()) {
+                                "Return to the full controller (Esc)"
+                            } else {
+                                "Return to the full controller (Esc). On Wayland, window stacking is managed by your desktop."
+                            };
                             if ui
                                 .button("Full window")
-                                .on_hover_text("Return to the full controller (Esc)")
+                                .on_hover_text(full_window_tip)
                                 .clicked()
                             {
                                 self.leave_compact_mode(ui.ctx());
@@ -584,6 +593,29 @@ mod tests {
             }
         }
         panic!("Could not focus {label}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_toolbar_changes_layout_without_requesting_window_stacking() {
+        let ctx = Context::default();
+        crate::app_icon::use_wayland_window_fixture(&ctx);
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+
+        let compact = ctx.run_pass(RawInput::default(), |ctx| app.enter_compact_mode(ctx));
+        assert_eq!(app.state.ui_mode, UiMode::Toolbar);
+        let commands = &compact.viewport_output[&ViewportId::ROOT].commands;
+        assert!(commands.contains(&ViewportCommand::InnerSize(COMPACT_SIZE)));
+        assert!(!commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::WindowLevel(_))));
+
+        let full = ctx.run_pass(RawInput::default(), |ctx| app.leave_compact_mode(ctx));
+        assert_eq!(app.state.ui_mode, UiMode::MainWindow);
+        assert!(!full.viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::WindowLevel(_))));
     }
 
     #[test]

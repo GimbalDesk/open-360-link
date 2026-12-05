@@ -13,7 +13,7 @@ use crate::{
     shortcuts::{self, ShortcutBindings},
     state::{CameraAppState, MicrophoneSource, PreferenceTab},
     theme::InsTheme,
-    video_engine::{HevcAvailability, MicrophoneDevice, RecordingCodec},
+    video_engine::{RecordingAvailability, MicrophoneDevice, RecordingCodec},
 };
 
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Deserialize, Serialize)]
@@ -257,11 +257,16 @@ fn open_capture_folder(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub(super) fn take_encoder_retry(ctx: &Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("settings-retry-encoder")))
+        .unwrap_or(false)
+}
+
 fn general(
     ui: &mut Ui,
     state: &mut CameraAppState,
     theme: &InsTheme,
-    hevc: HevcAvailability,
+    hevc: RecordingAvailability,
     microphone_devices: Option<&[MicrophoneDevice]>,
 ) {
     heading(ui, "Appearance", theme);
@@ -295,25 +300,29 @@ fn general(
     heading(ui, "Dock icon", theme);
     #[cfg(not(target_os = "macos"))]
     heading(ui, "App icon", theme);
-    let width = ((ui.available_width() - 8.0) / 2.0).min(148.0);
-    ui.horizontal_wrapped(|ui| {
-        for (icon, label) in [
-            (AppIcon::OrbitLens, "Orbit Lens"),
-            (AppIcon::GreenWebcam, "Green Webcam"),
-        ] {
-            if icon_choice(ui, icon, label, icon == state.app_icon, width, theme)
-                && icon != state.app_icon
-            {
-                match icon.save() {
-                    Ok(()) => {
-                        state.app_icon = icon;
-                        icon.apply(ui.ctx());
+    if crate::app_icon::supports_window_chrome(ui.ctx()) {
+        let width = ((ui.available_width() - 8.0) / 2.0).min(148.0);
+        ui.horizontal_wrapped(|ui| {
+            for (icon, label) in [
+                (AppIcon::OrbitLens, "Orbit Lens"),
+                (AppIcon::GreenWebcam, "Green Webcam"),
+            ] {
+                if icon_choice(ui, icon, label, icon == state.app_icon, width, theme)
+                    && icon != state.app_icon
+                {
+                    match icon.save() {
+                        Ok(()) => {
+                            state.app_icon = icon;
+                            icon.apply(ui.ctx());
+                        }
+                        Err(error) => set_notice(ui.ctx(), format!("Could not save app icon: {error}")),
                     }
-                    Err(error) => set_notice(ui.ctx(), format!("Could not save app icon: {error}")),
                 }
             }
-        }
-    });
+        });
+    } else {
+        ui.label(RichText::new("Your Wayland desktop manages the app icon.").small().color(theme.text02));
+    }
     #[cfg(target_os = "macos")]
     ui.label(
         RichText::new(
@@ -369,7 +378,7 @@ fn general(
             (RecordingCodec::Hevc, "H.265 (HEVC)"),
         ] {
             let enabled =
-                codec == RecordingCodec::H264 || matches!(hevc, HevcAvailability::Available);
+                codec == RecordingCodec::H264 || matches!(hevc, RecordingAvailability::Available);
             let clicked = ui
                 .add_enabled(enabled, choice(label, codec == selected, 84.0, theme))
                 .clicked();
@@ -387,11 +396,15 @@ fn general(
             }
         }
         let explanation = match &hevc {
-            HevcAvailability::Checking => "Checking H.265 support…",
-            HevcAvailability::Unavailable(reason) => reason,
-            HevcAvailability::Available => return,
+            RecordingAvailability::Checking => "Checking H.265 support…",
+            RecordingAvailability::Unavailable(reason) => reason,
+            RecordingAvailability::Available => return,
         };
         ui.label(RichText::new(explanation).small().color(theme.text02));
+        if matches!(hevc, RecordingAvailability::Unavailable(_)) && ui.button("Check again").clicked() {
+            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("settings-retry-encoder"), true));
+            ui.ctx().request_repaint();
+        }
     });
 
     ui.add_space(8.0);
@@ -521,7 +534,7 @@ fn section(
     state: &mut CameraAppState,
     connected: bool,
     theme: &InsTheme,
-    recording_options: impl FnOnce() -> (HevcAvailability, Option<Vec<MicrophoneDevice>>),
+    recording_options: impl FnOnce() -> (RecordingAvailability, Option<Vec<MicrophoneDevice>>),
 ) -> bool {
     match state.preference_tab {
         PreferenceTab::General => {
@@ -581,7 +594,7 @@ pub fn show(
     state: &mut CameraAppState,
     connected: bool,
     theme: &InsTheme,
-    recording_options: impl FnOnce() -> (HevcAvailability, Option<Vec<MicrophoneDevice>>),
+    recording_options: impl FnOnce() -> (RecordingAvailability, Option<Vec<MicrophoneDevice>>),
 ) -> bool {
     let screen = ctx.content_rect();
     let card = sheet(screen, state.preference_tab);
@@ -1013,7 +1026,7 @@ mod tests {
                         let _ = ui.button("Camera control");
                     });
                     show(root_ui.ctx(), &mut state, false, &theme, || {
-                        (HevcAvailability::Checking, None)
+                        (RecordingAvailability::Checking, None)
                     });
                     if let Some(id) = root_ui.memory(|memory| memory.focused()) {
                         let response = root_ui.ctx().read_response(id).unwrap();
@@ -1060,7 +1073,7 @@ mod tests {
                         });
                         assert!(!show(root_ui.ctx(), state, false, &theme, || {
                             (
-                                HevcAvailability::Unavailable(HEVC_UNAVAILABLE.into()),
+                                RecordingAvailability::Unavailable(HEVC_UNAVAILABLE.into()),
                                 Some(Vec::new()),
                             )
                         }));

@@ -17,11 +17,11 @@ impl fmt::Display for RegistrationIssue {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 #[derive(Default)]
 pub(crate) struct GlobalHotkeys;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl GlobalHotkeys {
     pub(crate) fn update(
         &mut self,
@@ -41,6 +41,21 @@ impl GlobalHotkeys {
         &[]
     }
 }
+
+#[cfg(target_os = "linux")]
+mod x11;
+#[cfg(target_os = "linux")]
+pub(crate) use x11::{supports_background, GlobalHotkeys};
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn supports_background(_: &Context) -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::{with_windows_hook, GlobalHotkeys};
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::GlobalHotkeys;

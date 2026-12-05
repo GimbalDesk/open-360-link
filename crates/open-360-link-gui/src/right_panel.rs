@@ -765,42 +765,30 @@ fn render_effects_tab<T: UvcControlTransport>(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let cur_label = match state.anti_flicker {
                         PowerLineFrequency::Auto => "Auto",
-                        PowerLineFrequency::Hz50 => "50Hz",
-                        PowerLineFrequency::Hz60 => "60Hz",
+                        PowerLineFrequency::Hz50 => "50 Hz",
+                        PowerLineFrequency::Hz60 => "60 Hz",
                         PowerLineFrequency::Disabled => "Off",
                     };
                     egui::ComboBox::from_id_salt("anti_flicker_combo")
                         .selected_text(cur_label)
                         .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_value(
-                                    &mut state.anti_flicker,
-                                    PowerLineFrequency::Auto,
-                                    "Auto",
-                                )
-                                .clicked()
-                            {
-                                let _ = ctrl.set_power_line_frequency(PowerLineFrequency::Auto);
-                            }
-                            if ui
-                                .selectable_value(
-                                    &mut state.anti_flicker,
-                                    PowerLineFrequency::Hz50,
-                                    "50Hz",
-                                )
-                                .clicked()
-                            {
-                                let _ = ctrl.set_power_line_frequency(PowerLineFrequency::Hz50);
-                            }
-                            if ui
-                                .selectable_value(
-                                    &mut state.anti_flicker,
-                                    PowerLineFrequency::Hz60,
-                                    "60Hz",
-                                )
-                                .clicked()
-                            {
-                                let _ = ctrl.set_power_line_frequency(PowerLineFrequency::Hz60);
+                            for (frequency, label) in [
+                                (PowerLineFrequency::Auto, "Auto"),
+                                (PowerLineFrequency::Hz50, "50 Hz"),
+                                (PowerLineFrequency::Hz60, "60 Hz"),
+                                (PowerLineFrequency::Disabled, "Off"),
+                            ] {
+                                if ui.selectable_label(state.anti_flicker == frequency, label).clicked()
+                                    && state.anti_flicker != frequency
+                                {
+                                    match ctrl.set_power_line_frequency(frequency) {
+                                        Ok(()) => state.anti_flicker = frequency,
+                                        Err(error) => state.show_toast(
+                                            format!("Couldn't change anti-flicker to {label}: {error}"),
+                                            true,
+                                        ),
+                                    }
+                                }
                             }
                         });
                 });
@@ -1096,6 +1084,7 @@ fn render_more_tab<T: UvcControlTransport>(
         }
 
         if ctrl.capabilities().support_roll_adjustment {
+            let previous_roll = state.roll_deg;
             if setting_slider(
                 ui,
                 "Horizon angle",
@@ -1106,7 +1095,10 @@ fn render_more_tab<T: UvcControlTransport>(
                 true,
                 theme,
             ) {
-                let _ = ctrl.set_roll((state.roll_deg * 10.0_f32) as i16);
+                if let Err(error) = ctrl.set_roll((state.roll_deg * 10.0_f32) as i16) {
+                    state.roll_deg = previous_roll;
+                    state.show_toast(format!("Couldn't change the horizon angle: {error}"), true);
+                }
             }
         }
     });

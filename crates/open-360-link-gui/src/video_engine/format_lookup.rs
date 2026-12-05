@@ -138,7 +138,7 @@ mod tests {
             fallback_at: Instant::now() + Duration::from_secs(3),
         });
         send.send(FormatCatalog::new(vec![mode])).unwrap();
-        preview.set_capture_devices(devices);
+        preview.set_capture_devices(Ok(devices));
         assert!(!preview.format_catalog_pending());
         assert!(preview.format_catalog().is_none());
         assert!(preview.has_live_physical_frame());

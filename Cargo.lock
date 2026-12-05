@@ -2469,6 +2469,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "open-360-link-protocol",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -2476,6 +2477,7 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.101.0",
  "winit",
+ "x11rb",
 ]
 
 [[package]]

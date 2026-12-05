@@ -55,6 +55,12 @@ async fn remote_opens_with_the_connected_camera_state() {
         .unwrap()
         .contains("Insta360 Link Remote"));
 
+    let cameras = request(&app, Method::GET, "/api/cameras", None).await;
+    let body = to_bytes(cameras.into_body(), usize::MAX).await.unwrap();
+    let cameras: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(cameras["connected"], json!([cameras["active"]]));
+    assert_eq!(cameras["active"]["model"], "Link2");
+
     let snapshot = state(&app).await;
     assert_eq!(snapshot["model"], "Link2");
     assert_eq!(snapshot["zoom"], 100);
@@ -148,4 +154,28 @@ async fn remote_updates_image_tracking_audio_and_privacy() {
     assert_eq!(snapshot["audio_mode"], "VoiceSuppression");
     assert_eq!(snapshot["privacy_mode"], true);
     assert_eq!(snapshot["horizontal_correction"], false);
+}
+
+#[tokio::test]
+async fn remote_reports_unsupported_control_with_current_state() {
+    let app = build_router(new_mock_state(CameraModel::Link));
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/api/image")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"brightness":75,"filter_mode":"Warm"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let error: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error["status"], 422);
+    assert!(error["error"].as_str().unwrap().contains("hardware filter"));
+    assert_eq!(error["state"]["model"], "Link");
+    assert_eq!(error["state"]["brightness"], 75);
+    assert_eq!(error["state"]["filter_mode"], "None");
+    assert_eq!(state(&app).await, error["state"]);
 }

@@ -274,7 +274,6 @@ impl ShortcutBindings {
         self.background_enabled
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn set_background_enabled(&mut self, enabled: bool) {
         self.background_enabled = enabled;
     }

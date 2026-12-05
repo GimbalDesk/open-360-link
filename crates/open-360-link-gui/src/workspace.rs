@@ -5,7 +5,7 @@ use crate::right_panel::render_right_settings_panel;
 use crate::state::UiMode;
 use crate::theme::InsTheme;
 use crate::transport::DeviceSelection;
-use crate::video_engine::{CaptureStatus, HevcAvailability, MicrophoneStatus, RecordingCodec};
+use crate::video_engine::{CaptureStatus, RecordingAvailability, MicrophoneStatus, RecordingCodec};
 use crate::workspace_controls::{icon_button, mode_button, paint_microphone, Icon};
 use crate::{simulators_visible, Insta360App};
 use std::time::Instant;
@@ -541,7 +541,10 @@ impl Insta360App {
                 }
                 CaptureStatus::Idle if matches!(self.selected_device, DeviceSelection::Usb(_)) => (
                     "Preview unavailable",
-                    "Check camera access and refresh the connected camera.".into(),
+                    self.video_engine
+                        .capture_discovery_error()
+                        .unwrap_or("Check camera access and refresh the connected camera.")
+                        .to_owned(),
                     Some("Refresh camera"),
                 ),
                 CaptureStatus::Idle => (
@@ -785,6 +788,7 @@ impl Insta360App {
             if self.state.recording_microphone {
                 self.video_engine.refresh_selected_microphone();
             }
+            self.video_engine.retry_failed_encoder(self.state.recording_codec());
             self.state.preparing_recording = true;
             self.poll_recording_preparation(ctx);
         }
@@ -800,18 +804,15 @@ impl Insta360App {
             return;
         }
         let codec = self.state.recording_codec();
-        if codec == RecordingCodec::Hevc {
-            match self.video_engine.hevc_availability(ctx) {
-                HevcAvailability::Checking => return,
-                HevcAvailability::Unavailable(reason) => {
-                    self.state.preparing_recording = false;
-                    self.video_engine.cancel_recording_microphone();
-                    self.state
-                        .show_toast(format!("{reason} Choose H.264 in App settings."), true);
-                    return;
-                }
-                HevcAvailability::Available => {}
+        match self.video_engine.encoder_availability(codec, ctx) {
+            RecordingAvailability::Checking => return,
+            RecordingAvailability::Unavailable(reason) => {
+                self.state.preparing_recording = false;
+                self.video_engine.cancel_recording_microphone();
+                self.state.show_toast(reason, true);
+                return;
             }
+            RecordingAvailability::Available => {}
         }
         if self.state.recording_microphone && !self.video_engine.prepare_recording_microphone(ctx) {
             return;

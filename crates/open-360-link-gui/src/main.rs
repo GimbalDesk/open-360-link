@@ -75,6 +75,7 @@ pub struct Insta360App {
 impl Insta360App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = Self::disconnected(CameraAppState::load());
+        app_icon::init_window_chrome(cc);
         app.begin_discovery(&cc.egui_ctx);
         app
     }
@@ -578,9 +579,12 @@ impl Insta360App {
     fn render_modals(&mut self, ctx: &egui::Context, theme: &InsTheme) {
         if self.state.show_preferences {
             let connected = self.has_camera_controls() && matches!(self.selected_device, DeviceSelection::Usb(_));
+            if settings::take_encoder_retry(ctx) {
+                self.video_engine.retry_failed_encoder(video_engine::RecordingCodec::Hevc);
+            }
             if settings::show(ctx, &mut self.state, connected, theme, || {
                 (
-                    self.video_engine.hevc_availability(ctx),
+                    self.video_engine.encoder_availability(video_engine::RecordingCodec::Hevc, ctx),
                     self.video_engine.microphone_devices(ctx),
                 )
             }) {
@@ -922,6 +926,9 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    #[cfg(target_os = "windows")]
+    let (native_options, attach_hotkeys) = global_hotkeys::with_windows_hook(native_options);
+
     eframe::run_native(
         "Open 360 Link",
         native_options,
@@ -930,6 +937,8 @@ fn main() -> eframe::Result<()> {
             let mut app = Insta360App::new(cc);
             app.state.appearance = settings::Appearance::load();
             app.state.app_icon = app_icon;
+            #[cfg(target_os = "windows")]
+            attach_hotkeys(&mut app.state.global_hotkeys, &cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )

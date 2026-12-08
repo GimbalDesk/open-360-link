@@ -1,4 +1,3 @@
-mod all_auto;
 mod capture_status;
 mod compact;
 mod device_state;
@@ -6,6 +5,7 @@ mod format_picker;
 mod formats;
 mod framing;
 mod global_hotkeys;
+mod image_adjustments;
 mod image_profiles;
 mod locale;
 #[cfg(target_arch = "wasm32")]

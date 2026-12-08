@@ -78,10 +78,14 @@ The download column is the size of the file you download. The app column counts 
 
 Startup is the median of four launches per setting on an Apple Silicon Mac (macOS 15.7.1) with an original Insta360 Link. The Open 360 Link timings are from an earlier build (`5245c2b`). Sizes compare the 1.2.0 Apple Silicon build with Insta360’s universal app, which includes both Mac architectures, effects, and a camera extension. [Benchmark methodology](docs/development.md#benchmarks-and-measurement-methodology)
 
-## Support, roadmap, and credits
+## Support and credits
 
 Include your camera model, operating system, and Open 360 Link version when [reporting an issue](https://github.com/GimbalDesk/open-360-link/issues).
 
-The roadmap includes putting the camera to sleep and muting its microphone in privacy mode, and choosing head, half-body, or whole-body framing during tracking.
-
 GimbalDesk builds on [Open 360 Link by Lucas Oskorep](https://github.com/lucasoskorep/open-360-link). Available under the MIT or Apache-2.0 license.
+
+## Roadmap
+
+- [x] Save and recall framing presets
+- [ ] Put the camera to sleep and mute its microphone in privacy mode
+- [ ] Choose head, half-body, or whole-body framing during AI tracking

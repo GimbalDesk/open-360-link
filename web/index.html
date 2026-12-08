@@ -12,6 +12,7 @@
         matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     </script>
     <link rel="stylesheet" href="./site.css">
+    <link rel="stylesheet" href="./demo.css">
     <script type="module" src="./site.js"></script>
   </head>
   <body>
@@ -55,24 +56,80 @@
           <h2 id="demo-heading" data-text="demo">Interactive demo</h2>
           <p class="simulation"><span aria-hidden="true"></span><span data-text="simulation">Simulated camera</span></p>
         </header>
-        <div class="demo-views" role="group" data-label="demoViews" aria-label="Demo views">
-          <button type="button" data-demo-side="preview" data-text="preview" aria-controls="demo-scroll">Preview</button>
-          <input id="demo-position" type="range" min="0" max="100" value="0" data-label="demoPosition" aria-label="Scroll across the demo" aria-controls="demo-scroll">
-          <button type="button" data-demo-side="controls" data-text="controls" aria-controls="demo-scroll">Controls</button>
-        </div>
-        <div class="demo-body">
-          <div id="demo-scroll" class="demo-scroll" role="region" aria-labelledby="demo-heading" tabindex="0">
-            <div class="demo-viewport">
-              <canvas id="demo-canvas" tabindex="0" data-label="canvas" aria-label="Open 360 Link camera controls"></canvas>
+        <div class="demo-workspace" id="camera-demo">
+          <div class="demo-preview">
+            <div class="demo-preview-header">
+              <h3 data-text="preview">Camera preview</h3>
+              <span>16:9</span>
             </div>
+            <div id="demo-frame" class="demo-frame" role="group" data-label="preview" aria-label="Camera preview" aria-describedby="demo-help">
+              <picture id="demo-scene" class="demo-scene" aria-hidden="true">
+                <source id="demo-night-scene" media="(prefers-color-scheme: dark)" srcset="./demo-scene-night.webp">
+                <img src="./demo-scene.webp" alt="" width="1280" height="720" fetchpriority="high">
+              </picture>
+            </div>
+            <p id="demo-help" class="demo-help">
+              <span class="demo-help-pointer" data-text="demoHelp">Drag or use arrow keys to aim. Focus the preview and scroll to zoom.</span>
+              <span class="demo-help-touch" data-text="demoHelpTouch">Swipe sideways to pan, or use the controls to aim and zoom.</span>
+            </p>
+            <noscript><p class="demo-help">Enable JavaScript to try the camera controls.</p></noscript>
           </div>
-          <p id="demo-status" class="demo-status" role="status" data-text="loading" hidden>Loading camera controls…</p>
-          <noscript><p class="demo-status">Enable JavaScript to try the camera controls.</p></noscript>
+          <div class="demo-controls">
+            <h3 class="demo-camera">Insta360 Link</h3>
+            <div class="demo-tabs" role="group" data-label="cameraSettings" aria-label="Camera settings">
+              <label>
+                <input type="radio" name="camera-panel" value="framing" checked>
+                <span data-text="framing">Framing</span>
+              </label>
+              <label>
+                <input type="radio" name="camera-panel" value="image">
+                <span data-text="image">Image</span>
+              </label>
+            </div>
+            <fieldset class="demo-framing" aria-label="Framing" data-label="framing" disabled>
+              <div class="demo-control-group">
+                <h4 data-text="ptz">Pan, tilt &amp; zoom</h4>
+                <div class="demo-dpad">
+                  <button type="button" class="aim-up" data-tilt="-1" data-label="tiltUp" aria-label="Tilt up">↑</button>
+                  <button type="button" class="aim-left" data-pan="-1" data-label="panLeft" aria-label="Pan left">←</button>
+                  <button type="button" class="aim-home" id="demo-center" data-label="resetView" aria-label="Reset view">⌂</button>
+                  <button type="button" class="aim-right" data-pan="1" data-label="panRight" aria-label="Pan right">→</button>
+                  <button type="button" class="aim-down" data-tilt="1" data-label="tiltDown" aria-label="Tilt down">↓</button>
+                </div>
+                <div class="demo-slider">
+                  <label for="demo-zoom" data-text="zoom">Zoom</label>
+                  <output for="demo-zoom" id="demo-zoom-value" aria-live="off">1.0×</output>
+                  <input id="demo-zoom" type="range" min="1" max="4" step="0.1" value="1">
+                </div>
+              </div>
+              <div class="demo-control-group">
+                <h4 data-text="savedPosition">Saved position</h4>
+                <div class="demo-actions">
+                  <button type="button" id="demo-save" data-text="save">Save position</button>
+                  <button type="button" id="demo-recall" data-text="recall" disabled>Recall</button>
+                </div>
+                <p id="demo-saved" role="status"><span data-text="positionSaved" hidden>Position saved.</span></p>
+              </div>
+            </fieldset>
+            <fieldset class="demo-image" aria-label="Image" data-label="image" disabled>
+              <div class="demo-control-group">
+                <h4 data-text="imageAdjustments">Image adjustments</h4>
+                <div class="demo-slider">
+                  <label for="demo-exposure" data-text="exposure">Exposure</label>
+                  <output for="demo-exposure" id="demo-exposure-value" aria-live="off">0 EV</output>
+                  <input id="demo-exposure" type="range" min="-2" max="2" step="0.1" value="0">
+                </div>
+                <div class="demo-slider">
+                  <label for="demo-focus" data-text="focus">Focus</label>
+                  <output for="demo-focus" id="demo-focus-value" aria-live="off">100%</output>
+                  <input id="demo-focus" type="range" min="0" max="100" value="100">
+                </div>
+                <button type="button" id="demo-reset-image" data-text="resetImage">Reset adjustments</button>
+              </div>
+            </fieldset>
+          </div>
         </div>
       </section>
-      <div class="demo-help">
-        <p data-text="demoHelp">Drag the preview to aim, scroll to zoom, or save a framing preset.</p>
-      </div>
 
       <section class="comparison" aria-labelledby="comparison-heading">
         <h2 id="comparison-heading" data-text="comparisonHeading">How it compares on Mac</h2>

@@ -1,0 +1,157 @@
+.demo-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(270px, 26%, 326px);
+}
+
+.demo-preview {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  min-width: 0;
+  padding: clamp(14px, 2vw, 24px);
+}
+
+.demo-preview-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.demo-workspace h3, .demo-workspace h4 { margin: 0; font-size: .875rem; }
+.demo-preview-header h3 { color: var(--text); }
+
+.demo-frame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #1a2327;
+}
+
+.demo-frame[tabindex] { cursor: grab; touch-action: pan-y pinch-zoom; }
+.demo-frame[tabindex]:active { cursor: grabbing; }
+
+.demo-scene {
+  position: absolute;
+  inset: 0;
+  transform: translate(var(--pan, 0), var(--tilt, 0)) scale(var(--zoom, 1.37));
+  filter: brightness(var(--brightness, 1)) blur(var(--blur, 0px));
+}
+
+.demo-scene img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.demo-help { color: var(--muted); font-size: .78rem; line-height: 1.5; }
+.demo-frame:not([tabindex]) + .demo-help,
+.demo-help-touch { display: none; }
+
+@media (hover: none) and (pointer: coarse) {
+  .demo-help-pointer { display: none; }
+  .demo-help-touch { display: inline; }
+}
+
+.demo-controls {
+  min-width: 0;
+  padding: 18px 16px;
+  border-inline-start: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.demo-controls .demo-camera { margin: 0 0 14px; font-size: .95rem; }
+.demo-tabs, .demo-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+.demo-tabs {
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--demo-bg);
+}
+
+.demo-tabs label { position: relative; }
+.demo-tabs input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.demo-tabs span {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: .82rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.demo-tabs input:checked + span { background: var(--selected); color: var(--accent); }
+.demo-tabs input:focus-visible + span { outline: 2px solid var(--accent); }
+.demo-image,
+.demo-controls:has([value="image"]:checked) .demo-framing { display: none; }
+.demo-controls:has([value="image"]:checked) .demo-image { display: block; }
+
+.demo-controls fieldset { min-inline-size: 0; padding: 0; margin: 12px 0 0; border: 0; }
+
+.demo-control-group {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--demo-bg);
+}
+
+.demo-control-group + .demo-control-group { margin-top: 10px; }
+.demo-control-group > :not(:first-child) { margin-top: 9px; }
+
+.demo-controls button {
+  min-height: 40px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--button);
+  color: var(--text);
+  font: 600 .8rem/1.2 system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.demo-controls button:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+.demo-controls :disabled { opacity: .58; cursor: default; }
+
+.demo-dpad {
+  display: grid;
+  grid-template-areas: ". up ." "left home right" ". down .";
+  grid-template-columns: repeat(3, 42px);
+  gap: 3px;
+  justify-content: center;
+}
+
+.demo-dpad button { padding: 0; font-size: 1rem; }
+.demo-dpad .aim-home { grid-area: home; background: var(--selected); color: var(--accent); }
+.aim-up { grid-area: up; }
+.aim-left { grid-area: left; }
+.aim-right { grid-area: right; }
+.aim-down { grid-area: down; }
+
+.demo-slider {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: .8rem;
+}
+
+.demo-slider output { color: var(--accent); font-variant-numeric: tabular-nums; }
+.demo-slider input {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+#demo-saved { color: var(--accent); font-size: .75rem; }
+#demo-saved:has([hidden]) { margin-top: 0; }
+
+@media (max-width: 720px) {
+  .demo-workspace { grid-template-columns: minmax(0, 1fr); }
+  .demo-controls { border-inline-start: 0; border-top: 1px solid var(--line); }
+}

@@ -1,3 +1,5 @@
+import { initializeDemo } from "./demo.js";
+
 const russian = {
   title: "Open 360 Link — управление камерой",
   description: "Open 360 Link — лёгкая замена Insta360 Link Controller с открытым исходным кодом. Попробуйте управление камерой в браузере.",
@@ -7,14 +9,27 @@ const russian = {
   download: "Скачать последнюю версию",
   demo: "Интерактивное демо",
   simulation: "Камера в режиме симуляции",
-  demoViews: "Области демо",
-  demoPosition: "Прокрутить демо по горизонтали",
-  preview: "Изображение",
-  controls: "Настройки",
-  canvas: "Управление камерой в Open 360 Link",
-  loading: "Загружаем управление камерой…",
-  failed: "Не удалось запустить демо. Обновите страницу в браузере с поддержкой WebGL.",
-  demoHelp: "Перетаскивайте изображение для поворота камеры, прокручивайте для зума или сохраните ракурс.",
+  preview: "Изображение с камеры",
+  cameraSettings: "Настройки камеры",
+  framing: "Кадрирование",
+  image: "Изображение",
+  ptz: "Поворот, наклон и зум",
+  tiltUp: "Наклонить вверх",
+  tiltDown: "Наклонить вниз",
+  panLeft: "Повернуть влево",
+  panRight: "Повернуть вправо",
+  resetView: "Сбросить кадрирование",
+  zoom: "Зум",
+  savedPosition: "Сохранённый ракурс",
+  save: "Сохранить ракурс",
+  recall: "Вернуть ракурс",
+  positionSaved: "Ракурс сохранён.",
+  imageAdjustments: "Настройки изображения",
+  exposure: "Экспозиция",
+  focus: "Фокус",
+  resetImage: "Сбросить настройки",
+  demoHelp: "Перетаскивайте изображение или используйте клавиши со стрелками. Для зума прокручивайте колесо, когда изображение в фокусе.",
+  demoHelpTouch: "Смахивайте влево или вправо для поворота камеры. Для кадрирования и зума используйте настройки.",
   comparisonHeading: "Сравнение на Mac",
   metric: "Показатель",
   installerSize: "Размер установщика",
@@ -58,7 +73,6 @@ const russian = {
 const english = {
   title: document.title,
   description: document.querySelector('meta[name="description"]').content,
-  failed: "The demo could not start. Reload the page in a browser with WebGL enabled.",
   githubStars: "Stars",
   light: "Light",
   dark: "Dark",
@@ -68,18 +82,15 @@ const copy = document.querySelectorAll("[data-text]");
 for (const element of labels) english[element.dataset.label] = element.getAttribute("aria-label");
 for (const element of copy) english[element.dataset.text] = element.textContent;
 
-const demoStatus = document.getElementById("demo-status");
 const root = document.documentElement;
 const themeToggle = document.getElementById("theme-toggle");
 const languageLinks = document.querySelectorAll(".languages a");
 const repoLink = document.querySelector(".source");
 const repoStars = repoLink.querySelector(".repo-stars");
+const nightScene = document.getElementById("demo-night-scene");
 const languages = { en: english, ru: russian };
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const sceneWidth = 1280;
-const sceneHeight = 720;
-let demo;
-let demoFailed = false;
+const updateDemo = initializeDemo();
 let themeTransition;
 let starCount;
 
@@ -106,8 +117,7 @@ function applyLanguage(language) {
     if (link.lang === language) link.setAttribute("aria-current", "true");
     else link.removeAttribute("aria-current");
   }
-  if (demoFailed) demoStatus.textContent = translation.failed;
-  demo?.set_language(language);
+  updateDemo();
   updateThemeButton();
   updateRepoStars();
 }
@@ -151,27 +161,9 @@ function updateThemeButton() {
 function applyTheme(theme) {
   root.dataset.theme = theme;
   const light = theme === "light";
+  nightScene.media = light ? "not all" : "all";
   document.querySelector('meta[name="theme-color"]').content = light ? "#f1f4f5" : "#141b1e";
   updateThemeButton();
-  demo?.set_site_theme(light);
-}
-
-function waitForDemoPaint(previousFrame) {
-  return new Promise(resolve => {
-    let frame;
-    const timeout = setTimeout(() => finish(false), 120);
-    function finish(painted) {
-      clearTimeout(timeout);
-      cancelAnimationFrame(frame);
-      resolve(painted);
-    }
-    function check() {
-      frame = demo.frame_number() === previousFrame
-        ? requestAnimationFrame(check)
-        : requestAnimationFrame(() => finish(true));
-    }
-    frame = requestAnimationFrame(check);
-  });
 }
 
 themeToggle.addEventListener("click", event => {
@@ -191,70 +183,12 @@ themeToggle.addEventListener("click", event => {
   root.style.setProperty("--wave-origin", `${100 * x / innerWidth}% ${100 * y / innerHeight}%`);
   root.style.setProperty("--wave-radius", `${100 * Math.SQRT2 * radius / diagonal}%`);
 
-  // Hold the old view until the new canvas is painted alongside the new page.
-  const withDemo = Boolean(demo);
-  if (withDemo) root.style.setProperty("--wave-play", "paused");
-  let previousFrame;
-  const transition = document.startViewTransition(() => {
-    if (withDemo) previousFrame = demo.frame_number();
-    applyTheme(next);
-  });
+  const transition = document.startViewTransition(() => applyTheme(next));
   themeTransition = transition;
-  transition.ready.then(async () => {
-    if (!withDemo) return;
-    const painted = await waitForDemoPaint(previousFrame);
-    if (themeTransition !== transition) return;
-    if (painted) root.style.removeProperty("--wave-play");
-    else transition.skipTransition();
-  }).catch(() => transition.skipTransition());
-  const finished = () => {
-    root.style.removeProperty("--wave-play");
-    themeTransition = undefined;
-  };
+  transition.ready.catch(() => transition.skipTransition());
+  const finished = () => { themeTransition = undefined; };
   transition.finished.then(finished, finished);
 });
-
-async function loadScene(src) {
-  try {
-    const image = new Image();
-    image.src = src;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = sceneWidth;
-    canvas.height = sceneHeight;
-    const context = canvas.getContext("2d");
-    context.drawImage(image, 0, 0, sceneWidth, sceneHeight);
-    return new Uint8Array(context.getImageData(0, 0, sceneWidth, sceneHeight).data.buffer);
-  } catch {
-    return null;
-  }
-}
-
-async function startDemo() {
-  demoStatus.hidden = false;
-  try {
-    const loading = import("./demo/demo.js").then(async module => {
-      await module.default();
-      return module;
-    });
-    const [module, day, night] = await Promise.all([
-      loading, loadScene("./demo-scene.jpg"), loadScene("./demo-scene-night.jpg"),
-    ]);
-    const fallback = day ?? night ?? new Uint8Array();
-    await module.start(
-      document.getElementById("demo-canvas"), root.lang, root.dataset.theme === "light",
-      sceneWidth, sceneHeight, day ?? fallback, night ?? fallback,
-    );
-    demo = module;
-    demo.set_language(root.lang);
-    demo.set_site_theme(root.dataset.theme === "light");
-    demoStatus.hidden = true;
-  } catch (error) {
-    console.error("Open 360 Link demo", error);
-    demoFailed = true;
-    demoStatus.textContent = languages[root.lang].failed;
-  }
-}
 
 for (const link of languageLinks) {
   link.addEventListener("click", event => {
@@ -267,23 +201,7 @@ for (const link of languageLinks) {
   });
 }
 
-const demoScroll = document.getElementById("demo-scroll");
-const demoPosition = document.getElementById("demo-position");
-const scrollDistance = () => demoScroll.scrollWidth - demoScroll.clientWidth;
-demoPosition.addEventListener("input", () => {
-  demoScroll.scrollLeft = scrollDistance() * demoPosition.valueAsNumber / 100;
-});
-demoScroll.addEventListener("scroll", () => {
-  demoPosition.value = 100 * demoScroll.scrollLeft / Math.max(scrollDistance(), 1);
-});
-for (const button of document.querySelectorAll("[data-demo-side]")) {
-  button.addEventListener("click", () => {
-    demoScroll.scrollLeft = button.dataset.demoSide === "controls" ? scrollDistance() : 0;
-  });
-}
-
 applyLanguage(chooseLanguage());
 applyTheme(root.dataset.theme);
 themeToggle.hidden = false;
-startDemo();
 loadRepoStars();

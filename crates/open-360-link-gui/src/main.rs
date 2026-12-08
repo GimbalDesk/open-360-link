@@ -1,4 +1,5 @@
 mod all_auto;
+mod capture_status;
 mod compact;
 mod device_state;
 mod format_picker;
@@ -6,25 +7,44 @@ mod formats;
 mod framing;
 mod global_hotkeys;
 mod image_profiles;
+mod locale;
+#[cfg(target_arch = "wasm32")]
+mod browser;
+
+mod clock {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use std::time::Instant;
+    #[cfg(target_arch = "wasm32")]
+    pub use web_time::Instant;
+}
 mod presets;
 mod right_panel;
 mod shortcut_actions;
 mod shortcuts;
+#[cfg(not(target_arch = "wasm32"))]
 mod startup;
+#[cfg(target_arch = "wasm32")]
+use browser::startup;
 mod state;
+#[cfg(not(target_arch = "wasm32"))]
 mod store_lock;
 mod theme;
 mod transport;
+#[cfg(not(target_arch = "wasm32"))]
 mod video_engine;
+#[cfg(target_arch = "wasm32")]
+use browser::video as video_engine;
 mod wheel_zoom;
 mod workspace;
 mod workspace_controls;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod app_icon;
 mod preference_file;
 mod settings;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use crate::clock::Instant;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
@@ -34,13 +54,22 @@ use open_360_link_protocol::{
     MockCameraTransport, VideoMode, VideoModeAuxData,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::app_icon::AppIcon;
+use crate::locale::{tr, tr_format};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::preference_file::LocalPreference;
 use crate::state::{CameraAppState, RightSidebarTab, ToolbarPopup, UiMode};
 use crate::theme::InsTheme;
 use crate::transport::{DeviceSelection, GuiTransport};
 use crate::video_engine::VideoPreviewEngine;
 
+#[cfg(target_arch = "wasm32")]
+fn simulators_visible() -> bool {
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn simulators_visible() -> bool {
     std::env::var("INSTA360_SIMULATOR")
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
@@ -73,6 +102,7 @@ pub struct Insta360App {
 }
 
 impl Insta360App {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = Self::disconnected(CameraAppState::load());
         app_icon::init_window_chrome(cc);
@@ -100,6 +130,7 @@ impl Insta360App {
         self.discover_camera(ctx, preferred);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn prepare_format_picker(&mut self, ctx: &egui::Context, opening: bool) {
         if let DeviceSelection::Usb(camera) = &self.selected_device {
             self.video_engine.prepare_format_catalog(
@@ -111,6 +142,9 @@ impl Insta360App {
             );
         }
     }
+
+    #[cfg(target_arch = "wasm32")]
+    fn prepare_format_picker(&mut self, _: &egui::Context, _: bool) {}
 
     fn commit_preview_format(&mut self, selected: formats::CaptureFormat) {
         self.state.format_preset = selected;
@@ -125,6 +159,7 @@ impl Insta360App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn auto_select_insta360_video_feed(&mut self) {
         let (w, h) = self.state.format_preset.dimensions();
         let fps = self.state.format_preset.fps();
@@ -155,15 +190,24 @@ impl Insta360App {
         self.clear_camera_interaction().finish(&self.controller);
         self.controller = Insta360CameraController::new(GuiTransport::Mock(MockCameraTransport::new(model)));
         self.selected_device = DeviceSelection::Simulate(model);
+        #[cfg(not(target_arch = "wasm32"))]
         self.video_engine.stop_physical_capture();
         self.sync_device_info();
         self.connect_presets();
         if simulators_visible() {
-            self.state.show_toast(format!("Switched to {} simulator", model.display_name()), false);
+            self.state.show_toast(
+                tr_format!(
+                    "Switched to {} simulator",
+                    "Выбран симулятор {}",
+                    model.display_name()
+                ),
+                false,
+            );
         }
     }
 
     fn clear_camera_interaction(&mut self) -> ActiveCameraCommands {
+        #[cfg(not(target_arch = "wasm32"))]
         self.video_engine.invalidate_format_catalog();
         self.state.preparing_recording = false;
         let active = ActiveCameraCommands {
@@ -222,6 +266,7 @@ impl Insta360App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn preset_preview_available(&self) -> bool {
         if !self.state.preview_open {
             return false;
@@ -233,6 +278,11 @@ impl Insta360App {
                 .capture_device_for(camera, &self.connected_cameras)
                 .is_some_and(|source| self.video_engine.latest_frame_from(source)),
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn preset_preview_available(&self) -> bool {
+        self.state.preview_open
     }
 
     fn set_video_mode(&mut self, target_mode: VideoMode) {
@@ -257,8 +307,13 @@ impl Insta360App {
                     .controller
                     .set_video_mode_raw(VideoMode::Normal, &VideoModeAuxData::default())
                 {
-                    self.state
-                        .show_toast(format!("Could not enable AI Tracking: {error}"), true);
+                    self.state.show_toast(
+                        tr_format!(
+                            "Could not enable AI Tracking: {error}",
+                            "Не удалось включить слежение: {error}"
+                        ),
+                        true,
+                    );
                     return;
                 }
             }
@@ -266,7 +321,7 @@ impl Insta360App {
             self.state.ready_auto_track = true;
             self.state.last_track_poll = Some(Instant::now());
             self.state.show_toast(
-                "AI Tracking ready — looking for person (or click on video to lock target)",
+                tr("AI Tracking ready — looking for person (or click on video to lock target)"),
                 false,
             );
             return;
@@ -277,8 +332,13 @@ impl Insta360App {
             aux.pitch = self.state.deskview_pitch;
         }
         if let Err(error) = self.controller.set_video_mode_raw(mode_to_set, &aux) {
-            self.state
-                .show_toast(format!("Could not change framing mode: {error}"), true);
+            self.state.show_toast(
+                tr_format!(
+                    "Could not change framing mode: {error}",
+                    "Не удалось изменить режим кадрирования: {error}"
+                ),
+                true,
+            );
             return;
         }
         self.state.ready_auto_track = false;
@@ -304,6 +364,7 @@ impl Insta360App {
         } else {
             None
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let aspect = texture
             .as_ref()
             .map(|texture| {
@@ -311,15 +372,21 @@ impl Insta360App {
                 width as f32 / height.max(1) as f32
             })
             .unwrap_or(16.0 / 9.0);
+        #[cfg(target_arch = "wasm32")]
+        let aspect = {
+            let format = self.state.format_preset;
+            format.width as f32 / format.height as f32
+        };
         let (stage, _) = ui.allocate_exact_size(available, egui::Sense::hover());
         let video_rect = workspace_controls::fit_frame(stage, aspect);
         let Some(texture) = texture else {
             self.empty_preview(ui, video_rect, theme);
             return;
         };
-        egui::Image::from_texture(&texture)
-            .corner_radius(8.)
-            .paint_at(ui, video_rect);
+        let image = egui::Image::from_texture(&texture).corner_radius(8.);
+        #[cfg(target_arch = "wasm32")]
+        let image = image.uv(self.video_engine.uv());
+        image.paint_at(ui, video_rect);
 
         // Mouse interaction response on video rect
         if !self.has_camera_controls() {
@@ -395,7 +462,8 @@ impl Insta360App {
                 let _ = self
                     .controller
                     .set_video_mode_raw(VideoMode::AutoTracking, &VideoModeAuxData::default());
-                self.state.show_toast("AI Tracking locked onto selected target", false);
+                self.state
+                    .show_toast(tr("AI Tracking locked onto selected target"), false);
             } else if video_response.clicked() && self.state.ready_auto_track {
                 if let Some(pos) = video_response.interact_pointer_pos() {
                     let norm_x =
@@ -410,7 +478,8 @@ impl Insta360App {
                     let _ = self
                         .controller
                         .set_video_mode_raw(VideoMode::AutoTracking, &VideoModeAuxData::default());
-                    self.state.show_toast("AI Tracking locked onto selected target", false);
+                    self.state
+                        .show_toast(tr("AI Tracking locked onto selected target"), false);
                 }
             }
         }
@@ -475,19 +544,26 @@ impl Insta360App {
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(pill_rect), |ui| {
                 ui.horizontal_centered(|ui| {
-                    if ui.button("Rescan").clicked() {
+                    if ui.button(tr("Rescan")).clicked() {
                         self.state.whiteboard_corners = [
                             Pos2::new(0.18_f32, 0.16_f32),
                             Pos2::new(0.82_f32, 0.16_f32),
                             Pos2::new(0.82_f32, 0.78_f32),
                             Pos2::new(0.18_f32, 0.78_f32),
                         ];
-                        self.state.show_toast("Rescanning whiteboard corners...", false);
+                        self.state
+                            .show_toast(tr("Rescanning whiteboard corners..."), false);
                     }
-                    if ui.button("Manual Adjustment").clicked() {
-                        self.state.show_toast("Drag corner handles to adjust whiteboard bounds", false);
+                    if ui.button(tr("Manual Adjustment")).clicked() {
+                        self.state.show_toast(
+                            tr("Drag corner handles to adjust whiteboard bounds"),
+                            false,
+                        );
                     }
-                    if ui.button(RichText::new("Exit").color(theme.error)).clicked() {
+                    if ui
+                        .button(RichText::new(tr("Exit")).color(theme.error))
+                        .clicked()
+                    {
                         self.set_video_mode(VideoMode::Normal);
                     }
                 });
@@ -525,7 +601,7 @@ impl Insta360App {
                 ui.painter().text(
                     z_rect.center(),
                     Align2::CENTER_CENTER,
-                    format!("Zone {}", idx + 1),
+                    tr_format!("Zone {}", "Зона {}", idx + 1),
                     FontId::proportional(13.0_f32),
                     Color32::WHITE,
                 );
@@ -550,23 +626,33 @@ impl Insta360App {
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("Pause-Track Areas").strong().color(theme.text01));
+                    ui.label(
+                        RichText::new(tr("Pause-Track Areas"))
+                            .strong()
+                            .color(theme.text01),
+                    );
                     ui.separator();
                     for i in 0..4 {
                         let active = self.state.forbidden_areas[i].enabled;
-                        let btn = ui.selectable_label(active, format!("Zone {}", i + 1));
+                        let btn =
+                            ui.selectable_label(active, tr_format!("Zone {}", "Зона {}", i + 1));
                         if btn.clicked() {
                             self.state.forbidden_areas[i].enabled = !active;
                         }
                     }
                     ui.separator();
-                    if ui.button("Clear all").clicked() {
+                    if ui.button(tr("Clear all")).clicked() {
                         for a in &mut self.state.forbidden_areas {
                             a.enabled = false;
                         }
                     }
-                    if ui.button(RichText::new("Done").color(theme.brand_green).strong()).clicked() {
-                        let _ = self.controller.set_track_forbidden_areas(&self.state.forbidden_areas);
+                    if ui
+                        .button(RichText::new(tr("Done")).color(theme.brand_green).strong())
+                        .clicked()
+                    {
+                        let _ = self
+                            .controller
+                            .set_track_forbidden_areas(&self.state.forbidden_areas);
                         let _ = self.controller.exit_track_forbidden_area_setting();
                         self.state.show_pause_track_overlay = false;
                     }
@@ -579,18 +665,26 @@ impl Insta360App {
     fn render_modals(&mut self, ctx: &egui::Context, theme: &InsTheme) {
         if self.state.show_preferences {
             let connected = self.has_camera_controls() && matches!(self.selected_device, DeviceSelection::Usb(_));
+            #[cfg(not(target_arch = "wasm32"))]
             if settings::take_encoder_retry(ctx) {
                 self.video_engine.retry_failed_encoder(video_engine::RecordingCodec::Hevc);
             }
-            if settings::show(ctx, &mut self.state, connected, theme, || {
-                (
-                    self.video_engine.encoder_availability(video_engine::RecordingCodec::Hevc, ctx),
-                    self.video_engine.microphone_devices(ctx),
-                )
-            }) {
+            let recording_options = || {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    (
+                        self.video_engine.encoder_availability(video_engine::RecordingCodec::Hevc, ctx),
+                        self.video_engine.microphone_devices(ctx),
+                    )
+                }
+            };
+            if settings::show(ctx, &mut self.state, connected, theme, recording_options) {
                 let message = match self.controller.switch_msc_readonly_class() {
-                    Ok(()) => "Camera is restarting in USB log mode.".to_owned(),
-                    Err(error) => format!("Could not enter USB log mode: {error}"),
+                    Ok(()) => tr("Camera is restarting in USB log mode.").to_owned(),
+                    Err(error) => tr_format!(
+                        "Could not enter USB log mode: {error}",
+                        "Не удалось включить режим USB-журналов: {error}"
+                    ),
                 };
                 settings::set_notice(ctx, message);
             }
@@ -600,18 +694,20 @@ impl Insta360App {
         if self.state.show_factory_reset_pop {
             let mut open = true;
             let mut close = false;
-            egui::Window::new("Restore factory settings")
+            egui::Window::new(tr("Restore factory settings"))
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.label("Restore this camera's settings to their factory defaults?");
+                    ui.label(tr(
+                        "Restore this camera's settings to their factory defaults?",
+                    ));
                     ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             close = true;
                         }
                         if ui
-                            .button(RichText::new("Restore settings").color(theme.error))
+                            .button(RichText::new(tr("Restore settings")).color(theme.error))
                             .clicked()
                         {
                             close = true;
@@ -619,11 +715,15 @@ impl Insta360App {
                                 Ok(()) => {
                                     self.sync_device_info();
                                     self.connect_presets();
-                                    self.state.show_toast("Camera settings restored", false);
+                                    self.state.show_toast(tr("Camera settings restored"), false);
                                 }
-                                Err(e) => self
-                                    .state
-                                    .show_toast(format!("Could not restore settings: {e}"), true),
+                                Err(e) => self.state.show_toast(
+                                    tr_format!(
+                                        "Could not restore settings: {e}",
+                                        "Не удалось восстановить настройки: {e}"
+                                    ),
+                                    true,
+                                ),
                             }
                         }
                     });
@@ -634,7 +734,7 @@ impl Insta360App {
         if self.state.show_deskview_pitch_pop {
             let mut open = self.state.video_mode == VideoMode::DeskView;
             let mut done = false;
-            egui::Window::new("DeskView tilt")
+            egui::Window::new(tr("DeskView tilt"))
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
@@ -643,7 +743,7 @@ impl Insta360App {
                     if ui
                         .add(
                             egui::Slider::new(&mut degrees, -90.0..=0.0)
-                                .text("Pitch")
+                                .text(tr("Pitch"))
                                 .suffix("°"),
                         )
                         .changed()
@@ -658,12 +758,16 @@ impl Insta360App {
                             .set_video_mode_raw(VideoMode::DeskView, &aux)
                         {
                             Ok(()) => self.state.deskview_pitch = pitch,
-                            Err(e) => self
-                                .state
-                                .show_toast(format!("Could not adjust tilt: {e}"), true),
+                            Err(e) => self.state.show_toast(
+                                tr_format!(
+                                    "Could not adjust tilt: {e}",
+                                    "Не удалось изменить наклон: {e}"
+                                ),
+                                true,
+                            ),
                         }
                     }
-                    done = ui.button("Done").clicked();
+                    done = ui.button(tr("Done")).clicked();
                 });
             self.state.show_deskview_pitch_pop = open && !done;
         }
@@ -723,51 +827,55 @@ impl eframe::App for Insta360App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
         self.poll_discovery(ctx);
         // Keep capture resolution and frame rate synced with selected format preset
         let (target_w, target_h) = self.state.format_preset.dimensions();
         let target_fps = self.state.format_preset.fps();
         self.video_engine
             .set_capture_format(target_w as usize, target_h as usize, target_fps);
-        self.video_engine.update_preview_microphone(
-            self.state.recording_microphone,
-            &self.state.microphone_source,
-            ctx,
-        );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.video_engine.update_preview_microphone(
+                self.state.recording_microphone,
+                &self.state.microphone_source,
+                ctx,
+            );
 
-        self.poll_saved_recording();
-        if self.state.is_recording && !self.video_engine.is_recording() {
-            self.state.is_recording = false;
-            self.state.recording_started = None;
-        }
-        self.poll_recording_preparation(ctx);
-        if self.video_engine.is_saving_recording() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
+            self.poll_saved_recording();
+            if self.state.is_recording && !self.video_engine.is_recording() {
+                self.state.is_recording = false;
+                self.state.recording_started = None;
+            }
+            self.poll_recording_preparation(ctx);
+            if self.video_engine.is_saving_recording() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
 
-        // Continuous repaint loop matching active capture framerate (16ms for 60fps, 33ms for 30fps)
-        if self.state.preview_open {
-            let repaint_ms = if self.video_engine.capture_fps() >= 50 {
-                16
-            } else {
-                33
-            };
-            ctx.request_repaint_after(Duration::from_millis(repaint_ms));
-        }
+            // Continuous repaint loop matching active capture framerate (16ms for 60fps, 33ms for 30fps)
+            if self.state.preview_open {
+                let repaint_ms = if self.video_engine.capture_fps() >= 50 {
+                    16
+                } else {
+                    33
+                };
+                ctx.request_repaint_after(Duration::from_millis(repaint_ms));
+            }
 
-        // 1. One-time hardware initialization once the physical video stream is open and delivering frames
-        if self.has_camera_controls() && self.video_engine.has_live_physical_frame() && !self.state.stream_initialized {
-            self.state.stream_initialized = true;
-            self.state.last_hw_sync = Some(Instant::now());
-            self.state.last_saved_settings = Some(self.state.to_persisted());
-        }
+            // 1. One-time hardware initialization once the physical video stream is open and delivering frames
+            if self.has_camera_controls() && self.video_engine.has_live_physical_frame() && !self.state.stream_initialized {
+                self.state.stream_initialized = true;
+                self.state.last_hw_sync = Some(Instant::now());
+                self.state.last_saved_settings = Some(self.state.to_persisted());
+            }
 
-        // 1b. Persist app settings when modified
-        if self.state.stream_initialized {
-            let cur_persisted = self.state.to_persisted();
-            if self.state.last_saved_settings.as_ref() != Some(&cur_persisted) {
-                cur_persisted.save();
-                self.state.last_saved_settings = Some(cur_persisted);
+            // 1b. Persist app settings when modified
+            if self.state.stream_initialized {
+                let cur_persisted = self.state.to_persisted();
+                if self.state.last_saved_settings.as_ref() != Some(&cur_persisted) {
+                    cur_persisted.save();
+                    self.state.last_saved_settings = Some(cur_persisted);
+                }
             }
         }
 
@@ -776,8 +884,13 @@ impl eframe::App for Insta360App {
             let now = Instant::now();
             if now >= stop_at {
                 if let Err(error) = self.controller.stop_pantilt_relative() {
-                    self.state
-                        .show_toast(format!("Could not stop gimbal: {error}"), true);
+                    self.state.show_toast(
+                        tr_format!(
+                            "Could not stop gimbal: {error}",
+                            "Не удалось остановить подвес: {error}"
+                        ),
+                        true,
+                    );
                 }
                 self.state.nudge_stop_at = None;
                 self.state.last_ptz_cmd = (0, 0, 0, 0);
@@ -800,6 +913,8 @@ impl eframe::App for Insta360App {
 
         // 3. Non-blocking AI Tracking target discovery (`onGetTrackObjectTimeOut` every 200ms)
         if self.state.ready_auto_track && self.state.video_mode == VideoMode::AutoTracking {
+            #[cfg(target_arch = "wasm32")]
+            ctx.request_repaint_after(Duration::from_millis(200));
             let should_poll = self
                 .state
                 .last_track_poll
@@ -817,6 +932,7 @@ impl eframe::App for Insta360App {
                         let cy = (((r.y as f32) + (r.height as f32) * 0.5_f32) / 10000.0_f32)
                             .clamp(0.05_f32, 0.95_f32);
                         let _ = self.controller.select_track_object_norm(cx, cy, 0.0_f32, 0.0_f32);
+                        #[cfg(not(target_arch = "wasm32"))]
                         std::thread::sleep(Duration::from_millis(30));
                         self.state.ready_auto_track = false;
                         self.state.tracked_targets.clear();
@@ -824,9 +940,9 @@ impl eframe::App for Insta360App {
                             VideoMode::AutoTracking,
                             &VideoModeAuxData::default(),
                         );
-                        self.state.last_hw_sync =
-                            Some(Instant::now() + Duration::from_millis(700));
-                        self.state.show_toast("AI Tracking locked onto target", false);
+                        self.state.last_hw_sync = Some(Instant::now() + Duration::from_millis(700));
+                        self.state
+                            .show_toast(tr("AI Tracking locked onto target"), false);
                     } else if rects.len() > 1 {
                         // `gotRect` (`0x100074164`): multiple people detected -> display target selection boxes!
                         self.state.tracked_targets = rects;
@@ -912,6 +1028,10 @@ impl eframe::App for Insta360App {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
     let app_icon = AppIcon::load();

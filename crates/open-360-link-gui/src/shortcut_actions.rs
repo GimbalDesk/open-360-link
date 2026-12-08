@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format};
 use egui::Context;
 use open_360_link_protocol::{VideoMode, VideoModeAuxData};
 use serde::{Deserialize, Serialize};
@@ -80,32 +81,32 @@ impl ShortcutAction {
         use Operation::*;
         use ShortcutAction::*;
         match self {
-            Tracking => ("AI Tracking / Auto Framing", Track),
-            Whiteboard => ("Whiteboard", Mode(VideoMode::WhiteBoard)),
-            Overhead => ("Overhead", Mode(VideoMode::OverheadShot)),
-            DeskView => ("DeskView", Mode(VideoMode::DeskView)),
-            GimbalUp => ("Tilt up", Nudge(0, -1)),
-            GimbalDown => ("Tilt down", Nudge(0, 1)),
-            GimbalRight => ("Pan right", Nudge(1, 0)),
-            GimbalLeft => ("Pan left", Nudge(-1, 0)),
-            GimbalReset => ("Reset view", ResetView),
-            ZoomIn => ("Zoom in", Zoom(0.1)),
-            ZoomOut => ("Zoom out", Zoom(-0.1)),
-            SwitchUiMode => ("Switch window mode", SwitchWindow),
-            PresetPosition1 => ("Recall position 1", Preset(0)),
-            PresetPosition2 => ("Recall position 2", Preset(1)),
-            PresetPosition3 => ("Recall position 3", Preset(2)),
-            PresetPosition4 => ("Recall position 4", Preset(3)),
-            PresetPosition5 => ("Recall position 5", Preset(4)),
-            PresetPosition6 => ("Recall position 6", Preset(5)),
-            PresetPosition7 => ("Recall position 7", Preset(6)),
-            PresetPosition8 => ("Recall position 8", Preset(7)),
-            PresetPosition9 => ("Recall position 9", Preset(8)),
-            PresetPosition10 => ("Recall position 10", Preset(9)),
-            Device1 => ("Select camera 1", SelectCamera(0)),
-            Device2 => ("Select camera 2", SelectCamera(1)),
-            Device3 => ("Select camera 3", SelectCamera(2)),
-            Device4 => ("Select camera 4", SelectCamera(3)),
+            Tracking => (tr("AI Tracking / Auto Framing"), Track),
+            Whiteboard => (tr("Whiteboard"), Mode(VideoMode::WhiteBoard)),
+            Overhead => (tr("Overhead"), Mode(VideoMode::OverheadShot)),
+            DeskView => (tr("DeskView"), Mode(VideoMode::DeskView)),
+            GimbalUp => (tr("Tilt up"), Nudge(0, -1)),
+            GimbalDown => (tr("Tilt down"), Nudge(0, 1)),
+            GimbalRight => (tr("Pan right"), Nudge(1, 0)),
+            GimbalLeft => (tr("Pan left"), Nudge(-1, 0)),
+            GimbalReset => (tr("Reset view"), ResetView),
+            ZoomIn => (tr("Zoom in"), Zoom(0.1)),
+            ZoomOut => (tr("Zoom out"), Zoom(-0.1)),
+            SwitchUiMode => (tr("Switch window mode"), SwitchWindow),
+            PresetPosition1 => (tr("Recall position 1"), Preset(0)),
+            PresetPosition2 => (tr("Recall position 2"), Preset(1)),
+            PresetPosition3 => (tr("Recall position 3"), Preset(2)),
+            PresetPosition4 => (tr("Recall position 4"), Preset(3)),
+            PresetPosition5 => (tr("Recall position 5"), Preset(4)),
+            PresetPosition6 => (tr("Recall position 6"), Preset(5)),
+            PresetPosition7 => (tr("Recall position 7"), Preset(6)),
+            PresetPosition8 => (tr("Recall position 8"), Preset(7)),
+            PresetPosition9 => (tr("Recall position 9"), Preset(8)),
+            PresetPosition10 => (tr("Recall position 10"), Preset(9)),
+            Device1 => (tr("Select camera 1"), SelectCamera(0)),
+            Device2 => (tr("Select camera 2"), SelectCamera(1)),
+            Device3 => (tr("Select camera 3"), SelectCamera(2)),
+            Device4 => (tr("Select camera 4"), SelectCamera(3)),
         }
     }
 }
@@ -199,9 +200,13 @@ impl Insta360App {
                                 self.state.set_manual_zoom(&self.controller, target);
                             }
                         }
-                        Err(error) => self
-                            .state
-                            .show_toast(format!("Could not read zoom: {error}"), true),
+                        Err(error) => self.state.show_toast(
+                            tr_format!(
+                                "Could not read zoom: {error}",
+                                "Не удалось прочитать значение зума: {error}"
+                            ),
+                            true,
+                        ),
                     }
                 }
             }
@@ -268,8 +273,13 @@ impl Insta360App {
             VideoMode::SmartWhiteBoard => return,
         };
         if let Err(error) = result {
-            self.state
-                .show_toast(format!("Could not reset view: {error}"), true);
+            self.state.show_toast(
+                tr_format!(
+                    "Could not reset view: {error}",
+                    "Не удалось сбросить кадр: {error}"
+                ),
+                true,
+            );
         }
     }
 }

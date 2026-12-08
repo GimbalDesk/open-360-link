@@ -1,3 +1,4 @@
+pub use crate::capture_status::CaptureStatus;
 use crate::formats::FormatCatalog;
 use crate::state::{CameraAppState, FilterMode, MicrophoneSource};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
@@ -84,18 +85,6 @@ impl RgbFloat {
         )
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CaptureStatus {
-    Idle,
-    Starting,
-    Live {
-        width: usize,
-        height: usize,
-        fps: u32,
-    },
-    Failed(String),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Format {
     width: usize,

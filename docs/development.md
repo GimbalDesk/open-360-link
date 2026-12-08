@@ -69,6 +69,20 @@ Compiled binaries are written to `target/release/`.
 - `target/release/open-360-link-server`
 - `target/release/open-360-link-gui`
 
+### Build the landing page and browser demo
+
+The demo builds the desktop egui interface for WebAssembly and connects it to a simulated camera. Build and serve the Pages output locally with stable Rust and Python 3.
+
+```sh
+rustup target add wasm32-unknown-unknown
+bash scripts/ci/build-pages.sh
+python3 -m http.server 4173 --bind 127.0.0.1 --directory dist/pages
+```
+
+Open [localhost:4173](http://127.0.0.1:4173). The build uses the `wasm-bindgen` CLI version in `Cargo.lock` and installs that version into `target/pages-tools` if needed.
+
+Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. The [Pages workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/pages.yaml) checks the build on pull requests and publishes it from `master`.
+
 ## Platform Notes
 
 For live video preview on Windows and Linux, install standard **FFmpeg 5.1 or later** and make sure `ffmpeg` is on your `PATH`. Use a build with DirectShow on Windows or V4L2 on Linux. Preview relies on `-fps_mode`, introduced in [FFmpeg 5.1](https://github.com/FFmpeg/FFmpeg/blob/n5.1/fftools/ffmpeg_opt.c#L3859-L3863).

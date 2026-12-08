@@ -831,6 +831,35 @@ fn renaming_a_position_keeps_inspector_actions_inside_the_rail() {
 }
 
 #[test]
+fn tracking_controls_keep_the_same_spacing_across_gimbal_models() {
+    let dir = TestDir::new();
+    for height in [485.0, 760.0] {
+        let tracking_positions = |model, extra_control| {
+            let mut view = ViewTest::new(dir.store(), model, true);
+            view.height = height;
+            let framing_y = view.label_center("Reset view", 0).y;
+            let shared = ["Tracking speed", "Slow", "Normal", "Quick"].map(|label| {
+                let center = view.label_center(label, 0);
+                Pos2::new(center.x, center.y - framing_y)
+            });
+            let extra_control_y = view.label_center(extra_control, 0).y - framing_y;
+            (shared, extra_control_y)
+        };
+        let (link, tap_y) = tracking_positions(CameraModel::Link, "Tap camera to track");
+        let (link2, exclusion_y) =
+            tracking_positions(CameraModel::Link2, "Tracking exclusion area");
+        assert_eq!(
+            link, link2,
+            "shared tracking controls at panel height {height}",
+        );
+        assert!(
+            (tap_y - exclusion_y).abs() <= 1.0,
+            "model-specific control at panel height {height}: {tap_y} vs {exclusion_y}",
+        );
+    }
+}
+
+#[test]
 fn failed_tracking_changes_keep_the_previous_selection_and_allow_retry() {
     let dir = TestDir::new();
     let camera = TestCamera::new(MockCameraTransport::new(CameraModel::Link), "mock-link");
@@ -857,6 +886,112 @@ fn failed_tracking_changes_keep_the_previous_selection_and_allow_retry() {
     assert_eq!(view.state.enable_single_tap_tracking, initial_tap);
     view.click("Tap camera to track", 0);
     assert_ne!(view.state.enable_single_tap_tracking, initial_tap);
+}
+
+fn joystick_center(view: &mut ViewTest<MockCameraTransport>) -> Pos2 {
+    view.ctx.enable_accesskit();
+    let layout = view.draw(Vec::new());
+    let tree = layout.platform_output.accesskit_update.unwrap();
+    let pad = tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some("Pan and tilt with arrow keys"))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .expect("joystick bounds");
+    Pos2::new(
+        ((pad.x0 + pad.x1) / 2.0) as f32,
+        ((pad.y0 + pad.y1) / 2.0) as f32,
+    )
+}
+
+#[test]
+fn dragging_the_simulated_joystick_moves_the_preview_until_release() {
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
+    let center = joystick_center(&mut view);
+    let offset = center + Vec2::new(30.0, 20.0);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let preview_pose =
+        |view: &ViewTest<MockCameraTransport>| (view.state.pan_deg, view.state.tilt_deg);
+
+    let initial = preview_pose(&view);
+    view.draw(vec![Event::PointerMoved(center), button(center, true)]);
+    view.draw(vec![Event::PointerMoved(offset)]);
+    let dragged = preview_pose(&view);
+    assert!(
+        dragged.0 > initial.0 && dragged.1 > initial.1,
+        "the frame should move while the pointer is held: {initial:?} -> {dragged:?}",
+    );
+
+    // Advance the command's age without sleeping so the next held frame can repeat.
+    view.state.last_ptz_send_time =
+        view.state.last_ptz_send_time.map(|time| time - Duration::from_millis(80));
+    view.draw(Vec::new());
+    let held = preview_pose(&view);
+    assert!(held.0 > dragged.0 && held.1 > dragged.1);
+
+    view.draw(vec![button(offset, false)]);
+    view.draw(Vec::new());
+    assert_eq!(preview_pose(&view), held);
+    assert_eq!(
+        view.controller.get_pantilt_absolute().unwrap(),
+        ((held.0 * 3600.0) as i32, (held.1 * 3600.0) as i32),
+    );
+
+    view.click("Reset view", 0);
+    assert_eq!(preview_pose(&view), initial);
+}
+
+#[test]
+fn quick_simulator_joystick_drag_moves_even_when_release_arrives_before_the_next_frame() {
+    for (touch, throttled) in [(false, false), (false, true), (true, false)] {
+        let dir = TestDir::new();
+        let mut view = ViewTest::new(dir.store(), CameraModel::Link2, true);
+        let center = joystick_center(&mut view);
+        let offset = center + Vec2::new(30.0, 20.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut events = vec![Event::PointerMoved(center), button(center, true)];
+        if !touch {
+            // Web mouse down runs egui immediately. Move waits for a redraw,
+            // so a quick release can be processed together with the movement.
+            view.draw(std::mem::take(&mut events));
+        }
+        if throttled {
+            // Keep the repeat gate active through the short held frame.
+            view.state.last_ptz_send_time = Some(Instant::now() + Duration::from_secs(3));
+            view.draw(vec![Event::PointerMoved(offset)]);
+        } else {
+            events.push(Event::PointerMoved(offset));
+        }
+        events.push(button(offset, false));
+        if touch {
+            // A whole short touch gesture may be queued before egui redraws.
+            events.push(Event::PointerGone);
+        }
+        view.draw(events);
+        let settled = (view.state.pan_deg, view.state.tilt_deg);
+        assert!(
+            settled.0 > 0.0 && settled.1 > 0.0,
+            "touch {touch}, throttled {throttled}: {settled:?}",
+        );
+        view.draw(Vec::new());
+        assert_eq!((view.state.pan_deg, view.state.tilt_deg), settled);
+        assert!(!view.state.joystick_dragging);
+        assert_eq!(view.state.last_ptz_cmd, (0, 0, 0, 0));
+    }
 }
 
 #[test]

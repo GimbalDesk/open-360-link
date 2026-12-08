@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format};
 use crate::state::CameraAppState;
 use open_360_link_protocol::{Insta360CameraController, TransportError, UvcControlTransport};
 
@@ -19,7 +20,7 @@ fn set_and_confirm<V: Copy + PartialEq>(
     if *current == target {
         Ok(())
     } else {
-        Err("the camera kept its previous setting".into())
+        Err(tr("the camera kept its previous setting").into())
     }
 }
 
@@ -57,17 +58,27 @@ pub(super) fn apply<T: UvcControlTransport>(
         |v| ctrl.set_auto_focus(v),
     );
     let errors: Vec<_> = [
-        ("exposure", exposure),
-        ("exposure compensation", compensation),
-        ("white balance", white_balance),
-        ("focus", focus),
+        (tr("exposure"), exposure),
+        (tr("exposure compensation"), compensation),
+        (tr("white balance"), white_balance),
+        (tr("focus"), focus),
     ]
     .into_iter()
     .filter_map(|(name, result)| result.err().map(|message| format!("{name}: {message}")))
     .collect();
     if errors.is_empty() {
-        state.show_toast("Automatic exposure, white balance and focus are on.", false);
+        state.show_toast(
+            tr("Automatic exposure, white balance and focus are on."),
+            false,
+        );
     } else {
-        state.show_toast(format!("Couldn't confirm {}", errors.join(", ")), true);
+        state.show_toast(
+            tr_format!(
+                "Couldn't confirm {}",
+                "Не удалось подтвердить: {}",
+                errors.join(", ")
+            ),
+            true,
+        );
     }
 }

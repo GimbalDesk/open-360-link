@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use crate::locale::{tr, tr_format};
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, TextEdit, Ui, Vec2,
@@ -15,6 +18,7 @@ use crate::state::{
 };
 use crate::theme::{ins_section_header, InsTheme};
 use crate::video_engine::VideoPreviewEngine;
+use crate::workspace_controls::sidebar_heading;
 
 fn section(ui: &mut Ui, theme: &InsTheme, body: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
@@ -32,17 +36,12 @@ fn section(ui: &mut Ui, theme: &InsTheme, body: impl FnOnce(&mut Ui)) {
 }
 
 fn reset_heading(ui: &mut Ui, title: &str, action: &str, hint: &str, theme: &InsTheme) -> bool {
-    ui.horizontal(|ui| {
-        ui.set_min_height(32.0);
-        ui.label(RichText::new(title).size(15.0).strong().color(theme.text01));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(egui::Button::new(action).min_size(Vec2::new(54.0, 30.0)))
-                .on_hover_text(hint)
-                .clicked()
-        })
-        .inner
+    let title = RichText::new(title).size(15.0).strong().color(theme.text01);
+    sidebar_heading(ui, title, |ui| {
+        ui.add(egui::Button::new(action).min_size(Vec2::new(54.0, 30.0)))
+            .on_hover_text(hint)
+            .clicked()
     })
-    .inner
 }
 
 fn setting_toggle(
@@ -194,6 +193,25 @@ fn build_exposure_curve(points: &[(f32, f32)], mode: u8, iso: u16) -> ExposureCu
     }
 }
 
+fn segment_widths(ui: &Ui, labels: [&str; 3]) -> [f32; 3] {
+    let padding = ui.spacing().button_padding.x * 2.0;
+    let widths = labels.map(|label| {
+        ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), Color32::WHITE)
+                .size()
+                .x
+                .ceil()
+        }) + padding
+    });
+    let spare = (ui.available_width()
+        - widths.iter().sum::<f32>()
+        - ui.spacing().item_spacing.x * (labels.len() - 1) as f32)
+        .max(0.0);
+    let extra = (spare / labels.len() as f32).floor();
+    widths.map(|width| width + extra)
+}
+
 /// Framing, image and device controls for the selected camera.
 pub fn render_right_settings_panel<T: UvcControlTransport>(
     ui: &mut Ui,
@@ -208,8 +226,10 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
         PresetAvailability::Disconnected
     ) {
         section(ui, theme, |ui| {
-            ins_section_header(ui, "Camera controls", theme);
-            ui.label("Connect a camera to adjust framing, image and device settings.");
+            ins_section_header(ui, tr("Camera controls"), theme);
+            ui.label(tr(
+                "Connect a camera to adjust framing, image and device settings.",
+            ));
         });
         return;
     }
@@ -220,13 +240,14 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
         .inner_margin(3.0)
         .show(ui, |ui| {
             let tabs = [
-                (RightSidebarTab::View, "Framing"),
-                (RightSidebarTab::Effects, "Image"),
-                (RightSidebarTab::More, "Device"),
+                (RightSidebarTab::View, tr("Framing")),
+                (RightSidebarTab::Effects, tr("Image")),
+                (RightSidebarTab::More, tr("Device")),
             ];
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.columns(tabs.len(), |columns| {
-                for (column, (tab, label)) in columns.iter_mut().zip(tabs) {
+            let widths = segment_widths(ui, tabs.map(|(_, label)| label));
+            ui.horizontal(|ui| {
+                for ((tab, label), width) in tabs.into_iter().zip(widths) {
                     let current = state.right_tab == tab;
                     let label = RichText::new(label).size(13.0).color(if current {
                         theme.text01
@@ -244,11 +265,12 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
                         } else {
                             Stroke::NONE
                         })
+                        .truncate()
                         .corner_radius(6.0);
-                    let response = column
-                        .add_sized([column.available_width(), 32.0], button.selected(current));
+                    let width = width.min(ui.available_width());
+                    let response = ui.add_sized([width, 32.0], button.selected(current));
                     if response.has_focus() {
-                        column.painter().rect_stroke(
+                        ui.painter().rect_stroke(
                             response.rect,
                             6.0,
                             Stroke::new(1.5_f32, theme.brand_text),
@@ -265,9 +287,15 @@ pub fn render_right_settings_panel<T: UvcControlTransport>(
     ui.add_space(6.0);
     let compact = ui.available_height() < 470.0;
     ui.spacing_mut().scroll = egui::style::ScrollStyle {
-        foreground_color: true,
+        // Keep the content width stable when a camera needs a scrollbar.
+        content_margin: egui::Margin {
+            right: 8,
+            ..egui::Margin::ZERO
+        },
         bar_width: 4.0,
-        ..egui::style::ScrollStyle::solid()
+        floating_width: 4.0,
+        dormant_handle_opacity: 0.6,
+        ..egui::style::ScrollStyle::floating()
     };
     ScrollArea::vertical()
         .id_salt(("camera_controls", state.right_tab as u8))
@@ -348,15 +376,20 @@ fn render_view_tab<T: UvcControlTransport>(
     section(ui, theme, |ui| {
         let gimbal = ctrl.capabilities().support_ptz_drag;
         let title = if gimbal {
-            "Pan, tilt & zoom"
+            tr("Pan, tilt & zoom")
         } else {
-            "Crop & zoom"
+            tr("Crop & zoom")
+        };
+        let reset = if crate::locale::is_russian() {
+            "Сброс"
+        } else {
+            "Reset view"
         };
         if reset_heading(
             ui,
             title,
-            "Reset view",
-            "Center framing and return to 1x zoom",
+            reset,
+            tr("Center framing and return to 1x zoom"),
             theme,
         ) {
             framing::reset_view(state, ctrl);
@@ -391,82 +424,36 @@ fn render_view_tab<T: UvcControlTransport>(
     // ------------------------------------------------------------------------
     // Card 2: `Tracking Settings` / `Framing Settings`
     // ------------------------------------------------------------------------
-    if !ctrl.capabilities().support_track_speed
-        && !ctrl.capabilities().support_area_track
-        && ctrl.model() != CameraModel::Link
+    let capabilities = ctrl.capabilities();
+    let supports_tap_tracking = ctrl.model() == CameraModel::Link;
+    if !capabilities.support_track_speed && !capabilities.support_area_track && !supports_tap_tracking
     {
         return;
     }
     section(ui, theme, |ui| {
-        let speed_heading =
-            ctrl.capabilities().support_track_speed && !ctrl.capabilities().support_area_track;
-        if speed_heading {
-            ui.label(
-                RichText::new("Tracking speed")
-                    .size(15.0)
-                    .strong()
-                    .color(theme.text01),
-            );
+        let title = if capabilities.support_ptz_drag {
+            tr("Tracking")
         } else {
-            let title = if ctrl.capabilities().support_ptz_drag {
-                "Tracking"
-            } else {
-                "Auto framing"
-            };
-            ins_section_header(ui, title, theme);
-            ui.add_space(6.0);
-        }
+            tr("Auto framing")
+        };
+        ins_section_header(ui, title, theme);
+        ui.add_space(6.0);
 
-        // Pause-Track Area row
-        if ctrl.capabilities().support_area_track {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Tracking exclusion area")
-                        .size(13.0_f32)
-                        .color(theme.text01),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let btn_text = if state.show_pause_track_overlay {
-                        "Done"
-                    } else {
-                        "Set"
-                    };
-                    let btn_color = if state.show_pause_track_overlay {
-                        theme.brand_green
-                    } else {
-                        theme.text01
-                    };
-                    if ui
-                        .button(RichText::new(btn_text).size(12.0_f32).color(btn_color))
-                        .clicked()
-                    {
-                        state.show_pause_track_overlay = !state.show_pause_track_overlay;
-                        if state.show_pause_track_overlay {
-                            let _ = ctrl.enter_track_forbidden_area_setting();
-                        } else {
-                            let _ = ctrl.exit_track_forbidden_area_setting();
-                        }
-                    }
-                });
-            });
-            ui.add_space(6.0_f32);
-        }
-
-        if ctrl.capabilities().support_track_speed {
-            if !speed_heading {
-                ui.label(
-                    RichText::new("Tracking speed")
-                        .size(13.0)
-                        .color(theme.text02),
-                );
-            }
+        if capabilities.support_track_speed {
+            ui.label(
+                RichText::new(tr("Tracking speed"))
+                    .size(13.0)
+                    .color(theme.text02),
+            );
             let choices = [
-                (TrackSpeed::Slow, "Slow"),
-                (TrackSpeed::Normal, "Normal"),
-                (TrackSpeed::Fast, "Quick"),
+                (TrackSpeed::Slow, tr("Slow")),
+                (TrackSpeed::Normal, tr("Normal")),
+                (TrackSpeed::Fast, tr("Quick")),
             ];
-            ui.columns(choices.len(), |columns| {
-                for (column, (speed, label)) in columns.iter_mut().zip(choices) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let widths = segment_widths(ui, choices.map(|(_, label)| label));
+                for ((speed, label), width) in choices.into_iter().zip(widths) {
                     let current = state.track_speed == speed;
                     let button =
                         egui::Button::new(RichText::new(label).size(13.0).color(if current {
@@ -474,6 +461,7 @@ fn render_view_tab<T: UvcControlTransport>(
                         } else {
                             theme.text02
                         }))
+                        .truncate()
                         .corner_radius(6.0)
                         .selected(current)
                         .fill(if current {
@@ -489,15 +477,19 @@ fn render_view_tab<T: UvcControlTransport>(
                                 theme.border02
                             },
                         ));
-                    if column
-                        .add_sized([column.available_width(), 30.0], button)
+                    let width = width.min(ui.available_width());
+                    if ui
+                        .add_sized([width, 30.0], button)
                         .clicked()
                         && !current
                     {
                         match ctrl.set_track_speed(speed) {
                             Ok(()) => state.track_speed = speed,
                             Err(error) => state.show_toast(
-                                format!("Couldn't change tracking speed: {error}"),
+                                tr_format!(
+                                    "Couldn't change tracking speed: {error}",
+                                    "Не удалось изменить скорость слежения: {error}"
+                                ),
                                 true,
                             ),
                         }
@@ -507,12 +499,46 @@ fn render_view_tab<T: UvcControlTransport>(
             ui.add_space(4.0);
         }
 
-        // Touch Key AI Tracking switch row (Link 1 only)
-        if ctrl.model() == CameraModel::Link {
+        if capabilities.support_area_track {
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 30.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let (label, color) = if state.show_pause_track_overlay {
+                        (tr("Done"), theme.brand_green)
+                    } else {
+                        (tr("Set"), theme.text01)
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(label).size(12.0).color(color))
+                                .min_size(Vec2::new(0.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        state.show_pause_track_overlay = !state.show_pause_track_overlay;
+                        if state.show_pause_track_overlay {
+                            let _ = ctrl.enter_track_forbidden_area_setting();
+                        } else {
+                            let _ = ctrl.exit_track_forbidden_area_setting();
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(tr("Tracking exclusion area"))
+                                .size(13.0)
+                                .color(theme.text01),
+                        );
+                    });
+                },
+            );
+        }
+
+        if supports_tap_tracking {
             if setting_toggle(
                 ui,
-                "Tap camera to track",
-                Some("Tap the camera touch key to toggle tracking."),
+                tr("Tap camera to track"),
+                Some(tr("Tap the camera touch key to toggle tracking.")),
                 &mut state.enable_single_tap_tracking,
                 true,
                 theme,
@@ -521,7 +547,13 @@ fn render_view_tab<T: UvcControlTransport>(
                     ctrl.set_single_tap_tracking_enabled(state.enable_single_tap_tracking)
                 {
                     state.enable_single_tap_tracking = !state.enable_single_tap_tracking;
-                    state.show_toast(format!("Couldn't change tap tracking: {error}"), true);
+                    state.show_toast(
+                        tr_format!(
+                            "Couldn't change tap tracking: {error}",
+                            "Не удалось изменить слежение по касанию: {error}"
+                        ),
+                        true,
+                    );
                 }
             }
         }
@@ -545,9 +577,9 @@ fn render_effects_tab<T: UvcControlTransport>(
     section(ui, theme, |ui| {
         if reset_heading(
             ui,
-            "Image adjustments",
-            "All auto",
-            "Use automatic exposure, white balance and focus with neutral exposure compensation",
+            tr("Image adjustments"),
+            tr("All auto"),
+            tr("Use automatic exposure, white balance and focus with neutral exposure compensation"),
             theme,
         ) {
             crate::all_auto::apply(ctrl, state);
@@ -558,8 +590,8 @@ fn render_effects_tab<T: UvcControlTransport>(
         // Exposure switch row
         if setting_toggle(
             ui,
-            "Auto exposure",
-            Some("Disable HDR to change exposure."),
+            tr("Auto exposure"),
+            Some(tr("Disable HDR to change exposure.")),
             &mut state.auto_exposure,
             !state.hdr_enabled,
             theme,
@@ -570,7 +602,7 @@ fn render_effects_tab<T: UvcControlTransport>(
         if state.auto_exposure {
             if setting_slider(
                 ui,
-                "Exposure compensation",
+                tr("Exposure compensation"),
                 &mut state.ev_compensation,
                 -3.0..=3.0,
                 0.3,
@@ -595,7 +627,7 @@ fn render_effects_tab<T: UvcControlTransport>(
             }
             if setting_slider(
                 ui,
-                "Shutter",
+                tr("Shutter"),
                 &mut state.shutter_index,
                 0..=SHUTTER_DENOM_LIST.len() - 1,
                 1.0,
@@ -615,13 +647,20 @@ fn render_effects_tab<T: UvcControlTransport>(
         ui.add_space(6.0_f32);
 
         // Auto Focus switch row
-        if setting_toggle(ui, "Autofocus", None, &mut state.auto_focus, true, theme) {
+        if setting_toggle(
+            ui,
+            tr("Autofocus"),
+            None,
+            &mut state.auto_focus,
+            true,
+            theme,
+        ) {
             let _ = ctrl.set_auto_focus(state.auto_focus);
         }
         if !state.auto_focus {
             if setting_slider(
                 ui,
-                "Focus",
+                tr("Focus"),
                 &mut state.manual_focus,
                 0..=100,
                 1.0,
@@ -638,7 +677,7 @@ fn render_effects_tab<T: UvcControlTransport>(
         // White Balance switch row
         if setting_toggle(
             ui,
-            "Auto white balance",
+            tr("Auto white balance"),
             None,
             &mut state.auto_white_balance,
             true,
@@ -649,7 +688,7 @@ fn render_effects_tab<T: UvcControlTransport>(
         if !state.auto_white_balance {
             if setting_slider(
                 ui,
-                "Temperature",
+                tr("Temperature"),
                 &mut state.wb_kelvin,
                 2000..=10000,
                 1.0,
@@ -668,7 +707,7 @@ fn render_effects_tab<T: UvcControlTransport>(
         if show_more {
             if setting_slider(
                 ui,
-                "Brightness",
+                tr("Brightness"),
                 &mut state.brightness,
                 0..=100,
                 1.0,
@@ -681,7 +720,7 @@ fn render_effects_tab<T: UvcControlTransport>(
 
             if setting_slider(
                 ui,
-                "Contrast",
+                tr("Contrast"),
                 &mut state.contrast,
                 0..=100,
                 1.0,
@@ -694,7 +733,7 @@ fn render_effects_tab<T: UvcControlTransport>(
 
             if setting_slider(
                 ui,
-                "Saturation",
+                tr("Saturation"),
                 &mut state.saturation,
                 0..=100,
                 1.0,
@@ -707,7 +746,7 @@ fn render_effects_tab<T: UvcControlTransport>(
 
             if setting_slider(
                 ui,
-                "Sharpness",
+                tr("Sharpness"),
                 &mut state.sharpness,
                 0..=100,
                 1.0,
@@ -725,14 +764,20 @@ fn render_effects_tab<T: UvcControlTransport>(
             if setting_toggle(
                 ui,
                 "HDR",
-                original_link.then_some("Choose 1080p or 720p at 30 fps or lower for HDR."),
+                original_link.then_some(tr("Choose 1080p or 720p at 30 fps or lower for HDR.")),
                 &mut state.hdr_enabled,
                 hdr_available,
                 theme,
             ) {
                 if let Err(error) = ctrl.set_hdr(state.hdr_enabled) {
                     state.hdr_enabled = !state.hdr_enabled;
-                    state.show_toast(format!("Couldn't change HDR: {error}"), true);
+                    state.show_toast(
+                        tr_format!(
+                            "Couldn't change HDR: {error}",
+                            "Не удалось переключить HDR: {error}"
+                        ),
+                        true,
+                    );
                 }
                 if let Ok(ae) = ctrl.get_auto_exposure() {
                     state.auto_exposure = ae;
@@ -758,25 +803,25 @@ fn render_effects_tab<T: UvcControlTransport>(
             // Anti-Flicker combo
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Anti-flicker")
+                    RichText::new(tr("Anti-flicker"))
                         .size(13.0_f32)
                         .color(theme.text01),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let cur_label = match state.anti_flicker {
-                        PowerLineFrequency::Auto => "Auto",
-                        PowerLineFrequency::Hz50 => "50 Hz",
-                        PowerLineFrequency::Hz60 => "60 Hz",
-                        PowerLineFrequency::Disabled => "Off",
+                        PowerLineFrequency::Auto => tr("Auto"),
+                        PowerLineFrequency::Hz50 => tr("50 Hz"),
+                        PowerLineFrequency::Hz60 => tr("60 Hz"),
+                        PowerLineFrequency::Disabled => tr("Off"),
                     };
                     egui::ComboBox::from_id_salt("anti_flicker_combo")
                         .selected_text(cur_label)
                         .show_ui(ui, |ui| {
                             for (frequency, label) in [
-                                (PowerLineFrequency::Auto, "Auto"),
-                                (PowerLineFrequency::Hz50, "50 Hz"),
-                                (PowerLineFrequency::Hz60, "60 Hz"),
-                                (PowerLineFrequency::Disabled, "Off"),
+                                (PowerLineFrequency::Auto, tr("Auto")),
+                                (PowerLineFrequency::Hz50, tr("50 Hz")),
+                                (PowerLineFrequency::Hz60, tr("60 Hz")),
+                                (PowerLineFrequency::Disabled, tr("Off")),
                             ] {
                                 if ui.selectable_label(state.anti_flicker == frequency, label).clicked()
                                     && state.anti_flicker != frequency
@@ -784,7 +829,7 @@ fn render_effects_tab<T: UvcControlTransport>(
                                     match ctrl.set_power_line_frequency(frequency) {
                                         Ok(()) => state.anti_flicker = frequency,
                                         Err(error) => state.show_toast(
-                                            format!("Couldn't change anti-flicker to {label}: {error}"),
+                                            tr_format!("Couldn't change anti-flicker to {label}: {error}", "Не удалось переключить подавление мерцания на «{label}»: {error}"),
                                             true,
                                         ),
                                     }
@@ -797,7 +842,7 @@ fn render_effects_tab<T: UvcControlTransport>(
             if ctrl.model() == CameraModel::Link {
                 if setting_toggle(
                     ui,
-                    "Remember startup settings",
+                    tr("Remember startup settings"),
                     None,
                     &mut state.startup_params_enabled,
                     true,
@@ -812,9 +857,9 @@ fn render_effects_tab<T: UvcControlTransport>(
             ui.add_space(4.0_f32);
             ui.vertical_centered(|ui| {
                 let label = if state.open_more_color {
-                    "Fewer adjustments"
+                    tr("Fewer adjustments")
                 } else {
-                    "More adjustments"
+                    tr("More adjustments")
                 };
                 if ui
                     .button(RichText::new(label).size(12.0_f32).color(theme.text02))
@@ -829,18 +874,18 @@ fn render_effects_tab<T: UvcControlTransport>(
     if ctrl.model().supports_hardware_filter() {
         ui.add_space(10.);
         section(ui, theme, |ui| {
-            ins_section_header(ui, "Camera filter", theme);
+            ins_section_header(ui, tr("Camera filter"), theme);
             render_filter_picker(ui, state, ctrl);
         });
     }
 
     ui.add_space(10.);
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Preview effects", theme);
-        ui.weak("Applies to this preview and its screenshots.");
+        ins_section_header(ui, tr("Preview effects"), theme);
+        ui.weak(tr("Applies to this preview and its screenshots."));
         setting_toggle(
             ui,
-            "Skin retouching",
+            tr("Skin retouching"),
             None,
             &mut state.makeup_enabled,
             true,
@@ -850,7 +895,7 @@ fn render_effects_tab<T: UvcControlTransport>(
             ui.add_space(6.0_f32);
             setting_slider(
                 ui,
-                "Intensity",
+                tr("Intensity"),
                 &mut state.makeup_intensity,
                 0..=100,
                 1.0,
@@ -861,7 +906,7 @@ fn render_effects_tab<T: UvcControlTransport>(
         }
         if ctrl.model() == CameraModel::Link {
             ui.add_space(6.);
-            ui.label("Color filter");
+            ui.label(tr("Color filter"));
             render_filter_picker(ui, state, ctrl);
         }
     });
@@ -893,7 +938,7 @@ fn render_filter_picker<T: UvcControlTransport>(
     let label = FILTERS
         .iter()
         .find(|(mode, _)| Some(*mode) == current)
-        .map_or("Choose filter", |(_, label)| *label);
+        .map_or(tr("Choose filter"), |(_, label)| tr(label));
     egui::ComboBox::from_id_salt("image_filter")
         .width(ui.available_width())
         .height(320.)
@@ -901,12 +946,16 @@ fn render_filter_picker<T: UvcControlTransport>(
         .show_ui(ui, |ui| {
             for (mode, label) in FILTERS {
                 let active = current == Some(mode);
-                if ui.selectable_label(active, label).clicked() && !active {
+                if ui.selectable_label(active, tr(label)).clicked() && !active {
                     if hardware {
                         match ctrl.set_filter(mode) {
                             Ok(()) => state.camera_filter = Some(mode),
                             Err(err) => state.show_toast(
-                                format!("Couldn’t apply camera filter: {err}"), true,
+                                tr_format!(
+                                    "Couldn’t apply camera filter: {err}",
+                                    "Не удалось применить фильтр камеры: {err}"
+                                ),
+                                true,
                             ),
                         }
                     } else {
@@ -932,7 +981,7 @@ fn render_more_tab<T: UvcControlTransport>(
     section(ui, theme, |ui| {
         if setting_toggle(
             ui,
-            "Gesture controls",
+            tr("Gesture controls"),
             None,
             &mut state.enable_all_gestures,
             true,
@@ -945,14 +994,14 @@ fn render_more_tab<T: UvcControlTransport>(
 
         ui.indent("gesture_actions", |ui| {
             let tracking_label = if ctrl.capabilities().support_ptz_drag {
-                "Toggle tracking with palm"
+                tr("Toggle tracking with palm")
             } else {
-                "Toggle framing with palm"
+                tr("Toggle framing with palm")
             };
             if setting_toggle(
                 ui,
                 tracking_label,
-                Some("Show an open palm to toggle tracking."),
+                Some(tr("Show an open palm to toggle tracking.")),
                 &mut state.use_gesture_palm,
                 state.enable_all_gestures,
                 theme,
@@ -962,8 +1011,8 @@ fn render_more_tab<T: UvcControlTransport>(
 
             if setting_toggle(
                 ui,
-                "Open whiteboard with V",
-                Some("Show a V sign to toggle Whiteboard mode."),
+                tr("Open whiteboard with V"),
+                Some(tr("Show a V sign to toggle Whiteboard mode.")),
                 &mut state.use_gesture_v,
                 state.enable_all_gestures,
                 theme,
@@ -973,8 +1022,8 @@ fn render_more_tab<T: UvcControlTransport>(
 
             if setting_toggle(
                 ui,
-                "Zoom with L shape",
-                Some("Make an L shape to control zoom."),
+                tr("Zoom with L shape"),
+                Some(tr("Make an L shape to control zoom.")),
                 &mut state.use_gesture_l,
                 state.enable_all_gestures,
                 theme,
@@ -990,17 +1039,17 @@ fn render_more_tab<T: UvcControlTransport>(
     // Card 2: `Audio Mode`
     // ------------------------------------------------------------------------
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Audio", theme);
+        ins_section_header(ui, tr("Audio"), theme);
         ui.add_space(6.0_f32);
 
         if ctrl.capabilities().support_audio_capture_mode {
             let mut modes = vec![
-                (AudioCaptureMode::VoiceFocus, "Voice focus"),
-                (AudioCaptureMode::VoiceSuppression, "Voice suppression"),
-                (AudioCaptureMode::MusicBalance, "Music balance"),
+                (AudioCaptureMode::VoiceFocus, tr("Voice focus")),
+                (AudioCaptureMode::VoiceSuppression, tr("Voice suppression")),
+                (AudioCaptureMode::MusicBalance, tr("Music balance")),
             ];
             if ctrl.capabilities().support_sound_wall {
-                modes.push((AudioCaptureMode::SoundWall, "Sound wall"));
+                modes.push((AudioCaptureMode::SoundWall, tr("Sound wall")));
             }
 
             ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.25_f32, theme.text03);
@@ -1015,7 +1064,7 @@ fn render_more_tab<T: UvcControlTransport>(
             }
         } else if setting_toggle(
             ui,
-            "Noise reduction",
+            tr("Noise reduction"),
             None,
             &mut state.audio_denoise,
             true,
@@ -1031,12 +1080,12 @@ fn render_more_tab<T: UvcControlTransport>(
     // Card 3: `Other Settings`
     // ------------------------------------------------------------------------
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Orientation", theme);
+        ins_section_header(ui, tr("Orientation"), theme);
         ui.add_space(6.0_f32);
 
         if setting_toggle(
             ui,
-            "Mirror horizontally",
+            tr("Mirror horizontally"),
             None,
             &mut state.horizontal_mirror,
             true,
@@ -1048,7 +1097,7 @@ fn render_more_tab<T: UvcControlTransport>(
         if ctrl.capabilities().support_mirror_vertically {
             if setting_toggle(
                 ui,
-                "Mirror vertically",
+                tr("Mirror vertically"),
                 None,
                 &mut state.vertical_mirror,
                 true,
@@ -1059,8 +1108,8 @@ fn render_more_tab<T: UvcControlTransport>(
         }
 
         if ctrl.capabilities().support_smart_adjustment {
-            if setting_toggle(ui, "Smart adjustment",
-                Some("Automatically search for your head within a small range and adjust to the optimal angle."),
+            if setting_toggle(ui, tr("Smart adjustment"),
+                Some(tr("Automatically search for your head within a small range and adjust to the optimal angle.")),
                 &mut state.smart_adjustment,
                 true,
                 theme,
@@ -1073,8 +1122,8 @@ fn render_more_tab<T: UvcControlTransport>(
             let enabled = !state.format_preset.is_4k();
             if setting_toggle(
                 ui,
-                "Level horizon",
-                Some("Keep the horizon level automatically."),
+                tr("Level horizon"),
+                Some(tr("Keep the horizon level automatically.")),
                 &mut state.horizontal_correction,
                 enabled,
                 theme,
@@ -1087,7 +1136,7 @@ fn render_more_tab<T: UvcControlTransport>(
             let previous_roll = state.roll_deg;
             if setting_slider(
                 ui,
-                "Horizon angle",
+                tr("Horizon angle"),
                 &mut state.roll_deg,
                 -1.0..=1.0,
                 0.1,
@@ -1097,7 +1146,13 @@ fn render_more_tab<T: UvcControlTransport>(
             ) {
                 if let Err(error) = ctrl.set_roll((state.roll_deg * 10.0_f32) as i16) {
                     state.roll_deg = previous_roll;
-                    state.show_toast(format!("Couldn't change the horizon angle: {error}"), true);
+                    state.show_toast(
+                        tr_format!(
+                            "Couldn't change the horizon angle: {error}",
+                            "Не удалось изменить наклон горизонта: {error}"
+                        ),
+                        true,
+                    );
                 }
             }
         }
@@ -1109,20 +1164,28 @@ fn render_more_tab<T: UvcControlTransport>(
     // Card 4: `Compatibility Settings`
     // ------------------------------------------------------------------------
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Video formats", theme);
+        ins_section_header(ui, tr("Video formats"), theme);
         ui.add_space(6.0_f32);
 
         if setting_toggle(
             ui,
-            "Portrait & 60 fps",
-            Some("Unlock 60fps high frame rate and 9:16 portrait resolution in UVC."),
+            tr("Portrait & 60 fps"),
+            Some(tr(
+                "Unlock 60fps high frame rate and 9:16 portrait resolution in UVC.",
+            )),
             &mut state.vertical_resolution_mode,
             !state.is_recording,
             theme,
         ) {
             if let Err(error) = ctrl.set_vertical_screen(state.vertical_resolution_mode) {
                 state.vertical_resolution_mode = !state.vertical_resolution_mode;
-                state.show_toast(format!("Couldn't change portrait and 60 fps support: {error}"), true);
+                state.show_toast(
+                    tr_format!(
+                        "Couldn't change portrait and 60 fps support: {error}",
+                        "Не удалось изменить поддержку вертикального формата и 60 кадр/с: {error}"
+                    ),
+                    true,
+                );
             } else if !state.vertical_resolution_mode
                 && (state.format_preset.is_vertical() || state.format_preset.fps() > 30)
             {
@@ -1133,8 +1196,8 @@ fn render_more_tab<T: UvcControlTransport>(
         if state.vertical_resolution_mode && ctrl.model() == CameraModel::Link {
             if setting_toggle(
                 ui,
-                "Lock vertical shot",
-                Some("Lock gimbal at 90° in vertical shooting mode."),
+                tr("Lock vertical shot"),
+                Some(tr("Lock gimbal at 90° in vertical shooting mode.")),
                 &mut state.forced_vertical_lock,
                 true,
                 theme,
@@ -1146,15 +1209,21 @@ fn render_more_tab<T: UvcControlTransport>(
         if ctrl.model() != CameraModel::Link {
             if setting_toggle(
                 ui,
-                "Allow 360p",
-                Some("Allow 360p resolution selection."),
+                tr("Allow 360p"),
+                Some(tr("Allow 360p resolution selection.")),
                 &mut state.low_resolution_mode,
                 !state.is_recording,
                 theme,
             ) {
                 if let Err(error) = ctrl.set_low_resolution(state.low_resolution_mode) {
                     state.low_resolution_mode = !state.low_resolution_mode;
-                    state.show_toast(format!("Couldn't change 360p support: {error}"), true);
+                    state.show_toast(
+                        tr_format!(
+                            "Couldn't change 360p support: {error}",
+                            "Не удалось изменить поддержку 360p: {error}"
+                        ),
+                        true,
+                    );
                 } else {
                     state.format_preset = if state.low_resolution_mode {
                         CaptureFormat::new(640, 360, 30)
@@ -1172,12 +1241,12 @@ fn render_more_tab<T: UvcControlTransport>(
     // Card 5: `Device Info & Factory Reset`
     // ------------------------------------------------------------------------
     section(ui, theme, |ui| {
-        ins_section_header(ui, "Device information", theme);
+        ins_section_header(ui, tr("Device information"), theme);
         ui.add_space(6.0_f32);
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Firmware version")
+                RichText::new(tr("Firmware version"))
                     .size(12.0_f32)
                     .color(theme.text02),
             );
@@ -1192,7 +1261,7 @@ fn render_more_tab<T: UvcControlTransport>(
         ui.add_space(3.0_f32);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Serial number")
+                RichText::new(tr("Serial number"))
                     .size(12.0_f32)
                     .color(theme.text02),
             );
@@ -1209,7 +1278,7 @@ fn render_more_tab<T: UvcControlTransport>(
         ui.vertical_centered_justified(|ui| {
             if ui
                 .button(
-                    RichText::new("Factory reset")
+                    RichText::new(tr("Factory reset"))
                         .size(13.0_f32)
                         .color(theme.text02),
                 )
@@ -1255,6 +1324,57 @@ fn arrow_step(ui: &Ui, response: &egui::Response) -> Vec2 {
     })
 }
 
+fn sync_joystick_position<T: UvcControlTransport>(
+    state: &mut CameraAppState,
+    ctrl: &Insta360CameraController<T>,
+) {
+    if let Ok((pan, tilt)) = ctrl.get_pantilt_absolute() {
+        state.pan_deg = pan as f32 / 3600.0;
+        state.tilt_deg = tilt as f32 / 3600.0;
+    }
+}
+
+fn joystick_command(offset: Vec2) -> (u8, i8, u8, i8) {
+    let velocity = |axis: f32| -> (u8, i8) {
+        if axis.abs() < 8.0 {
+            return (0, 0);
+        }
+        let speed = (1.0 + 6.0 * ((axis.abs() - 8.0) / 30.0).min(1.0)).round() as u8;
+        (speed, axis.signum() as i8)
+    };
+    let (ps, pd) = velocity(offset.x);
+    let (ts, td) = velocity(offset.y);
+    (ps, pd, ts, td)
+}
+
+fn quick_joystick_release(ui: &Ui, response: &egui::Response, held: bool) -> Option<Pos2> {
+    let (press, release) = ui.input(|input| {
+        let mut buttons = input.events.iter().rev().filter_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                ..
+            } => Some((*pos, *pressed)),
+            _ => None,
+        });
+        let (release, false) = buttons.next()? else {
+            return None;
+        };
+        let press = buttons
+            .next()
+            .and_then(|(pos, pressed)| pressed.then_some(pos));
+        Some((press, release))
+    })?;
+    (held
+        || press.is_some_and(|press| {
+            response.interact_rect.contains(press)
+                && ui.ctx().layer_id_at(press) == Some(response.layer_id)
+                && press.distance(release) >= 8.0
+        }))
+    .then_some(release)
+}
+
 fn render_joystick_pad<T: UvcControlTransport>(
     ui: &mut Ui,
     state: &mut CameraAppState,
@@ -1263,10 +1383,11 @@ fn render_joystick_pad<T: UvcControlTransport>(
     theme: &InsTheme,
 ) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
-    let response =
-        response.on_hover_text("Drag to pan and tilt, or focus the pad and use the arrow keys.");
+    let response = response.on_hover_text(tr(
+        "Drag to pan and tilt, or focus the pad and use the arrow keys.",
+    ));
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, "Pan and tilt with arrow keys")
+        egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Pan and tilt with arrow keys"))
     });
     let scale = size / 128.0;
     let center = rect.center();
@@ -1290,42 +1411,66 @@ fn render_joystick_pad<T: UvcControlTransport>(
     let mut knob = center;
     let key_step = arrow_step(ui, &response);
     let drag = response.dragged() || response.is_pointer_button_down_on();
+    let simulated = ctrl.camera_info().unique_id.starts_with("mock-");
+    let moved_id = response.id.with("simulated-joystick-moved");
+    let quick_release = if simulated && !drag && response.enabled() {
+        let moved = ui
+            .data_mut(|data| data.remove_temp::<bool>(moved_id))
+            .unwrap_or(false);
+        // Web input may coalesce motion with release before a drag frame runs.
+        if moved {
+            None
+        } else {
+            quick_joystick_release(ui, &response, state.joystick_dragging)
+        }
+    } else {
+        None
+    };
     if drag {
         if let Some(pos) = response.interact_pointer_pos() {
             response.request_focus();
             let offset = pos - center;
             knob += offset.normalized() * offset.length().min(35.0 * scale);
-            let velocity = |axis: f32| -> (u8, i8) {
-                if axis.abs() < 8.0 {
-                    return (0, 0);
-                }
-                let speed = (1.0 + 6.0 * ((axis.abs() - 8.0) / 30.0).min(1.0)).round() as u8;
-                (speed, axis.signum() as i8)
-            };
-            let (ps, pd) = velocity(offset.x);
-            let (ts, td) = velocity(offset.y);
-            let cmd = (ps, pd, ts, td);
+            let cmd @ (ps, pd, ts, td) = joystick_command(offset);
             state.joystick_dragging = true;
+            let interval = Duration::from_millis(70);
+            let stopped = cmd == (0, 0, 0, 0);
+            // The simulator advances one step per relative write. A real camera
+            // keeps moving until the controller changes or stops its velocity.
+            let repeat = simulated && !stopped;
             let can_send = state
                 .last_ptz_send_time
-                .is_none_or(|t| t.elapsed().as_millis() >= 70);
-            if cmd != state.last_ptz_cmd && (can_send || cmd == (0, 0, 0, 0)) {
+                .is_none_or(|t| t.elapsed() >= interval);
+            if (cmd != state.last_ptz_cmd || repeat) && (can_send || stopped) {
                 state.ptz_presets.cancel_recall();
                 state.nudge_stop_at = None;
-                let _ = ctrl.set_pantilt_relative_ext(ps, pd, ts, td);
+                let sent = ctrl.set_pantilt_relative_ext(ps, pd, ts, td).is_ok();
                 state.last_ptz_cmd = cmd;
-                state.last_ptz_send_time = Some(std::time::Instant::now());
+                state.last_ptz_send_time = Some(crate::clock::Instant::now());
+                if repeat && sent {
+                    ui.data_mut(|data| data.insert_temp(moved_id, true));
+                    sync_joystick_position(state, ctrl);
+                }
+            }
+            if repeat {
+                let elapsed = state.last_ptz_send_time.map_or(Duration::ZERO, |t| t.elapsed());
+                ui.ctx().request_repaint_after(interval.saturating_sub(elapsed));
             }
         }
-    } else if state.joystick_dragging {
+    } else if state.joystick_dragging || quick_release.is_some() {
         state.joystick_dragging = false;
+        if let Some(pos) = quick_release {
+            let cmd @ (ps, pd, ts, td) = joystick_command(pos - center);
+            if cmd != (0, 0, 0, 0) && ctrl.set_pantilt_relative_ext(ps, pd, ts, td).is_ok() {
+                state.ptz_presets.cancel_recall();
+                state.last_ptz_send_time = Some(crate::clock::Instant::now());
+                sync_joystick_position(state, ctrl);
+            }
+        }
         if state.last_ptz_cmd != (0, 0, 0, 0) {
             let _ = ctrl.stop_pantilt_relative();
             state.last_ptz_cmd = (0, 0, 0, 0);
-            if let Ok((pan, tilt)) = ctrl.get_pantilt_absolute() {
-                state.pan_deg = pan as f32 / 3600.0;
-                state.tilt_deg = tilt as f32 / 3600.0;
-            }
+            sync_joystick_position(state, ctrl);
         }
     } else {
         // A quick click may arrive with press and release in the same frame.
@@ -1376,10 +1521,11 @@ fn render_viewport_crop_box<T: UvcControlTransport>(
     theme: &InsTheme,
 ) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(142.0, 104.0), Sense::click_and_drag());
-    let response =
-        response.on_hover_text("Zoom in, then drag or use the arrow keys to move the crop.");
+    let response = response.on_hover_text(tr(
+        "Zoom in, then drag or use the arrow keys to move the crop.",
+    ));
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, "Move crop with arrow keys")
+        egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Move crop with arrow keys"))
     });
     let key_step = arrow_step(ui, &response);
     if response.is_pointer_button_down_on() {
@@ -1399,7 +1545,7 @@ fn render_viewport_crop_box<T: UvcControlTransport>(
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "Full frame",
+            tr("Full frame"),
             FontId::proportional(13.0),
             theme.text02,
         );
@@ -1471,7 +1617,7 @@ fn render_zoom_rocker<T: UvcControlTransport>(
     controls.spacing_mut().item_spacing.y = 0.0;
     let button_height = if compact { 32.0 } else { 40.0 };
     let value_height = controls.available_height() - 2.0 * button_height;
-    for (delta, symbol, hint) in [(0.1, "+", "Zoom in"), (-0.1, "-", "Zoom out")] {
+    for (delta, symbol, hint) in [(0.1, "+", tr("Zoom in")), (-0.1, "-", tr("Zoom out"))] {
         if delta < 0.0 {
             let (value, _) =
                 controls.allocate_exact_size(Vec2::new(42.0, value_height), Sense::hover());
@@ -1557,7 +1703,7 @@ fn preset_card(
         painter.text(
             center,
             Align2::CENTER_CENTER,
-            "Saved",
+            tr("Saved"),
             FontId::proportional(12.0),
             theme.text02,
         );
@@ -1611,7 +1757,7 @@ fn preset_card_menu(
     let response = egui::containers::menu::MenuButton::from_button(button)
         .ui(&mut menu, contents)
         .0;
-    let hint = format!("Options for {name}");
+    let hint = tr_format!("Options for {name}", "Действия с «{name}»");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &hint));
     response.on_hover_text(hint);
 }
@@ -1631,9 +1777,13 @@ fn rename_position(
             ui.add(egui::Image::new((texture.id(), Vec2::new(48.0, 27.0))).corner_radius(4.0));
         }
         ui.heading(
-            RichText::new(format!("Rename preset {}", slot + 1))
-                .size(15.0)
-                .color(theme.text01),
+            RichText::new(tr_format!(
+                "Rename preset {}",
+                "Переименовать позицию {}",
+                slot + 1
+            ))
+            .size(15.0)
+            .color(theme.text01),
         );
     });
     let (_, name) = presets.rename.as_mut()?;
@@ -1642,7 +1792,7 @@ fn rename_position(
             .id(preset_name_id(slot))
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(8, 6))
-            .hint_text("Preset name")
+            .hint_text(tr("Preset name"))
             .char_limit(64),
     );
     let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
@@ -1658,14 +1808,14 @@ fn rename_position(
                 let save = ui
                     .add_enabled(
                         can_save,
-                        egui::Button::new(RichText::new("Save").color(theme.brand_text))
+                        egui::Button::new(RichText::new(tr("Save")).color(theme.brand_text))
                             .fill(theme.brand_light)
                             .stroke(Stroke::new(1.0_f32, theme.brand_text))
                             .min_size(Vec2::new(64.0, 30.0)),
                     )
                     .clicked();
                 let cancel = ui
-                    .add(egui::Button::new("Cancel").min_size(Vec2::new(64.0, 30.0)))
+                    .add(egui::Button::new(tr("Cancel")).min_size(Vec2::new(64.0, 30.0)))
                     .clicked();
                 (save, cancel)
             },
@@ -1683,7 +1833,7 @@ fn rename_position(
 /// every free hardware slot, including gaps left by another controller.
 fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str) {
     if ui
-        .add_enabled(presets.can_rename(), egui::Button::new("Rename"))
+        .add_enabled(presets.can_rename(), egui::Button::new(tr("Rename")))
         .clicked()
     {
         presets.rename = Some((slot, name.to_owned()));
@@ -1700,7 +1850,7 @@ fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str)
         edit.store(ui.ctx(), id);
     }
     if ui
-        .add_enabled(presets.can_edit_slots(), egui::Button::new("Delete"))
+        .add_enabled(presets.can_edit_slots(), egui::Button::new(tr("Delete")))
         .clicked()
     {
         presets.confirm_delete = Some(slot);
@@ -1718,8 +1868,8 @@ fn render_ptz_presets<T: UvcControlTransport>(
     theme: &InsTheme,
 ) -> Option<(usize, PresetAction)> {
     if !matches!(presets.availability, PresetAvailability::Ready) {
-        ins_section_header(ui, "Presets", theme);
-        ui.label("This camera has no hardware gimbal.");
+        ins_section_header(ui, tr("Presets"), theme);
+        ui.label(tr("This camera has no hardware gimbal."));
         return None;
     }
     if let Some((slot, _)) = presets.rename {
@@ -1731,91 +1881,96 @@ fn render_ptz_presets<T: UvcControlTransport>(
     let first_free = (0..presets.slot_count()).find(|&slot| !presets.occupied(slot));
     let can_save = can_move && presets.can_edit_slots() && presets.camera_error.is_none();
     let mut action = None;
-    ui.horizontal(|ui| {
-        ui.set_min_height(32.0);
-        ui.label(
-            RichText::new("Presets")
-                .strong()
-                .size(15.0)
-                .color(theme.text01),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 5.0;
-            let (manage, _) = egui::containers::menu::MenuButton::from_button(
-                egui::Button::new("...")
-                    .frame(false)
-                    .min_size(Vec2::new(26.0, 30.0)),
-            )
-            .ui(ui, |ui| {
-                if ui.button("Refresh slots").clicked() {
-                    presets.retry(ctrl);
-                    ui.close();
+    let title = RichText::new(tr("Presets")).strong().size(15.0).color(theme.text01);
+    sidebar_heading(ui, title, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding.x = 5.0;
+        let (manage, _) = egui::containers::menu::MenuButton::from_button(
+            egui::Button::new("...")
+                .frame(false)
+                .min_size(Vec2::new(26.0, 30.0)),
+        )
+        .ui(ui, |ui| {
+            if ui.button(tr("Refresh slots")).clicked() {
+                presets.retry(ctrl);
+                ui.close();
+            }
+            if first_free.is_some() {
+                ui.separator();
+            }
+            for slot in 0..presets.slot_count() {
+                if presets.occupied(slot) {
+                    let name = presets.name(slot);
+                    ui.menu_button(format!("{}. {name}", slot + 1), |ui| {
+                        position_menu(ui, presets, slot, &name)
+                    });
+                    continue;
                 }
-                if first_free.is_some() {
-                    ui.separator();
-                }
-                for slot in 0..presets.slot_count() {
-                    if presets.occupied(slot) {
-                        let name = presets.name(slot);
-                        ui.menu_button(format!("{}. {name}", slot + 1), |ui| {
-                            position_menu(ui, presets, slot, &name)
-                        });
-                        continue;
-                    }
-                    if ui
-                        .add_enabled(
-                            can_save,
-                            egui::Button::new(format!("Save to slot {}", slot + 1)),
-                        )
-                        .clicked()
-                    {
-                        action = Some((slot, PresetAction::Save(None)));
-                        ui.close();
-                    }
-                }
-            });
-            manage.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "Manage presets")
-            });
-            manage.on_hover_text("Manage presets");
-            if let Some(slot) = first_free {
                 if ui
                     .add_enabled(
                         can_save,
-                        egui::Button::new("Add preset").min_size(Vec2::new(75.0, 30.0)),
+                        egui::Button::new(tr_format!(
+                            "Save to slot {}",
+                            "Сохранить в ячейку {}",
+                            slot + 1
+                        )),
                     )
-                    .on_hover_text(format!("Save the current position in slot {}", slot + 1))
-                    .on_disabled_hover_text("Finish tracking or moving the gimbal before saving.")
                     .clicked()
                 {
                     action = Some((slot, PresetAction::Save(None)));
+                    ui.close();
                 }
-            } else if presets.slot_count() > 0 {
-                ui.label(
-                    RichText::new(format!(
-                        "{} of {} saved",
-                        presets.slot_count(),
-                        presets.slot_count()
-                    ))
-                    .size(12.0)
-                    .color(theme.text02),
-                );
             }
         });
+        manage.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Manage presets"))
+        });
+        manage.on_hover_text(tr("Manage presets"));
+        if let Some(slot) = first_free {
+            if ui
+                .add_enabled(
+                    can_save,
+                    egui::Button::new(tr("Add preset")).min_size(Vec2::new(75.0, 30.0)),
+                )
+                .on_hover_text(tr_format!(
+                    "Save the current position in slot {}",
+                    "Сохранить текущую позицию в ячейку {}",
+                    slot + 1
+                ))
+                .on_disabled_hover_text(tr(
+                    "Finish tracking or moving the gimbal before saving.",
+                ))
+                .clicked()
+            {
+                action = Some((slot, PresetAction::Save(None)));
+            }
+        } else if presets.slot_count() > 0 {
+            ui.label(
+                RichText::new(tr_format!(
+                    "{} of {} saved",
+                    "Сохранено {} из {}",
+                    presets.slot_count(),
+                    presets.slot_count()
+                ))
+                .size(12.0)
+                .color(theme.text02),
+            );
+        }
     });
     if let Some(err) = &presets.camera_error {
         ui.colored_label(theme.error, err);
         return None;
     }
     if presets.slot_count() == 0 {
-        ui.label("This camera did not report any preset slots.");
+        ui.label(tr("This camera did not report any preset slots."));
         return None;
     }
     if let Some(err) = &presets.storage_error {
         ui.colored_label(theme.error, err);
     } else if !presets.can_rename() {
-        ui.label("Camera serial unavailable. Names and thumbnails cannot be saved.");
+        ui.label(tr(
+            "Camera serial unavailable. Names and thumbnails cannot be saved.",
+        ));
     }
 
     let occupied: Vec<_> = presets.occupied_slots().collect();
@@ -1831,7 +1986,7 @@ fn render_ptz_presets<T: UvcControlTransport>(
     let gap = if compact { 5.0 } else { 8.0 };
     let width = ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).floor();
     if occupied.is_empty() && !presets.uses_local_positions() {
-        ui.label(RichText::new("No saved positions yet.").color(theme.text02));
+        ui.label(RichText::new(tr("No saved positions yet.")).color(theme.text02));
     }
     if columns <= 2 {
         ui.add_space(3.0);
@@ -1856,10 +2011,10 @@ fn render_ptz_presets<T: UvcControlTransport>(
                             )
                         })
                         .inner
-                        .on_hover_text(format!("Recall {name}"))
-                        .on_disabled_hover_text(
+                        .on_hover_text(tr_format!("Recall {name}", "Вернуться к позиции «{name}»"))
+                        .on_disabled_hover_text(tr(
                             "Switch to Normal mode and stop moving the gimbal.",
-                        );
+                        ));
                     if card.clicked() {
                         action = Some((slot, PresetAction::Recall));
                     }
@@ -1872,7 +2027,7 @@ fn render_ptz_presets<T: UvcControlTransport>(
     }
     if presets.uses_local_positions() && (!compact || occupied.is_empty()) {
         ui.label(
-            RichText::new("Saved locally for this camera.")
+            RichText::new(tr("Saved locally for this camera."))
                 .size(12.0)
                 .color(theme.text02),
         );
@@ -1885,12 +2040,16 @@ fn render_ptz_presets<T: UvcControlTransport>(
     }
     if let Some(slot) = presets.confirm_delete {
         ui.add_space(6.0);
-        ui.label(format!("Delete {}?", presets.name(slot)));
+        ui.label(tr_format!(
+            "Delete {}?",
+            "Удалить «{}»?",
+            presets.name(slot)
+        ));
         ui.horizontal(|ui| {
-            if ui.button("Delete preset").clicked() {
+            if ui.button(tr("Delete preset")).clicked() {
                 action = Some((slot, PresetAction::Delete));
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(tr("Cancel")).clicked() {
                 presets.confirm_delete = None;
             }
         });
@@ -1924,13 +2083,17 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
 ) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Exposure curve")
+            RichText::new(tr("Exposure curve"))
                 .size(13.0_f32)
                 .color(theme.text01),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
-                .button(RichText::new("Remove").size(14.0_f32).color(theme.text02))
+                .button(
+                    RichText::new(tr("Remove"))
+                        .size(14.0_f32)
+                        .color(theme.text02),
+                )
                 .clicked()
             {
                 if state.spline_points.len() > 2 {
@@ -1941,7 +2104,11 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
                 }
             }
             if ui
-                .button(RichText::new("Reset").size(14.0_f32).color(theme.text02))
+                .button(
+                    RichText::new(tr("Reset"))
+                        .size(14.0_f32)
+                        .color(theme.text02),
+                )
                 .clicked()
             {
                 state.spline_points = vec![
@@ -1963,9 +2130,9 @@ fn render_exposure_curve_canvas<T: UvcControlTransport>(
         Vec2::new(ui.available_width(), 140.0),
         Sense::click_and_drag(),
     );
-    let response = response.on_hover_text("Left/right selects a point. Up/down adjusts exposure. Shift+left/right moves the point. Enter adds a midpoint.");
+    let response = response.on_hover_text(tr("Left/right selects a point. Up/down adjusts exposure. Shift+left/right moves the point. Enter adds a midpoint."));
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Exposure curve editor")
+        egui::WidgetInfo::labeled(egui::Role::Unknown, true, tr("Exposure curve editor"))
     });
     let point_id = response.id.with("selected");
     let mut selected = ui

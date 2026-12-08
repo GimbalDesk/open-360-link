@@ -12,6 +12,7 @@ pub(crate) enum Icon {
     Play,
     Shutter,
     Record,
+    #[cfg(not(target_arch = "wasm32"))]
     Stop,
     Offline,
     Framing,
@@ -125,6 +126,7 @@ impl Icon {
                 painter.circle_stroke(p(12., 12.), 8. * scale, stroke);
                 painter.circle_filled(p(12., 12.), 3.5 * scale, color);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Stop => {
                 painter.rect_filled(
                     Rect::from_min_max(p(5., 5.), p(19., 19.)),
@@ -183,18 +185,18 @@ pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     };
     ui.painter()
         .rect(rect, 9., visuals.weak_bg_fill, border, StrokeKind::Middle);
+    let color = visuals.fg_stroke.color;
+    #[cfg(not(target_arch = "wasm32"))]
+    let color = if matches!(icon, Icon::Stop) { ui.visuals().error_fg_color } else { color };
     icon.paint(
         ui.painter(),
         Rect::from_center_size(rect.center(), Vec2::splat(20.)),
-        if matches!(icon, Icon::Stop) {
-            ui.visuals().error_fg_color
-        } else {
-            visuals.fg_stroke.color
-        },
+        color,
     );
     response.on_hover_text(label)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn paint_microphone(
     painter: &Painter,
     rect: Rect,
@@ -291,6 +293,26 @@ pub(crate) fn mode_button(
         ink,
     );
     response.on_hover_text(label)
+}
+
+/// Lay out the actions from the trailing edge so translated headings can't cover them.
+pub(crate) fn sidebar_heading<R>(
+    ui: &mut Ui,
+    title: egui::RichText,
+    actions: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 32.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let result = ui.scope(actions).inner;
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(title).wrap());
+            });
+            result
+        },
+    )
+    .inner
 }
 
 pub(crate) fn fit_frame(bounds: Rect, aspect: f32) -> Rect {

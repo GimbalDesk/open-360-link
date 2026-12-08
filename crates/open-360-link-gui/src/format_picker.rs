@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format};
 use egui::{vec2, Key, Popup, PopupCloseBehavior, RectAlign, Response, RichText, StrokeKind, Ui};
 use open_360_link_protocol::CameraModel;
 
@@ -63,7 +64,7 @@ impl Insta360App {
                 let space_above = button.rect.top() - ui.ctx().content_rect().top();
                 ui.set_max_height(space_above);
                 if self.video_engine.format_catalog_pending() {
-                    ui.label("Reading camera formats…");
+                    ui.label(tr("Reading camera formats…"));
                     return None;
                 }
                 let height = (space_above - 150.).clamp(0., 250.);
@@ -151,8 +152,9 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
         ink,
         egui::Stroke::NONE,
     ));
-    response.on_hover_text(format!(
+    response.on_hover_text(tr_format!(
         "Choose preview format · {} × {} at {} fps",
+        "Формат предпросмотра · {} × {}, {} кадр/с",
         current.width, current.height, current.fps
     ))
 }
@@ -176,18 +178,23 @@ fn show_choices(
         catalog
     };
     let Some(current) = catalog.nearest(requested) else {
-        ui.label("No formats available for the current camera settings.");
+        ui.label(tr("No formats available for the current camera settings."));
         return None;
     };
     if let Some(actual) = live.filter(|actual| *actual != requested) {
         ui.label(
-            RichText::new(format!(
+            RichText::new(tr_format!(
                 "Live · {} × {} at {} fps",
+                "Предпросмотр · {} × {}, {} кадр/с",
                 actual.width, actual.height, actual.fps
             ))
             .strong(),
         );
-        ui.label(format!("Requested · {}", requested.label()));
+        ui.label(tr_format!(
+            "Requested · {}",
+            "Выбрано · {}",
+            requested.label()
+        ));
         ui.separator();
     }
     let focus = std::mem::take(&mut session.focus_first_choice);
@@ -196,15 +203,16 @@ fn show_choices(
         .show(ui, |ui| columns(ui, &catalog, requested, current, focus))
         .inner;
     if advertised.is_none() {
-        ui.label(RichText::new("Standard choices · camera format list unavailable").small());
+        ui.label(RichText::new(tr("Standard choices · camera format list unavailable")).small());
     }
     if session.hdr {
-        ui.label(RichText::new("HDR limits resolution and frame rate.").small());
+        ui.label(RichText::new(tr("HDR limits resolution and frame rate.")).small());
     }
     ui.separator();
     let format = selected.unwrap_or(requested);
-    ui.label(format!(
+    ui.label(tr_format!(
         "{} × {} · {} fps",
+        "{} × {} · {} кадр/с",
         format.width, format.height, format.fps
     ));
     selected
@@ -220,7 +228,10 @@ fn columns(
     ui.spacing_mut().item_spacing.y = 3.;
     let mut selected = None;
     ui.columns(3, |cols| {
-        for (ui, heading) in cols.iter_mut().zip(["Ratio", "Resolution", "Frame rate"]) {
+        for (ui, heading) in cols
+            .iter_mut()
+            .zip([tr("Ratio"), tr("Resolution"), tr("Frame rate")])
+        {
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new(heading)

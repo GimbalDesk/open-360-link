@@ -1,11 +1,15 @@
 //! Floating camera controls. Capture and recording continue on the capture worker.
 
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use crate::locale::{tr, tr_format};
+use std::time::Duration;
 
 use egui::{
-    vec2, Context, Id, Key, Layout, Modifiers, Response, Role, Sense, Shape, Slider, Stroke, Ui,
-    Vec2, ViewportCommand, WidgetInfo, WindowLevel,
+    vec2, Context, Key, Layout, Modifiers, Response, Role, Sense, Shape, Slider, Stroke, Ui,
+    Vec2, WidgetInfo,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use egui::{Id, ViewportCommand, WindowLevel};
 use open_360_link_protocol::{
     Gesture, PowerLineFrequency, TrackSpeed, TransportError, VideoMode,
 };
@@ -18,10 +22,14 @@ use crate::{
     Insta360App,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 const COMPACT_SIZE: Vec2 = vec2(580.0, 100.0);
+#[cfg(not(target_arch = "wasm32"))]
 const COMPACT_MIN: Vec2 = vec2(320.0, 100.0);
+#[cfg(not(target_arch = "wasm32"))]
 const MAIN_MIN: Vec2 = vec2(760.0, 500.0);
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 struct WindowRestore {
     size: Vec2,
@@ -31,6 +39,31 @@ struct WindowRestore {
 
 impl Insta360App {
     pub(crate) fn enter_compact_mode(&mut self, ctx: &Context) {
+        self.state.show_deskview_pitch_pop = false;
+        self.state.show_factory_reset_pop = false;
+        self.state.ui_mode = UiMode::Toolbar;
+        self.state.toolbar_popup = ToolbarPopup::None;
+        self.enter_compact_window(ctx);
+    }
+
+    pub(super) fn leave_compact_mode(&mut self, ctx: &Context) {
+        self.state.ui_mode = UiMode::MainWindow;
+        self.state.toolbar_popup = ToolbarPopup::None;
+        self.leave_compact_window(ctx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn enter_compact_window(&self, _: &Context) {
+        crate::browser::set_compact(Some("toolbar"));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn leave_compact_window(&self, _: &Context) {
+        crate::browser::set_compact(None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn enter_compact_window(&self, ctx: &Context) {
         let restore = ctx.input(|i| WindowRestore {
             size: i.viewport().inner_rect.unwrap_or(i.content_rect()).size(),
             maximized: i.viewport().maximized.unwrap_or(false),
@@ -43,10 +76,6 @@ impl Insta360App {
         if restore.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
-        self.state.show_deskview_pitch_pop = false;
-        self.state.show_factory_reset_pop = false;
-        self.state.ui_mode = UiMode::Toolbar;
-        self.state.toolbar_popup = ToolbarPopup::None;
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(COMPACT_MIN));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(COMPACT_SIZE));
         if crate::app_icon::supports_window_chrome(ctx) {
@@ -54,9 +83,8 @@ impl Insta360App {
         }
     }
 
-    pub(super) fn leave_compact_mode(&mut self, ctx: &Context) {
-        self.state.ui_mode = UiMode::MainWindow;
-        self.state.toolbar_popup = ToolbarPopup::None;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn leave_compact_window(&self, ctx: &Context) {
         let restore = ctx.data_mut(|d| {
             let id = Id::unique("compact-restore");
             let prior = d.get_temp::<WindowRestore>(id);
@@ -108,31 +136,35 @@ impl Insta360App {
                             PresetAvailability::Disconnected
                         );
                         ui.horizontal_wrapped(|ui| {
+                            #[cfg(target_arch = "wasm32")]
+                            let full_window_tip = tr("Return to the full controller (Esc)");
+                            #[cfg(not(target_arch = "wasm32"))]
                             let full_window_tip = if crate::app_icon::supports_window_chrome(ui.ctx()) {
-                                "Return to the full controller (Esc)"
+                                tr("Return to the full controller (Esc)")
                             } else {
-                                "Return to the full controller (Esc). On Wayland, window stacking is managed by your desktop."
+                                tr("Return to the full controller (Esc). On Wayland, window stacking is managed by your desktop.")
                             };
                             if ui
-                                .button("Full window")
+                                .button(tr("Full window"))
                                 .on_hover_text(full_window_tip)
                                 .clicked()
                             {
                                 self.leave_compact_mode(ui.ctx());
                                 return;
                             }
+                            #[cfg(not(target_arch = "wasm32"))]
                             self.render_microphone_status(ui, theme);
                             if !connected {
-                                ui.label("No camera connected");
+                                ui.label(tr("No camera connected"));
                                 return;
                             }
                             let mode_label =
-                                format!("Mode · {}", mode_label(self.state.video_mode));
+                                tr_format!("Mode · {}", "Режим · {}", mode_label(self.state.video_mode));
                             for (label, panel) in [
                                 (mode_label.as_str(), ToolbarPopup::TrackMode),
-                                ("Image", ToolbarPopup::PictureSetting),
-                                ("Gestures", ToolbarPopup::GestureCtrl),
-                                ("More", ToolbarPopup::MoreSetting),
+                                (tr("Image"), ToolbarPopup::PictureSetting),
+                                (tr("Gestures"), ToolbarPopup::GestureCtrl),
+                                (tr("More"), ToolbarPopup::MoreSetting),
                             ] {
                                 let active = self.state.toolbar_popup == panel;
                                 if ui.selectable_label(active, label).clicked() {
@@ -153,22 +185,30 @@ impl Insta360App {
                         } else {
                             Layout::left_to_right(egui::Align::Center)
                         };
-                        ui.with_layout(layout, |ui| {
+                        let controls = |ui: &mut Ui| {
                             if self.controller.capabilities().has_physical_gimbal {
                                 ui.horizontal(|ui| {
-                                    ui.label("Gimbal");
+                                    ui.label(tr("Gimbal"));
                                     let manual = self.state.video_mode == VideoMode::Normal
                                         && !self.state.ready_auto_track
                                         && self.state.pending_ptz_restore.is_none();
                                     ui.add_enabled_ui(manual, |ui| self.compact_pad(ui))
                                         .response
                                         .on_disabled_hover_text(
-                                            "Select Manual mode to move the gimbal",
+                                            tr("Select Manual mode to move the gimbal"),
                                         );
                                 });
                             }
                             ui.horizontal(|ui| self.compact_zoom(ui));
-                        });
+                        };
+                        #[cfg(not(target_arch = "wasm32"))]
+                        ui.with_layout(layout, controls);
+                        #[cfg(target_arch = "wasm32")]
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), ui.spacing().interact_size.y),
+                            layout,
+                            controls,
+                        );
 
                         if self.state.toolbar_popup != ToolbarPopup::None {
                             ui.separator();
@@ -199,8 +239,22 @@ impl Insta360App {
     }
 
     fn set_compact_panel(&mut self, ctx: &Context, panel: ToolbarPopup) {
-        let was_closed = self.state.toolbar_popup == ToolbarPopup::None;
-        self.state.toolbar_popup = panel;
+        let previous = std::mem::replace(&mut self.state.toolbar_popup, panel);
+        self.resize_compact_panel(ctx, previous, panel);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn resize_compact_panel(&self, _: &Context, previous: ToolbarPopup, panel: ToolbarPopup) {
+        let was_closed = previous == ToolbarPopup::None;
+        let is_closed = panel == ToolbarPopup::None;
+        if was_closed != is_closed {
+            crate::browser::set_compact(Some(if is_closed { "toolbar" } else { "panel" }));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resize_compact_panel(&self, ctx: &Context, previous: ToolbarPopup, panel: ToolbarPopup) {
+        let was_closed = previous == ToolbarPopup::None;
         let is_closed = panel == ToolbarPopup::None;
         if was_closed == is_closed {
             return;
@@ -232,11 +286,11 @@ impl Insta360App {
 
     fn compact_pad(&mut self, ui: &mut Ui) {
         for (x, y, label) in [
-            (-1, 0, "Pan left"),
-            (0, -1, "Tilt up"),
-            (0, 0, "Center gimbal"),
-            (0, 1, "Tilt down"),
-            (1, 0, "Pan right"),
+            (-1, 0, tr("Pan left")),
+            (0, -1, tr("Tilt up")),
+            (0, 0, tr("Center gimbal")),
+            (0, 1, tr("Tilt down")),
+            (1, 0, tr("Pan right")),
         ] {
             let button = direction_button(ui, x, y, label);
             if x == 0 && y == 0 {
@@ -268,7 +322,7 @@ impl Insta360App {
 
     fn compact_zoom(&mut self, ui: &mut Ui) {
         ui.spacing_mut().slider_width = 64.0;
-        let label = ui.label("Zoom");
+        let label = ui.label(tr("Zoom"));
         let original = self.state.zoom_x;
         let mut zoom = original;
         if zoom_step(ui, false, zoom > 1.0).clicked() {
@@ -280,7 +334,7 @@ impl Insta360App {
                 .show_value(false),
         )
         .labelled_by(label.id)
-        .on_hover_text("Adjust zoom");
+        .on_hover_text(tr("Adjust zoom"));
         if zoom_step(ui, true, zoom < 4.0).clicked() {
             zoom = (zoom + 0.25).min(4.0);
         }
@@ -294,23 +348,30 @@ impl Insta360App {
         let ctrl = &self.controller;
         let state = &mut self.state;
         let result: Result<(), TransportError> = (|| {
-            toggle(ui, "Gesture control", &mut state.enable_all_gestures, |v| {
-                ctrl.set_all_gestures_enabled(v)
-            })?;
+            toggle(
+                ui,
+                tr("Gesture control"),
+                &mut state.enable_all_gestures,
+                |v| ctrl.set_all_gestures_enabled(v),
+            )?;
             if state.enable_all_gestures {
                 ui.horizontal_wrapped(|ui| -> Result<(), TransportError> {
                     for (gesture, label, value) in [
                         (
                             Gesture::Palm,
-                            "Palm · Tracking",
+                            tr("Palm · Tracking"),
                             &mut state.use_gesture_palm,
                         ),
                         (
                             Gesture::VShape,
-                            "V sign · Whiteboard",
+                            tr("V sign · Whiteboard"),
                             &mut state.use_gesture_v,
                         ),
-                        (Gesture::LShape, "L sign · Zoom", &mut state.use_gesture_l),
+                        (
+                            Gesture::LShape,
+                            tr("L sign · Zoom"),
+                            &mut state.use_gesture_l,
+                        ),
                     ] {
                         toggle(ui, label, value, |v| ctrl.set_gesture_enabled(gesture, v))?;
                     }
@@ -321,7 +382,13 @@ impl Insta360App {
             Ok(())
         })();
         if let Err(e) = result {
-            state.show_toast(format!("Could not update gestures: {e}"), true);
+            state.show_toast(
+                tr_format!(
+                    "Could not update gestures: {e}",
+                    "Не удалось обновить настройки жестов: {e}"
+                ),
+                true,
+            );
         }
     }
 
@@ -332,16 +399,16 @@ impl Insta360App {
             ui.horizontal_wrapped(|ui| {
                 toggle(ui, "HDR", &mut state.hdr_enabled, |v| ctrl.set_hdr(v))?;
                 if !state.hdr_enabled {
-                    toggle(ui, "Auto exposure", &mut state.auto_exposure, |v| {
+                    toggle(ui, tr("Auto exposure"), &mut state.auto_exposure, |v| {
                         ctrl.set_auto_exposure(v)
                     })?;
                 }
-                toggle(ui, "Autofocus", &mut state.auto_focus, |v| {
+                toggle(ui, tr("Autofocus"), &mut state.auto_focus, |v| {
                     ctrl.set_auto_focus(v)
                 })?;
                 toggle(
                     ui,
-                    "Auto white balance",
+                    tr("Auto white balance"),
                     &mut state.auto_white_balance,
                     |v| ctrl.set_auto_white_balance(v),
                 )
@@ -353,7 +420,7 @@ impl Insta360App {
                 if ui
                     .add(
                         Slider::new(&mut ev, -3.0..=3.0)
-                            .text("Exposure compensation")
+                            .text(tr("Exposure compensation"))
                             .suffix(" EV")
                             .step_by(0.3),
                     )
@@ -363,19 +430,25 @@ impl Insta360App {
                     state.ev_compensation = ev;
                 }
             }
-            channel_slider(ui, "Brightness", &mut state.brightness, |v| {
+            channel_slider(ui, tr("Brightness"), &mut state.brightness, |v| {
                 ctrl.set_brightness(v)
             })?;
-            channel_slider(ui, "Contrast", &mut state.contrast, |v| {
+            channel_slider(ui, tr("Contrast"), &mut state.contrast, |v| {
                 ctrl.set_contrast(v)
             })?;
-            channel_slider(ui, "Saturation", &mut state.saturation, |v| {
+            channel_slider(ui, tr("Saturation"), &mut state.saturation, |v| {
                 ctrl.set_saturation(v)
             })?;
             Ok(())
         })();
         if let Err(e) = result {
-            state.show_toast(format!("Could not update image settings: {e}"), true);
+            state.show_toast(
+                tr_format!(
+                    "Could not update image settings: {e}",
+                    "Не удалось обновить настройки изображения: {e}"
+                ),
+                true,
+            );
         }
     }
 
@@ -385,16 +458,19 @@ impl Insta360App {
         let state = &mut self.state;
         let result: Result<(), TransportError> = (|| {
             ui.horizontal_wrapped(|ui| -> Result<(), TransportError> {
-                toggle(ui, "Flip horizontally", &mut state.horizontal_mirror, |v| {
-                    ctrl.set_horizontal_mirror(v)
-                })?;
+                toggle(
+                    ui,
+                    tr("Flip horizontally"),
+                    &mut state.horizontal_mirror,
+                    |v| ctrl.set_horizontal_mirror(v),
+                )?;
                 if caps.support_mirror_vertically {
-                    toggle(ui, "Flip vertically", &mut state.vertical_mirror, |v| {
+                    toggle(ui, tr("Flip vertically"), &mut state.vertical_mirror, |v| {
                         ctrl.set_vertical_mirror(v)
                     })?;
                 }
                 if caps.support_ai_denoise {
-                    toggle(ui, "Noise reduction", &mut state.audio_denoise, |v| {
+                    toggle(ui, tr("Noise reduction"), &mut state.audio_denoise, |v| {
                         ctrl.set_audio_noise_reduction(v)
                     })?;
                 }
@@ -403,11 +479,11 @@ impl Insta360App {
             .inner?;
             if caps.support_track_speed {
                 ui.horizontal_wrapped(|ui| -> Result<(), TransportError> {
-                    ui.label("Tracking speed");
+                    ui.label(tr("Tracking speed"));
                     for (v, label) in [
-                        (TrackSpeed::Slow, "Slow"),
-                        (TrackSpeed::Normal, "Normal"),
-                        (TrackSpeed::Fast, "Fast"),
+                        (TrackSpeed::Slow, tr("Slow")),
+                        (TrackSpeed::Normal, tr("Normal")),
+                        (TrackSpeed::Fast, tr("Fast")),
                     ] {
                         if ui.selectable_label(state.track_speed == v, label).clicked()
                             && state.track_speed != v
@@ -421,12 +497,12 @@ impl Insta360App {
                 .inner?;
             }
             ui.horizontal_wrapped(|ui| -> Result<(), TransportError> {
-                ui.label("Anti-flicker");
+                ui.label(tr("Anti-flicker"));
                 for (v, label) in [
-                    (PowerLineFrequency::Auto, "Auto"),
-                    (PowerLineFrequency::Hz50, "50 Hz"),
-                    (PowerLineFrequency::Hz60, "60 Hz"),
-                    (PowerLineFrequency::Disabled, "Off"),
+                    (PowerLineFrequency::Auto, tr("Auto")),
+                    (PowerLineFrequency::Hz50, tr("50 Hz")),
+                    (PowerLineFrequency::Hz60, tr("60 Hz")),
+                    (PowerLineFrequency::Disabled, tr("Off")),
                 ] {
                     if ui
                         .selectable_label(state.anti_flicker == v, label)
@@ -442,16 +518,22 @@ impl Insta360App {
             .inner
         })();
         if let Err(e) = result {
-            state.show_toast(format!("Could not update camera settings: {e}"), true);
+            state.show_toast(
+                tr_format!(
+                    "Could not update camera settings: {e}",
+                    "Не удалось обновить настройки камеры: {e}"
+                ),
+                true,
+            );
         }
     }
 }
 
 fn mode_label(mode: VideoMode) -> &'static str {
     if mode == VideoMode::Normal {
-        "Manual"
+        tr("Manual")
     } else {
-        mode.name()
+        tr(mode.name())
     }
 }
 
@@ -533,7 +615,11 @@ fn zoom_step(ui: &mut Ui, increase: bool, enabled: bool) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         symbol_button(
             ui,
-            if increase { "Zoom in" } else { "Zoom out" },
+            if increase {
+                tr("Zoom in")
+            } else {
+                tr("Zoom out")
+            },
             |painter, center, stroke| {
                 let dx = vec2(4.5, 0.0);
                 painter.line_segment([center - dx, center + dx], stroke);

@@ -1,3 +1,4 @@
+use crate::locale::tr_format;
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -236,7 +237,10 @@ impl ShortcutBindings {
         shortcut: Shortcut,
     ) -> Result<(), String> {
         if shortcut.reserved() {
-            return Err(format!("{shortcut} is reserved for app controls."));
+            return Err(tr_format!(
+                "{shortcut} is reserved for app controls.",
+                "«{shortcut}» зарезервировано для управления приложением."
+            ));
         }
         if let Some(other) = ShortcutAction::ALL.iter().copied().find(|other| {
             *other != action
@@ -244,7 +248,11 @@ impl ShortcutBindings {
                     .get(*other)
                     .is_some_and(|assigned| shortcut.conflicts_with(assigned))
         }) {
-            return Err(format!("{shortcut} is assigned to {}.", other.label()));
+            return Err(tr_format!(
+                "{shortcut} is assigned to {}.",
+                "«{shortcut}» уже назначено действию «{}».",
+                other.label()
+            ));
         }
         if shortcut == factory(action) {
             self.overrides.remove(&action);
@@ -371,8 +379,9 @@ pub(crate) fn take_captured_key(ctx: &Context) -> Option<Result<Shortcut, String
         }
     })?;
     if logical == OPEN_SETTINGS && logical != physical {
-        Some(Err(format!(
-            "{physical} is reserved for App settings ({logical} on this keyboard layout)."
+        Some(Err(tr_format!(
+            "{physical} is reserved for App settings ({logical} on this keyboard layout).",
+            "«{physical}» зарезервировано для настроек приложения ({logical} в этой раскладке)."
         )))
     } else {
         Some(Ok(physical))

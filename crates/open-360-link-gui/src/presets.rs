@@ -1,8 +1,13 @@
+use crate::clock::Instant;
+use crate::locale::{tr, tr_format};
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-use std::io::{self, Write};
+use std::io;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui::{ColorImage, TextureHandle};
 use open_360_link_protocol::{
@@ -143,6 +148,7 @@ pub struct PtzPresets {
     device_key: Option<String>,
     local_positions: bool,
     textures: [Option<TextureHandle>; LOCAL_SLOT_COUNT],
+    #[cfg(not(target_arch = "wasm32"))]
     path: PathBuf,
     devices: Option<MetadataStore>,
     queued_edits: Vec<(String, usize, MetadataEdit)>,
@@ -182,6 +188,8 @@ impl Default for PtzPresets {
 
 impl PtzPresets {
     pub(crate) fn new(path: PathBuf) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let _ = path;
         Self {
             availability: PresetAvailability::Disconnected,
             flags: None,
@@ -193,6 +201,7 @@ impl PtzPresets {
             device_key: None,
             local_positions: false,
             textures: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             path,
             devices: None,
             queued_edits: Vec::new(),
@@ -240,7 +249,7 @@ impl PtzPresets {
         serial: &str,
         read_flags: impl FnOnce() -> Result<PresetFlag, TransportError>,
     ) {
-        self.local_positions = ctrl.model() == CameraModel::Link;
+        self.local_positions = cfg!(target_arch = "wasm32") || ctrl.model() == CameraModel::Link;
         if !ctrl.capabilities().has_physical_gimbal {
             self.availability = PresetAvailability::Unsupported;
             return;
@@ -299,7 +308,7 @@ impl PtzPresets {
         self.sync_storage();
         if self.local_positions {
             self.camera_error = if self.device_key.is_none() {
-                Some("A camera serial number is required to save positions on this computer. Refresh to try again.".into())
+                Some(tr("A camera serial number is required to save positions on this computer. Refresh to try again.").into())
             } else {
                 self.storage_error.clone()
             };
@@ -346,7 +355,10 @@ impl PtzPresets {
             }
             Err(err) => {
                 self.flags = None;
-                self.camera_error = Some(format!("Could not read camera presets: {err}"));
+                self.camera_error = Some(tr_format!(
+                    "Could not read camera presets: {err}",
+                    "Не удалось прочитать позиции камеры: {err}"
+                ));
             }
         }
     }
@@ -366,13 +378,14 @@ impl PtzPresets {
         }
         let now = Instant::now();
         self.camera_error = if now >= change.deadline {
-            Some(format!("Timed out waiting for the camera to confirm preset {}. Refresh to check its current state.", slot + 1))
+            Some(tr_format!("Timed out waiting for the camera to confirm preset {}. Refresh to check its current state.", "Камера не подтвердила позицию {} вовремя. Обновите список, чтобы проверить её состояние.", slot + 1))
         } else {
             change.next_check = (now + CONFIRM_INTERVAL).min(change.deadline);
             self.awaiting_confirmation
                 .insert(self.connection_key.clone(), change);
-            Some(format!(
+            Some(tr_format!(
                 "Waiting for the camera to confirm preset {}…",
+                "Ожидание подтверждения позиции {} от камеры…",
                 slot + 1
             ))
         };
@@ -435,14 +448,14 @@ impl PtzPresets {
             if !self.uses_local_positions() {
                 self.flags = Some(ctrl.get_preset_flags().map_err(|e| e.to_string())?);
                 if !self.active(recall.slot) {
-                    return Err("camera did not report this slot as active".to_string());
+                    return Err(tr("camera did not report this slot as active").to_string());
                 }
             }
             let (pan, tilt) = ctrl.get_pantilt_absolute().map_err(|e| e.to_string())?;
             if let Some((saved_pan, saved_tilt)) = self.saved_axes(recall.slot) {
                 // Allow for the gimbal's positioning tolerance (0.2 degrees).
                 if pan.abs_diff(saved_pan) > 720 || tilt.abs_diff(saved_tilt) > 720 {
-                    return Err("gimbal has not reached the saved position".into());
+                    return Err(tr("gimbal has not reached the saved position").into());
                 }
             }
             let zoom = ctrl.get_zoom().map_err(|e| e.to_string())?;
@@ -455,7 +468,10 @@ impl PtzPresets {
                     recall.sent_zoom = true;
                     ctrl.set_zoom(expected).map_err(|e| e.to_string())?;
                 }
-                return Err(format!("zoom is {zoom}%, expected {expected}%"));
+                return Err(tr_format!(
+                    "zoom is {zoom}%, expected {expected}%",
+                    "зум {zoom}%, ожидалось {expected}%"
+                ));
             }
             Ok((pan, tilt, zoom))
         })();
@@ -466,8 +482,9 @@ impl PtzPresets {
                 self.recall = Some(recall);
                 Ok(None)
             }
-            Err(reason) => Err(format!(
+            Err(reason) => Err(tr_format!(
                 "Could not confirm recall of preset {}: {reason}",
+                "Не удалось подтвердить возврат к позиции {}: {reason}",
                 recall.slot + 1
             )),
         }
@@ -505,7 +522,7 @@ impl PtzPresets {
     pub fn name(&self, slot: usize) -> String {
         self.metadata(slot)
             .and_then(|entry| entry.name.clone())
-            .unwrap_or_else(|| format!("Preset {}", slot + 1))
+            .unwrap_or_else(|| tr_format!("Preset {}", "Позиция {}", slot + 1))
     }
 
     pub fn thumbnail(&mut self, slot: usize, ctx: &egui::Context) -> Option<&TextureHandle> {
@@ -531,7 +548,7 @@ impl PtzPresets {
         action: PresetAction,
     ) -> Result<(), String> {
         if !matches!(self.availability, PresetAvailability::Ready) {
-            return Err("Camera presets are unavailable".into());
+            return Err(tr("Camera presets are unavailable").into());
         }
         // Check occupancy again before a write so a slot saved elsewhere is never silently replaced.
         self.refresh(ctrl);
@@ -539,14 +556,19 @@ impl PtzPresets {
             return Err(err.clone());
         }
         if slot >= self.slot_count() {
-            return Err("Preset slot is unavailable".into());
+            return Err(tr("Preset slot is unavailable").into());
         }
         let occupied = self.occupied(slot);
         if matches!(action, PresetAction::Save(_)) == occupied {
-            return Err(format!(
+            return Err(tr_format!(
                 "Preset {} is {}",
+                "Позиция {}: {}",
                 slot + 1,
-                if occupied { "already saved" } else { "empty" }
+                if occupied {
+                    tr("already saved")
+                } else {
+                    tr("empty")
+                }
             ));
         }
         let edits_metadata = !matches!(action, PresetAction::Recall);
@@ -554,7 +576,7 @@ impl PtzPresets {
             return Err(self
                 .storage_error
                 .clone()
-                .unwrap_or_else(|| "Preset details could not be opened".into()));
+                .unwrap_or_else(|| tr("Preset details could not be opened").into()));
         }
         if !matches!(action, PresetAction::Rename(_)) {
             self.cancel_recall();
@@ -573,14 +595,18 @@ impl PtzPresets {
             PresetAction::Delete => ctrl.delete_preset_position(slot as u8),
             PresetAction::Rename(name) => {
                 if !self.can_rename() || name.trim().is_empty() {
-                    return Err("Enter a preset name".into());
+                    return Err(tr("Enter a preset name").into());
                 }
                 Ok(())
             }
         };
         if let Err(err) = hardware_result {
             self.flags = None;
-            let message = format!("Could not change preset {}: {err}", slot + 1);
+            let message = tr_format!(
+                "Could not change preset {}: {err}",
+                "Не удалось изменить позицию {}: {err}",
+                slot + 1
+            );
             self.camera_error = Some(message.clone());
             return Err(message);
         }
@@ -642,35 +668,48 @@ impl PtzPresets {
         let key = self
             .device_key
             .as_ref()
-            .ok_or("Camera serial unavailable")?;
+            .ok_or(tr("Camera serial unavailable"))?;
         let edit = match action {
             PresetAction::Recall => {
                 let (pan, tilt) = self
                     .saved_axes(slot)
-                    .ok_or("This preset has no saved position")?;
+                    .ok_or(tr("This preset has no saved position"))?;
                 let zoom = self
                     .saved_zoom(slot)
-                    .ok_or("This preset has no saved zoom")?;
-                ctrl.set_pantilt_absolute(pan, tilt)
-                    .map_err(|err| format!("Could not restore pan and tilt: {err}"))?;
+                    .ok_or(tr("This preset has no saved zoom"))?;
+                ctrl.set_pantilt_absolute(pan, tilt).map_err(|err| {
+                    tr_format!(
+                        "Could not restore pan and tilt: {err}",
+                        "Не удалось восстановить поворот и наклон: {err}"
+                    )
+                })?;
                 ctrl.set_zoom(zoom).map_err(|err| {
-                    format!("Pan and tilt were sent, but zoom could not be restored: {err}")
+                    tr_format!(
+                        "Pan and tilt were sent, but zoom could not be restored: {err}",
+                        "Поворот и наклон заданы, но не удалось восстановить зум: {err}"
+                    )
                 })?;
                 self.schedule_recall_check(slot);
                 return Ok(());
             }
             PresetAction::Save(thumbnail) => {
-                let axes = ctrl
-                    .get_pantilt_absolute()
-                    .map_err(|err| format!("Could not read the camera position: {err}"))?;
-                let zoom = ctrl
-                    .get_zoom()
-                    .map_err(|err| format!("Could not read the camera zoom: {err}"))?;
+                let axes = ctrl.get_pantilt_absolute().map_err(|err| {
+                    tr_format!(
+                        "Could not read the camera position: {err}",
+                        "Не удалось прочитать положение камеры: {err}"
+                    )
+                })?;
+                let zoom = ctrl.get_zoom().map_err(|err| {
+                    tr_format!(
+                        "Could not read the camera zoom: {err}",
+                        "Не удалось прочитать зум камеры: {err}"
+                    )
+                })?;
                 MetadataEdit::Save(PresetMetadata::from_view(thumbnail, Some(zoom), Some(axes)))
             }
             PresetAction::Rename(name) => {
                 if name.trim().is_empty() {
-                    return Err("Enter a preset name".into());
+                    return Err(tr("Enter a preset name").into());
                 }
                 MetadataEdit::Rename(name.trim().to_owned())
             }
@@ -679,9 +718,9 @@ impl PtzPresets {
         let result = self.edit_storage(|devices| {
             let entry = &mut devices.entry(key.clone()).or_default().slots[slot];
             if entry.as_ref() != self.metadata(slot) {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "This position changed in another window. Refresh and try again.",
-                ));
+                )));
             }
             edit.apply_to(entry);
             Ok(())
@@ -693,7 +732,10 @@ impl PtzPresets {
                 Ok(())
             }
             Err(error) => {
-                let message = format!("Could not save preset details: {error}");
+                let message = tr_format!(
+                    "Could not save preset details: {error}",
+                    "Не удалось сохранить сведения о позиции: {error}"
+                );
                 self.storage_error = Some(message.clone());
                 Err(message)
             }
@@ -718,10 +760,19 @@ impl PtzPresets {
                 }
                 Ok(())
             })
-            .map_err(|err| format!("Could not save preset details: {err}"))
+            .map_err(|err| {
+                tr_format!(
+                    "Could not save preset details: {err}",
+                    "Не удалось сохранить сведения о позиции: {err}"
+                )
+            })
         } else if self.device_key.is_some() {
-            self.read_storage()
-                .map_err(|err| format!("Could not read preset details: {err}"))
+            self.read_storage().map_err(|err| {
+                tr_format!(
+                    "Could not read preset details: {err}",
+                    "Не удалось прочитать сведения о позиции: {err}"
+                )
+            })
         } else {
             self.storage_error = None;
             return;
@@ -739,6 +790,7 @@ impl PtzPresets {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn read_storage(&self) -> io::Result<MetadataStore> {
         match fs::read(&self.path) {
             Ok(data) => Ok(serde_json::from_slice(&data)?),
@@ -747,6 +799,7 @@ impl PtzPresets {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn edit_storage(
         &self,
         edit: impl FnOnce(&mut MetadataStore) -> io::Result<()>,
@@ -771,6 +824,21 @@ impl PtzPresets {
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp, &self.path)?;
+        Ok(devices)
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn read_storage(&self) -> io::Result<MetadataStore> {
+        Ok(crate::browser::load("position-presets").unwrap_or_default())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn edit_storage(
+        &self,
+        edit: impl FnOnce(&mut MetadataStore) -> io::Result<()>,
+    ) -> io::Result<MetadataStore> {
+        let mut devices = self.read_storage()?;
+        edit(&mut devices)?;
+        crate::browser::save("position-presets", &devices)?;
         Ok(devices)
     }
 }

@@ -582,7 +582,7 @@ fn render_effects_tab<T: UvcControlTransport>(
             tr("Use automatic exposure, white balance and focus with neutral exposure compensation"),
             theme,
         ) {
-            crate::all_auto::apply(ctrl, state);
+            crate::image_adjustments::all_auto(ctrl, state);
         }
 
         ui.add_space(6.0_f32);
@@ -705,6 +705,17 @@ fn render_effects_tab<T: UvcControlTransport>(
         // More Color Section (Link 1 always shows; Link 2/2C collapsible)
         let show_more = ctrl.model() == CameraModel::Link || state.open_more_color;
         if show_more {
+            ui.separator();
+            if reset_heading(
+                ui,
+                tr("Color"),
+                tr("Reset sliders"),
+                tr("Restore the camera defaults for brightness, contrast, saturation and sharpness."),
+                theme,
+            ) {
+                crate::image_adjustments::reset_color_sliders(ctrl, state);
+            }
+
             if setting_slider(
                 ui,
                 tr("Brightness"),

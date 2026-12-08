@@ -3,7 +3,8 @@ use std::sync::Mutex;
 
 use egui::{Color32, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use open_360_link_protocol::{
-    xu1_selectors, CameraModel, DiscoveredCamera, MockCameraTransport, TransportError, UvcRequest,
+    pu_selectors, xu1_selectors, CameraModel, DiscoveredCamera, MockCameraTransport, TransportError,
+    UvcRequest,
 };
 
 use super::*;
@@ -32,6 +33,7 @@ struct TestCamera {
     fail_set: AtomicBool,
     ignore_set: AtomicBool,
     fail_zoom_read: AtomicBool,
+    brightness_default_reply: Mutex<Option<Vec<u8>>>,
 }
 
 impl TestCamera {
@@ -46,6 +48,7 @@ impl TestCamera {
             fail_set: AtomicBool::new(false),
             ignore_set: AtomicBool::new(false),
             fail_zoom_read: AtomicBool::new(false),
+            brightness_default_reply: Mutex::new(None),
         }
     }
 }
@@ -76,6 +79,14 @@ impl UvcControlTransport for TestCamera {
         selector: u8,
         len: usize,
     ) -> Result<Vec<u8>, TransportError> {
+        if req == UvcRequest::GetDef
+            && unit == self.info.unit_ids.processing_unit_id
+            && selector == pu_selectors::BRIGHTNESS
+        {
+            if let Some(reply) = self.brightness_default_reply.lock().unwrap().as_ref() {
+                return Ok(reply.clone());
+            }
+        }
         if unit == self.info.unit_ids.input_terminal_id
             && selector == open_360_link_protocol::ct_selectors::ZOOM_ABSOLUTE
             && self.fail_zoom_read.swap(false, Ordering::Relaxed)
@@ -1381,6 +1392,63 @@ fn all_auto_reports_unconfirmed_exposure_and_applies_it_on_retry() {
     let writes = ctrl.transport().mock.command_log().len();
     view.click("All auto", 0);
     assert_eq!(view.controller.transport().mock.command_log().len(), writes);
+}
+
+#[test]
+fn reset_sliders_uses_camera_defaults_and_preserves_automatic_controls() {
+    let dir = TestDir::new();
+    let camera = TestCamera::new(MockCameraTransport::new(CameraModel::Link), "mock-link");
+    let mut view = ViewTest::with_camera(dir.store(), camera, true);
+    view.height = 1100.0;
+    let ctrl = &view.controller;
+    ctrl.set_brightness(62).unwrap();
+    ctrl.set_contrast(92).unwrap();
+    ctrl.set_saturation(84).unwrap();
+    ctrl.set_sharpness(68).unwrap();
+    ctrl.set_auto_exposure(false).unwrap();
+    ctrl.set_auto_white_balance(false).unwrap();
+    ctrl.set_auto_focus(false).unwrap();
+    ctrl.set_exposure_compensation(1.5).unwrap();
+    let (_, apply) = crate::device_state::read(ctrl);
+    apply(&mut view.state);
+
+    let image_values = |view: &ViewTest<TestCamera>| {
+        let ctrl = &view.controller;
+        let actual = (
+            ctrl.get_brightness().unwrap(),
+            ctrl.get_contrast().unwrap(),
+            ctrl.get_saturation().unwrap(),
+            ctrl.get_sharpness().unwrap(),
+        );
+        assert_eq!(
+            actual,
+            (
+                view.state.brightness,
+                view.state.contrast,
+                view.state.saturation,
+                view.state.sharpness,
+            )
+        );
+        actual
+    };
+
+    view.click("Image", 0);
+    // GET_DEF sent one byte instead of the two-byte signed brightness value.
+    *view.controller.transport().brightness_default_reply.lock().unwrap() = Some(vec![59]);
+    view.click("Reset sliders", 0);
+    assert_eq!(image_values(&view), (62, 50, 50, 50));
+    let (message, _, error) = view.state.toast_message.as_ref().unwrap();
+    assert!(*error && message.contains("brightness"));
+
+    *view.controller.transport().brightness_default_reply.lock().unwrap() = Some(vec![59, 0]);
+    view.click("Reset sliders", 0);
+    assert_eq!(image_values(&view), (59, 50, 50, 50));
+    assert!(!view.state.toast_message.as_ref().unwrap().2);
+    let ctrl = &view.controller;
+    assert!(!ctrl.get_auto_exposure().unwrap());
+    assert!(!ctrl.get_auto_white_balance().unwrap());
+    assert!(!ctrl.get_auto_focus().unwrap());
+    assert_eq!(ctrl.get_exposure_compensation().unwrap(), 1.5);
 }
 
 #[test]

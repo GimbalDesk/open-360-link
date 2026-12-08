@@ -6,7 +6,7 @@ Set up your Insta360 Link webcam for calls, streams, or recordings. Open 360 Lin
 
 [Supported cameras](docs/development.md#supported-hardware) · [Keyboard shortcuts](docs/shortcuts.md)
 
-![A camera preview beside controls for presets, pan, tilt, zoom, and tracking](docs/images/open-360-link.png)
+![A camera preview beside controls for presets, pan, tilt, zoom, and tracking](docs/images/open-360-link.webp)
 
 *The browser demo lets you try the controls with a simulated Link 2.*
 

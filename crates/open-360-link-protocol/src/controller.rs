@@ -57,13 +57,11 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     fn query_range_u16(&self, unit_id: u8, selector: u8, signed: bool) -> Result<ControlRange, TransportError> {
         let read_val = |req: UvcRequest| -> Result<i64, TransportError> {
             let b = self.transport.get_req(req, unit_id, selector, 2)?;
-            if b.len() < 2 {
-                return Ok(0);
-            }
+            let bytes = read_prefix(&b)?;
             if signed {
-                Ok(i16::from_le_bytes([b[0], b[1]]) as i64)
+                Ok(i16::from_le_bytes(bytes) as i64)
             } else {
-                Ok(u16::from_le_bytes([b[0], b[1]]) as i64)
+                Ok(u16::from_le_bytes(bytes) as i64)
             }
         };
         Ok(ControlRange {

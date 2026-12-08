@@ -1,11 +1,13 @@
+use crate::clock::Instant;
 use crate::formats::CaptureFormat;
+use crate::locale::tr_format;
 use crate::preference_file::LocalPreference;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::video_engine::RecordingCodec;
 use egui::Pos2;
 pub use open_360_link_protocol::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::time::Instant;
 
 /// UI mode matching `Webcam.Controller.curUIMode` (`MainWindow` vs `Toolbar`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +67,7 @@ pub const SHUTTER_DENOM_LIST: [u32; 20] = [
 pub struct CameraAppState {
     // Theme & window mode
     pub appearance: crate::settings::Appearance,
+    #[cfg(not(target_arch = "wasm32"))]
     pub app_icon: crate::app_icon::AppIcon,
     pub ui_mode: UiMode,
     pub right_tab: RightSidebarTab,
@@ -84,8 +87,11 @@ pub struct CameraAppState {
     pub(crate) preparing_recording: bool,
     pub is_recording: bool,
     pub recording_started: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub screenshot_dir: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
     pub recording_dir: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) recording_codec: Option<RecordingCodec>,
     pub(crate) recording_microphone: bool,
     pub(crate) microphone_source: MicrophoneSource,
@@ -240,9 +246,15 @@ impl PersistedAppSettings {
             .join("settings.json")
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load() -> Option<Self> {
         let data = std::fs::read(Self::config_path()).ok()?;
         serde_json::from_slice(&data).ok()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn load() -> Option<Self> {
+        crate::browser::load("settings.json")
     }
 
     pub fn save(&self) {
@@ -251,6 +263,7 @@ impl PersistedAppSettings {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn try_save(&self) -> std::io::Result<()> {
         let path = Self::config_path();
         let parent = path.parent().expect("app settings have a config directory");
@@ -260,10 +273,15 @@ impl PersistedAppSettings {
         file.persist(path).map_err(|error| error.error)?;
         Ok(())
     }
+    #[cfg(target_arch = "wasm32")]
+    fn try_save(&self) -> std::io::Result<()> {
+        crate::browser::save("settings.json", self)
+    }
 }
 
 impl Default for CameraAppState {
     fn default() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .map(PathBuf::from)
@@ -272,6 +290,7 @@ impl Default for CameraAppState {
         Self {
             appearance: Default::default(),
             ui_mode: UiMode::MainWindow,
+            #[cfg(not(target_arch = "wasm32"))]
             app_icon: Default::default(),
             right_tab: RightSidebarTab::View,
             toolbar_popup: ToolbarPopup::None,
@@ -289,8 +308,11 @@ impl Default for CameraAppState {
             preparing_recording: false,
             is_recording: false,
             recording_started: None,
+            #[cfg(not(target_arch = "wasm32"))]
             screenshot_dir: home.join("Pictures"),
+            #[cfg(not(target_arch = "wasm32"))]
             recording_dir: home.join("Movies"),
+            #[cfg(not(target_arch = "wasm32"))]
             recording_codec: None,
             recording_microphone: recording_microphone_default(),
             microphone_source: MicrophoneSource::default(),
@@ -423,7 +445,13 @@ impl CameraAppState {
         let percent = (zoom.clamp(1.0, 4.0) * 100.0).round() as u16;
         match ctrl.set_zoom(percent) {
             Ok(()) => self.zoom_x = percent as f32 / 100.0,
-            Err(error) => self.show_toast(format!("Couldn't change zoom: {error}"), true),
+            Err(error) => self.show_toast(
+                tr_format!(
+                    "Couldn't change zoom: {error}",
+                    "Не удалось изменить зум: {error}"
+                ),
+                true,
+            ),
         }
     }
 
@@ -443,6 +471,7 @@ impl CameraAppState {
         self.toast_message = Some((msg.into(), Instant::now(), is_error));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn recording_codec(&mut self) -> RecordingCodec {
         // The preference only matters when opening General or starting a recording.
         *self
@@ -450,6 +479,7 @@ impl CameraAppState {
             .get_or_insert_with(RecordingCodec::load)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_recording_microphone(&mut self, enabled: bool) -> std::io::Result<()> {
         self.recording_microphone = enabled;
         let mut saved = PersistedAppSettings::load().unwrap_or_else(|| self.to_persisted());
@@ -461,6 +491,7 @@ impl CameraAppState {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_microphone_source(
         &mut self,
         source: MicrophoneSource,

@@ -1,3 +1,4 @@
+use crate::locale::tr;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
@@ -94,7 +95,7 @@ impl AspectRatio {
             Self::Landscape => "16:9",
             Self::Portrait => "9:16",
             Self::FourThree => "4:3",
-            Self::Other => "Other",
+            Self::Other => tr("Other"),
         }
     }
 }
@@ -143,6 +144,7 @@ impl FormatCatalog {
         Self(formats)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

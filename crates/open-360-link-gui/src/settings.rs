@@ -1,20 +1,33 @@
 mod controls;
 
+use crate::locale::{tr, tr_format};
 use egui::{
-    pos2, vec2, Align, Align2, Button, Color32, Context, FontId, Frame, Id, Layout, Rect, RichText,
+    pos2, vec2, Align, Button, Color32, Context, FontId, Frame, Id, Layout, Rect, RichText,
     Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use egui::Align2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    app_icon::AppIcon,
     preference_file::LocalPreference,
     shortcut_actions::ShortcutAction,
     shortcuts::{self, ShortcutBindings},
-    state::{CameraAppState, MicrophoneSource, PreferenceTab},
+    state::{CameraAppState, PreferenceTab},
     theme::InsTheme,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+    app_icon::AppIcon,
+    state::MicrophoneSource,
     video_engine::{RecordingAvailability, MicrophoneDevice, RecordingCodec},
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+type RecordingOptions = (RecordingAvailability, Option<Vec<MicrophoneDevice>>);
+#[cfg(target_arch = "wasm32")]
+type RecordingOptions = ();
 
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,14 +42,24 @@ impl LocalPreference for Appearance {
     const FILE_NAME: &'static str = "appearance.json";
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl LocalPreference for RecordingCodec {
     const FILE_NAME: &'static str = "recording-codec.json";
 }
 
 impl Appearance {
     pub fn palette(self, ctx: &Context) -> InsTheme {
+        #[cfg(not(target_arch = "wasm32"))]
+        let system = egui::ThemePreference::System;
+        // The website supplies the ambient appearance for the embedded workspace.
+        #[cfg(target_arch = "wasm32")]
+        let system = if crate::browser::site_is_light() {
+            egui::ThemePreference::Light
+        } else {
+            egui::ThemePreference::Dark
+        };
         let preference = match self {
-            Self::System => egui::ThemePreference::System,
+            Self::System => system,
             Self::Light => egui::ThemePreference::Light,
             Self::Dark => egui::ThemePreference::Dark,
         };
@@ -163,6 +186,7 @@ fn navigation_row(ui: &mut Ui, label: &str, active: bool, compact: bool, theme: 
     response.clicked()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn icon_choice(
     ui: &mut Ui,
     icon: AppIcon,
@@ -240,6 +264,7 @@ fn heading(ui: &mut Ui, title: &str, theme: &InsTheme) {
     ui.add_space(4.0);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open_capture_folder(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
     let path = std::path::absolute(path)?;
@@ -257,6 +282,7 @@ fn open_capture_folder(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn take_encoder_retry(ctx: &Context) -> bool {
     ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("settings-retry-encoder")))
         .unwrap_or(false)
@@ -266,16 +292,15 @@ fn general(
     ui: &mut Ui,
     state: &mut CameraAppState,
     theme: &InsTheme,
-    hevc: RecordingAvailability,
-    microphone_devices: Option<&[MicrophoneDevice]>,
+    options: RecordingOptions,
 ) {
-    heading(ui, "Appearance", theme);
+    heading(ui, tr("Appearance"), theme);
     let width = ((ui.available_width() - 16.0) / 3.0).min(100.0);
     ui.horizontal_wrapped(|ui| {
         for (value, label) in [
-            (Appearance::System, "System"),
-            (Appearance::Light, "Light"),
-            (Appearance::Dark, "Dark"),
+            (Appearance::System, tr("System")),
+            (Appearance::Light, tr("Light")),
+            (Appearance::Dark, tr("Dark")),
         ] {
             if ui
                 .add(choice(label, value == state.appearance, width, theme))
@@ -288,143 +313,154 @@ fn general(
                         value.palette(ui.ctx());
                         ui.ctx().request_repaint();
                     }
-                    Err(error) => {
-                        set_notice(ui.ctx(), format!("Could not save appearance: {error}"))
-                    }
+                    Err(error) => set_notice(
+                        ui.ctx(),
+                        tr_format!(
+                            "Could not save appearance: {error}",
+                            "Не удалось сохранить оформление: {error}"
+                        ),
+                    ),
                 }
             }
         }
     });
-    ui.add_space(14.0);
-    #[cfg(target_os = "macos")]
-    heading(ui, "Dock icon", theme);
-    #[cfg(not(target_os = "macos"))]
-    heading(ui, "App icon", theme);
-    if crate::app_icon::supports_window_chrome(ui.ctx()) {
-        let width = ((ui.available_width() - 8.0) / 2.0).min(148.0);
-        ui.horizontal_wrapped(|ui| {
-            for (icon, label) in [
-                (AppIcon::OrbitLens, "Orbit Lens"),
-                (AppIcon::GreenWebcam, "Green Webcam"),
-            ] {
-                if icon_choice(ui, icon, label, icon == state.app_icon, width, theme)
-                    && icon != state.app_icon
-                {
-                    match icon.save() {
-                        Ok(()) => {
-                            state.app_icon = icon;
-                            icon.apply(ui.ctx());
+    #[cfg(target_arch = "wasm32")]
+    let _ = options;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (hevc, microphone_devices) = options;
+        ui.add_space(14.0);
+        #[cfg(target_os = "macos")]
+        heading(ui, "Dock icon", theme);
+        #[cfg(not(target_os = "macos"))]
+        heading(ui, "App icon", theme);
+        if crate::app_icon::supports_window_chrome(ui.ctx()) {
+            let width = ((ui.available_width() - 8.0) / 2.0).min(148.0);
+            ui.horizontal_wrapped(|ui| {
+                for (icon, label) in [
+                    (AppIcon::OrbitLens, "Orbit Lens"),
+                    (AppIcon::GreenWebcam, "Green Webcam"),
+                ] {
+                    if icon_choice(ui, icon, label, icon == state.app_icon, width, theme)
+                        && icon != state.app_icon
+                    {
+                        match icon.save() {
+                            Ok(()) => {
+                                state.app_icon = icon;
+                                icon.apply(ui.ctx());
+                            }
+                            Err(error) => set_notice(ui.ctx(), format!("Could not save app icon: {error}")),
                         }
-                        Err(error) => set_notice(ui.ctx(), format!("Could not save app icon: {error}")),
                     }
-                }
-            }
-        });
-    } else {
-        ui.label(RichText::new("Your Wayland desktop manages the app icon.").small().color(theme.text02));
-    }
-    #[cfg(target_os = "macos")]
-    ui.label(
-        RichText::new(
-            "Shown in the Dock and Command-Tab while the app runs. Finder uses Orbit Lens.",
-        )
-        .small()
-        .color(theme.text02),
-    );
-    ui.add_space(12.0);
-    ui.separator();
-    ui.add_space(8.0);
-    heading(ui, "Capture folders", theme);
-    for (name, path) in [
-        ("Screenshots", &state.screenshot_dir),
-        ("Recordings", &state.recording_dir),
-    ] {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(name).color(theme.text01));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button("Open folder")
-                    .on_hover_text(path.display().to_string())
-                    .clicked()
-                {
-                    let ctx = ui.ctx().clone();
-                    let folder = path.to_owned();
-                    std::thread::spawn(move || {
-                        if let Err(error) = open_capture_folder(&folder) {
-                            set_notice(
-                                &ctx,
-                                format!("Could not open {}: {error}", folder.display()),
-                            );
-                            ctx.request_repaint();
-                        }
-                    });
                 }
             });
-        });
-        ui.add(
-            egui::Label::new(RichText::new(path.display().to_string()).color(theme.text02))
-                .wrap()
-                .selectable(true),
+        } else {
+            ui.label(RichText::new("Your Wayland desktop manages the app icon.").small().color(theme.text02));
+        }
+        #[cfg(target_os = "macos")]
+        ui.label(
+            RichText::new(
+                "Shown in the Dock and Command-Tab while the app runs. Finder uses Orbit Lens.",
+            )
+            .small()
+            .color(theme.text02),
         );
-        ui.add_space(4.0);
-    }
-
-    ui.add_space(8.0);
-    heading(ui, "Recording codec", theme);
-    let selected = state.recording_codec();
-    ui.horizontal_wrapped(|ui| {
-        for (codec, label) in [
-            (RecordingCodec::H264, "H.264"),
-            (RecordingCodec::Hevc, "H.265 (HEVC)"),
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+        heading(ui, "Capture folders", theme);
+        for (name, path) in [
+            ("Screenshots", &state.screenshot_dir),
+            ("Recordings", &state.recording_dir),
         ] {
-            let enabled =
-                codec == RecordingCodec::H264 || matches!(hevc, RecordingAvailability::Available);
-            let clicked = ui
-                .add_enabled(enabled, choice(label, codec == selected, 84.0, theme))
-                .clicked();
-            if clicked && codec != selected {
-                match codec.save() {
-                    Ok(()) => {
-                        state.recording_codec = Some(codec);
-                        state.preparing_recording = false;
-                        clear_notice(ui.ctx());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(name).color(theme.text01));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .button("Open folder")
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        let folder = path.to_owned();
+                        std::thread::spawn(move || {
+                            if let Err(error) = open_capture_folder(&folder) {
+                                set_notice(
+                                    &ctx,
+                                    format!("Could not open {}: {error}", folder.display()),
+                                );
+                                ctx.request_repaint();
+                            }
+                        });
                     }
-                    Err(error) => {
-                        set_notice(ui.ctx(), format!("Could not save recording codec: {error}"));
+                });
+            });
+            ui.add(
+                egui::Label::new(RichText::new(path.display().to_string()).color(theme.text02))
+                    .wrap()
+                    .selectable(true),
+            );
+            ui.add_space(4.0);
+        }
+
+        ui.add_space(8.0);
+        heading(ui, "Recording codec", theme);
+        let selected = state.recording_codec();
+        ui.horizontal_wrapped(|ui| {
+            for (codec, label) in [
+                (RecordingCodec::H264, "H.264"),
+                (RecordingCodec::Hevc, "H.265 (HEVC)"),
+            ] {
+                let enabled =
+                    codec == RecordingCodec::H264 || matches!(hevc, RecordingAvailability::Available);
+                let clicked = ui
+                    .add_enabled(enabled, choice(label, codec == selected, 84.0, theme))
+                    .clicked();
+                if clicked && codec != selected {
+                    match codec.save() {
+                        Ok(()) => {
+                            state.recording_codec = Some(codec);
+                            state.preparing_recording = false;
+                            clear_notice(ui.ctx());
+                        }
+                        Err(error) => {
+                            set_notice(ui.ctx(), format!("Could not save recording codec: {error}"));
+                        }
                     }
                 }
             }
-        }
-        let explanation = match &hevc {
-            RecordingAvailability::Checking => "Checking H.265 support…",
-            RecordingAvailability::Unavailable(reason) => reason,
-            RecordingAvailability::Available => return,
-        };
-        ui.label(RichText::new(explanation).small().color(theme.text02));
-        if matches!(hevc, RecordingAvailability::Unavailable(_)) && ui.button("Check again").clicked() {
-            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("settings-retry-encoder"), true));
-            ui.ctx().request_repaint();
-        }
-    });
+            let explanation = match &hevc {
+                RecordingAvailability::Checking => "Checking H.265 support…",
+                RecordingAvailability::Unavailable(reason) => reason,
+                RecordingAvailability::Available => return,
+            };
+            ui.label(RichText::new(explanation).small().color(theme.text02));
+            if matches!(hevc, RecordingAvailability::Unavailable(_)) && ui.button("Check again").clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("settings-retry-encoder"), true));
+                ui.ctx().request_repaint();
+            }
+        });
 
-    ui.add_space(8.0);
-    let mut microphone = state.recording_microphone;
-    if ui
-        .checkbox(&mut microphone, "Use microphone for new recordings")
-        .changed()
-    {
-        state.preparing_recording = false;
-        match state.set_recording_microphone(microphone) {
-            Ok(()) => clear_notice(ui.ctx()),
-            Err(error) => set_notice(
-                ui.ctx(),
-                format!("Could not save microphone setting. {error}"),
-            ),
+        ui.add_space(8.0);
+        let mut microphone = state.recording_microphone;
+        if ui
+            .checkbox(&mut microphone, "Use microphone for new recordings")
+            .changed()
+        {
+            state.preparing_recording = false;
+            match state.set_recording_microphone(microphone) {
+                Ok(()) => clear_notice(ui.ctx()),
+                Err(error) => set_notice(
+                    ui.ctx(),
+                    format!("Could not save microphone setting. {error}"),
+                ),
+            }
         }
+        microphone_input(ui, state, microphone_devices.as_deref(), theme);
     }
-    microphone_input(ui, state, microphone_devices, theme);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn microphone_input(
     ui: &mut Ui,
     state: &mut CameraAppState,
@@ -436,8 +472,8 @@ fn microphone_input(
 
     let selected = &state.microphone_source;
     let current = match selected {
-        MicrophoneSource::Camera => CAMERA,
-        MicrophoneSource::SystemDefault => SYSTEM_DEFAULT,
+        MicrophoneSource::Camera => tr(CAMERA),
+        MicrophoneSource::SystemDefault => tr(SYSTEM_DEFAULT),
         MicrophoneSource::Manual(uid) => match devices {
             None => "Finding selected microphone…",
             Some(devices) => devices
@@ -458,8 +494,8 @@ fn microphone_input(
         .selected_text(current)
         .show_ui(ui, |ui| {
             for (source, label) in [
-                (MicrophoneSource::Camera, CAMERA),
-                (MicrophoneSource::SystemDefault, SYSTEM_DEFAULT),
+                (MicrophoneSource::Camera, tr(CAMERA)),
+                (MicrophoneSource::SystemDefault, tr(SYSTEM_DEFAULT)),
             ] {
                 if ui.selectable_label(*selected == source, label).clicked() {
                     next = Some(source);
@@ -522,7 +558,10 @@ fn save_shortcuts(
             set_control_notice(
                 ctx,
                 action,
-                format!("Could not save keyboard shortcuts: {error}"),
+                tr_format!(
+                    "Could not save keyboard shortcuts: {error}",
+                    "Не удалось сохранить сочетания клавиш: {error}"
+                ),
             );
             false
         }
@@ -534,41 +573,45 @@ fn section(
     state: &mut CameraAppState,
     connected: bool,
     theme: &InsTheme,
-    recording_options: impl FnOnce() -> (RecordingAvailability, Option<Vec<MicrophoneDevice>>),
+    recording_options: impl FnOnce() -> RecordingOptions,
 ) -> bool {
     match state.preference_tab {
         PreferenceTab::General => {
-            let (hevc, microphones) = recording_options();
-            general(ui, state, theme, hevc, microphones.as_deref());
+            general(ui, state, theme, recording_options());
         }
         PreferenceTab::Hotkeys => controls::show(ui, state, theme),
         PreferenceTab::GetLog => {
-            heading(ui, "Camera logs", theme);
-            ui.label("The camera restarts as a read-only USB drive. Copy the Log folder from the drive, then reconnect the camera to resume video.");
+            heading(ui, tr("Camera logs"), theme);
+            ui.label(tr("The camera restarts as a read-only USB drive. Copy the Log folder from the drive, then reconnect the camera to resume video."));
             ui.add_space(8.0);
             if ui
-                .add_enabled(connected, Button::new("Restart camera in USB log mode"))
+                .add_enabled(connected, Button::new(tr("Restart camera in USB log mode")))
                 .clicked()
             {
                 return true;
             }
             if !connected {
                 ui.label(
-                    RichText::new("Connect a Link camera to access its logs.").color(theme.text02),
+                    RichText::new(tr("Connect a Link camera to access its logs."))
+                        .color(theme.text02),
                 );
             }
         }
         PreferenceTab::About => {
             heading(ui, "Open 360 Link", theme);
-            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.label(tr_format!(
+                "Version {}",
+                "Версия {}",
+                env!("CARGO_PKG_VERSION")
+            ));
             ui.add_space(16.0);
-            heading(ui, "Camera", theme);
+            heading(ui, tr("Camera"), theme);
             if connected {
                 for (title, value) in [
-                    ("Model", &state.device_info.device_name),
-                    ("Firmware", &state.device_info.firmware_version),
-                    ("Serial number", &state.device_info.serial_number),
-                    ("Gimbal firmware", &state.ptz_info.version),
+                    (tr("Model"), &state.device_info.device_name),
+                    (tr("Firmware"), &state.device_info.firmware_version),
+                    (tr("Serial number"), &state.device_info.serial_number),
+                    (tr("Gimbal firmware"), &state.ptz_info.version),
                 ] {
                     if !value.is_empty() {
                         ui.label(RichText::new(title).small().color(theme.text02));
@@ -577,7 +620,7 @@ fn section(
                     }
                 }
             } else {
-                ui.label("No camera connected");
+                ui.label(tr("No camera connected"));
             }
         }
     }
@@ -594,7 +637,7 @@ pub fn show(
     state: &mut CameraAppState,
     connected: bool,
     theme: &InsTheme,
-    recording_options: impl FnOnce() -> (RecordingAvailability, Option<Vec<MicrophoneDevice>>),
+    recording_options: impl FnOnce() -> RecordingOptions,
 ) -> bool {
     let screen = ctx.content_rect();
     let card = sheet(screen, state.preference_tab);
@@ -669,7 +712,7 @@ pub fn show(
                     .layout(Layout::left_to_right(Align::Center)),
             );
             head.label(
-                RichText::new("Settings")
+                RichText::new(tr("Settings"))
                     .size(23.0)
                     .strong()
                     .color(theme.text01),
@@ -677,7 +720,7 @@ pub fn show(
             head.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(
-                        Button::new("Done")
+                        Button::new(tr("Done"))
                             .min_size(vec2(60.0, 32.0))
                             .corner_radius(8.0),
                     )
@@ -714,7 +757,7 @@ pub fn show(
             let mut nav = ui.new_child(UiBuilder::new().max_rect(nav_rect));
             let mut tabs = |ui: &mut Ui| {
                 for (tab, label) in TABS {
-                    if navigation_row(ui, label, state.preference_tab == tab, compact, theme) {
+                    if navigation_row(ui, tr(label), state.preference_tab == tab, compact, theme) {
                         state.preference_tab = tab;
                         state.shortcut_capture = None;
                         clear_notice(ctx);

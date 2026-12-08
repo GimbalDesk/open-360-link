@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format};
 use egui::{
     pos2, vec2, Align, Button, FontId, Frame, Layout, Rect, Response, RichText, Role, Sense,
     Stroke, Ui, WidgetInfo,
@@ -60,7 +61,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
     let window_shrank = window_size.y < previous_size.y || window_size.x < previous_size.x;
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Camera shortcuts")
+            RichText::new(tr("Camera shortcuts"))
                 .size(18.0)
                 .strong()
                 .color(theme.text01),
@@ -69,7 +70,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
             let customized = ShortcutAction::ALL
                 .iter()
                 .any(|&a| state.shortcut_bindings.is_custom(a));
-            let reset = Button::new("Reset all")
+            let reset = Button::new(tr("Reset all"))
                 .min_size(vec2(64.0, 32.0))
                 .frame(false)
                 // Keep the disabled reset action out of keyboard navigation.
@@ -81,7 +82,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
             let reset = ui.add_enabled(customized, reset);
             reveal_focus(&reset);
             if reset
-                .on_hover_text("Restore every camera shortcut to its default")
+                .on_hover_text(tr("Restore every camera shortcut to its default"))
                 .clicked()
             {
                 let mut bindings = state.shortcut_bindings.clone();
@@ -97,10 +98,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
         let changed = ui
             .scope(|ui| {
                 ui.spacing_mut().interact_size.y = 32.0;
-                let toggle = ui.checkbox(&mut enabled, "Allow shortcuts in the background");
+                let toggle = ui.checkbox(&mut enabled, tr("Allow shortcuts in the background"));
                 reveal_focus(&toggle);
                 toggle
-                    .on_hover_text("Use camera shortcuts while another app is active.")
+                    .on_hover_text(tr("Use camera shortcuts while another app is active."))
                     .changed()
             })
             .inner;
@@ -111,8 +112,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
         }
     } else {
         ui.label(
-            RichText::new("Shortcuts work while Open 360 Link is focused on this desktop.")
-                .color(theme.text02),
+            RichText::new(tr(
+                "Shortcuts work while Open 360 Link is focused on this desktop.",
+            ))
+            .color(theme.text02),
         );
     }
     notice(ui, None);
@@ -138,7 +141,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
                             && actions.contains(&issue.action)
                     })
                     .count();
-                if disclosure(ui, label, index == 0, issues, theme) {
+                if disclosure(ui, tr(label), index == 0, issues, theme) {
                     let column = label_column(ui, actions.iter().map(|action| action.label()));
                     for &action in actions {
                         let row =
@@ -157,7 +160,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
                 }
             }
             divider(ui, theme);
-            if disclosure(ui, "App controls", false, 0, theme) {
+            if disclosure(ui, tr("App controls"), false, 0, theme) {
                 app_controls(ui, theme);
             }
         });
@@ -304,9 +307,9 @@ fn binding_row(
     let active = state.shortcut_capture == Some(action);
     let binding = state.shortcut_bindings.get(action);
     let value = if active {
-        "Press a shortcut…".to_owned()
+        tr("Press a shortcut…").to_owned()
     } else {
-        binding.map_or_else(|| "Unassigned".to_owned(), |key| key.to_string())
+        binding.map_or_else(|| tr("Unassigned").to_owned(), |key| key.to_string())
     };
     let width = ui.available_width();
     let key_inset = LABEL_INSET + column + COLUMN_GAP;
@@ -332,7 +335,11 @@ fn binding_row(
         vec2(width, (label.size().y + 12.0).max(chip.y + 10.0).max(40.0)),
         Sense::click(),
     );
-    let title = format!("Change shortcut for {}", action.label());
+    let title = tr_format!(
+        "Change shortcut for {}",
+        "Изменить сочетание клавиш для «{}»",
+        action.label()
+    );
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}, {value}")));
     row_background(ui, &response, theme);
     let chip = Rect::from_min_size(
@@ -398,14 +405,23 @@ fn binding_row(
                     reveal_focus(&response);
                     response.clicked()
                 };
-                if binding.is_some() && button(ui, "Clear") {
+                if binding.is_some()
+                    && button(
+                        ui,
+                        if crate::locale::is_russian() {
+                            "Очистить"
+                        } else {
+                            "Clear"
+                        },
+                    )
+                {
                     let mut next = state.shortcut_bindings.clone();
                     next.unassign(action);
                     if save_shortcuts(ui.ctx(), state, next, Some(action)) {
                         state.shortcut_capture = None;
                     }
                 }
-                if custom && button(ui, "Reset") {
+                if custom && button(ui, tr("Reset")) {
                     let mut next = state.shortcut_bindings.clone();
                     match next.reset_action(action) {
                         Ok(()) => {
@@ -416,7 +432,7 @@ fn binding_row(
                         Err(message) => set_control_notice(ui.ctx(), Some(action), message),
                     }
                 }
-                if button(ui, "Cancel") {
+                if button(ui, tr("Cancel")) {
                     state.shortcut_capture = None;
                     clear_notice(ui.ctx());
                 }
@@ -441,12 +457,12 @@ fn binding_row(
 fn app_controls(ui: &mut Ui, theme: &InsTheme) {
     let settings = shortcuts::open_settings_label();
     let controls = [
-        ("Pan and tilt", "Drag the preview"),
-        ("Zoom", "Scroll over the preview"),
-        ("Open Settings", &settings),
-        ("Close Settings", "Esc"),
-        ("Move keyboard focus", "Tab / Shift + Tab"),
-        ("Activate a focused control", "Enter or Space"),
+        (tr("Pan and tilt"), tr("Drag the preview")),
+        (tr("Zoom"), tr("Scroll over the preview")),
+        (tr("Open Settings"), &settings),
+        (tr("Close Settings"), "Esc"),
+        (tr("Move keyboard focus"), "Tab / Shift + Tab"),
+        (tr("Activate a focused control"), tr("Enter or Space")),
     ];
     let column = label_column(ui, controls.iter().map(|(label, _)| *label));
     for (label, value) in controls {

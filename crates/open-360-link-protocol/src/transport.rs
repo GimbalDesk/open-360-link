@@ -1,9 +1,12 @@
+#[cfg(not(target_arch = "wasm32"))]
 use crate::codec::UvcControlPacketHeader;
 use crate::ids::*;
 use crate::types::*;
+#[cfg(not(target_arch = "wasm32"))]
 use nusb::MaybeFuture;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 use thiserror::Error;
 
@@ -118,6 +121,7 @@ pub fn windows_camera_addresses() -> Vec<(std::ffi::OsString, (u8, u8))> {
 }
 
 /// Enumerates all connected Insta360 Link family cameras across Linux, Windows, and macOS using `nusb`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError> {
     let devices = nusb::list_devices()
         .wait()
@@ -175,6 +179,7 @@ pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError>
 
 /// Pure-Rust cross-platform USB hardware transport backed by `nusb`
 /// (Linux `uvcvideo` `UVCIOC_CTRL_QUERY` + V4L2 ioctls, Windows `WinUSB`, macOS `IOKit`).
+#[cfg(not(target_arch = "wasm32"))]
 pub struct NusbTransport {
     info: DiscoveredCamera,
     serial_number: Option<String>,
@@ -430,6 +435,7 @@ fn linux_uvcioc_ctrl_query(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl NusbTransport {
     pub fn open_first() -> Result<Self, TransportError> {
         let cameras = list_connected_cameras()?;
@@ -547,6 +553,7 @@ impl NusbTransport {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl UvcControlTransport for NusbTransport {
     fn usb_serial_number(&self) -> Option<&str> {
         self.serial_number.as_deref()

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#141b1e">
+    <meta name="description" content="Open 360 Link is a lightweight, open-source replacement for Insta360 Link Controller. Try its camera controls in your browser.">
+    <title>Open 360 Link — Camera controller</title>
+    <link rel="icon" href="./orbit-lens.svg" type="image/svg+xml">
+    <script>
+      document.documentElement.dataset.theme =
+        matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    </script>
+    <link rel="stylesheet" href="./site.css">
+    <script type="module" src="./site.js"></script>
+  </head>
+  <body>
+    <header id="top" class="site-header shell">
+      <a class="brand" href="#top">
+        <img src="./orbit-lens.svg" width="38" height="38" alt="">
+        Open 360 Link
+      </a>
+      <nav class="site-nav" data-label="navigation" aria-label="Site navigation">
+        <a class="source" href="https://github.com/GimbalDesk/open-360-link">
+          GitHub <span class="source-arrow" aria-hidden="true">↗</span>
+          <span class="repo-stars" aria-hidden="true" hidden>★ <span class="star-count"></span></span>
+        </a>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Dark" hidden>
+          <span class="theme-icon" aria-hidden="true">☾</span>
+          <span class="theme-text">Dark</span>
+        </button>
+        <div class="languages" role="group" data-label="language" aria-label="Language">
+          <a lang="en" href="?lang=en" aria-label="English">EN</a>
+          <a lang="ru" href="?lang=ru" aria-label="Русский">RU</a>
+        </div>
+      </nav>
+    </header>
+
+    <main class="shell">
+      <section class="hero" aria-labelledby="headline">
+        <div>
+          <h1 id="headline">Insta360 Link Controller</h1>
+          <p class="intro" data-text="intro">A lightweight, open-source replacement for the official app. Control your webcam, save camera positions, and adjust focus and exposure.</p>
+        </div>
+        <div class="hero-download">
+          <a class="download" href="https://github.com/GimbalDesk/open-360-link/releases/latest">
+            <span data-text="download">Download latest release</span><span aria-hidden="true">↓</span>
+          </a>
+          <p class="platforms">macOS <span>·</span> Windows <span>·</span> Linux</p>
+        </div>
+      </section>
+
+      <section class="demo" aria-labelledby="demo-heading">
+        <header class="demo-header">
+          <h2 id="demo-heading" data-text="demo">Interactive demo</h2>
+          <p class="simulation"><span aria-hidden="true"></span><span data-text="simulation">Simulated camera</span></p>
+        </header>
+        <div class="demo-views" role="group" data-label="demoViews" aria-label="Demo views">
+          <button type="button" data-demo-side="preview" data-text="preview" aria-controls="demo-scroll">Preview</button>
+          <input id="demo-position" type="range" min="0" max="100" value="0" data-label="demoPosition" aria-label="Scroll across the demo" aria-controls="demo-scroll">
+          <button type="button" data-demo-side="controls" data-text="controls" aria-controls="demo-scroll">Controls</button>
+        </div>
+        <div class="demo-body">
+          <div id="demo-scroll" class="demo-scroll" role="region" aria-labelledby="demo-heading" tabindex="0">
+            <div class="demo-viewport">
+              <canvas id="demo-canvas" tabindex="0" data-label="canvas" aria-label="Open 360 Link camera controls"></canvas>
+            </div>
+          </div>
+          <p id="demo-status" class="demo-status" role="status" data-text="loading" hidden>Loading camera controls…</p>
+          <noscript><p class="demo-status">Enable JavaScript to try the camera controls.</p></noscript>
+        </div>
+      </section>
+      <div class="demo-help">
+        <p data-text="demoHelp">Drag the preview to aim, scroll to zoom, or save a framing preset.</p>
+      </div>
+
+      <section class="comparison" aria-labelledby="comparison-heading">
+        <h2 id="comparison-heading" data-text="comparisonHeading">How it compares on Mac</h2>
+        <div class="comparison-table">
+          <table aria-labelledby="comparison-heading">
+            <thead>
+              <tr>
+                <th scope="col" data-text="metric">Metric</th>
+                <th scope="col">Open 360 Link</th>
+                <th scope="col">Insta360 Link Controller</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="benchmark">
+                <th scope="row" data-text="installerSize">Installer download</th>
+                <td><strong data-text="openInstaller">4.35 MiB</strong></td>
+                <td data-text="officialInstaller">736.73 MiB</td>
+              </tr>
+              <tr class="benchmark">
+                <th scope="row" data-text="installedSize">Installed app size</th>
+                <td><strong data-text="openInstalled">9.81 MiB</strong></td>
+                <td data-text="officialInstalled">1,191.29 MiB</td>
+              </tr>
+              <tr class="benchmark">
+                <th scope="row"><span data-text="firstFrame30">Time to first live frame</span><span class="benchmark-format" data-text="format30">1080p · 30 fps</span></th>
+                <td><strong data-text="openStartup30">1.30 s</strong></td>
+                <td data-text="officialStartup30">5.06 s</td>
+              </tr>
+              <tr class="benchmark">
+                <th scope="row"><span data-text="firstFrame60">Time to first live frame</span><span class="benchmark-format" data-text="format60">1080p · 60 fps</span></th>
+                <td><strong data-text="openStartup60">1.19 s</strong></td>
+                <td data-text="officialStartup60">4.34 s</td>
+              </tr>
+              <tr>
+                <th scope="row" data-text="networkAccess">Network access</th>
+                <td data-text="openNetwork">Starts and shows a live USB preview without internet. The optional control server listens on localhost by default.</td>
+                <td data-text="officialNetwork">On our Mac, the official app tried to reach Insta360’s servers at startup. When it couldn’t connect, it stalled before showing the preview or controls.</td>
+              </tr>
+              <tr>
+                <th scope="row" data-text="telemetry">Diagnostics and telemetry</th>
+                <td data-text="openTelemetry">No telemetry. Diagnostics stay local.</td>
+                <td data-text="officialTelemetry">The Mac build includes AppLog for usage events such as toolbar clicks and Crashpad for crash reports. Users can upload support logs from the app.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <details class="comparison-details">
+          <summary data-text="comparisonDetails">Benchmark notes and sources</summary>
+          <p class="comparison-note"><span data-text="benchmarkNote">Sizes compare the published Open 360 Link 1.1.0 DMG for Apple Silicon with the universal Insta360 Link Controller 2.2.5 (build 25) PKG. Startup times are medians of four launches at each setting, measured on Apple Silicon using an earlier Open 360 Link build and an original Insta360 Link.</span> <a href="https://github.com/GimbalDesk/open-360-link/blob/master/docs/development.md#benchmarks-and-measurement-methodology" data-text="benchmarkSource">Benchmark methodology</a> · <a href="https://github.com/GimbalDesk/open-360-link/releases/tag/v1.1.0" data-text="measuredRelease">Measured release</a></p>
+          <p class="comparison-note" data-text="networkNote">The startup stall was observed on one Mac. Other network details come from source code, the inspected Mac installer, and vendor documentation. Insta360 documents online updates and local Wi-Fi for phone control. Background uploads and their contents are unverified.</p>
+          <p class="comparison-note comparison-sources">
+            <a href="https://github.com/GimbalDesk/open-360-link/tree/master/crates" data-text="openSource">App and server source</a>
+            <a href="https://onlinemanual.insta360.com/link/en-us/operating-tutorials/client/view-upgrade" data-text="officialUpdates">Insta360 app updates</a>
+            <a href="https://onlinemanual.insta360.com/link/en-us/operating-tutorials/step/firmwareupdate" data-text="officialFirmware">Firmware updates</a>
+            <a href="https://onlinemanual.insta360.com/link/en-us/operating-tutorials/camera-connect/connect" data-text="officialRemote">Insta360 remote control</a>
+            <a href="https://onlinemanual.insta360.com/link/en-us/operating-tutorials/step/obtain-log" data-text="officialLogs">Support log uploads</a>
+            <a href="https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg" data-text="officialPackage">Inspected Insta360 installer (.pkg)</a>
+          </p>
+        </details>
+      </section>
+    </main>
+
+    <footer class="site-footer shell">
+      <a href="https://github.com/GimbalDesk/open-360-link"><span data-text="githubFooter">GimbalDesk on GitHub</span> <span aria-hidden="true">↗</span></a>
+      <a href="https://github.com/GimbalDesk/open-360-link#install"><span data-text="guide">Installation guide</span> <span aria-hidden="true">↗</span></a>
+    </footer>
+  </body>
+</html>

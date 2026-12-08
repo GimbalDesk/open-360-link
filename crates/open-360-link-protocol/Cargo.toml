@@ -10,6 +10,7 @@ description = "Open 360 Link: Pure-Rust cross-platform UVC & Extension Unit prot
 thiserror.workspace = true
 serde.workspace = true
 bitflags.workspace = true
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 nusb.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

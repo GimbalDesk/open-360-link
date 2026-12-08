@@ -1,6 +1,8 @@
 //! Drag a point in the live image to another position in the same image.
 
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use crate::locale::tr_format;
+use std::time::Duration;
 
 use egui::{CursorIcon, PointerButton, Pos2, Rect, Response};
 use open_360_link_protocol::{
@@ -35,7 +37,13 @@ pub(crate) fn nudge_gimbal<T: UvcControlTransport>(
     state.last_ptz_send_time = Some(now);
     match camera.set_pantilt_relative_ext(cmd.0, cmd.1, cmd.2, cmd.3) {
         Ok(()) => state.last_ptz_cmd = cmd,
-        Err(error) => state.show_toast(format!("Could not move gimbal: {error}"), true),
+        Err(error) => state.show_toast(
+            tr_format!(
+                "Could not move gimbal: {error}",
+                "Не удалось переместить подвес: {error}"
+            ),
+            true,
+        ),
     }
     ctx.request_repaint_after(stop_at.saturating_duration_since(Instant::now()));
 }
@@ -52,7 +60,13 @@ pub(crate) fn reset_view<T: UvcControlTransport>(
                 state.tilt_deg = 0.0;
                 state.zoom_x = 1.0;
             }
-            Err(error) => state.show_toast(format!("Could not reset view: {error}"), true),
+            Err(error) => state.show_toast(
+                tr_format!(
+                    "Could not reset view: {error}",
+                    "Не удалось сбросить кадр: {error}"
+                ),
+                true,
+            ),
         }
     } else {
         state.host_ptz_x = 0.5;
@@ -260,7 +274,13 @@ pub fn handle_drag<T: UvcControlTransport>(
             };
             match start() {
                 Ok(drag) => state.preview_drag = Some(drag),
-                Err(e) => state.show_toast(format!("Couldn't read the camera position: {e}"), true),
+                Err(e) => state.show_toast(
+                    tr_format!(
+                        "Couldn't read the camera position: {e}",
+                        "Не удалось прочитать положение камеры: {e}"
+                    ),
+                    true,
+                ),
             }
         }
     }
@@ -274,7 +294,13 @@ pub fn handle_drag<T: UvcControlTransport>(
                 }
                 Err(e) => {
                     state.preview_drag = None;
-                    state.show_toast(format!("Couldn't move the camera: {e}"), true);
+                    state.show_toast(
+                        tr_format!(
+                            "Couldn't move the camera: {e}",
+                            "Не удалось переместить камеру: {e}"
+                        ),
+                        true,
+                    );
                 }
             }
         }

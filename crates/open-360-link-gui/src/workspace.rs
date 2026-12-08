@@ -1,15 +1,23 @@
+use crate::locale::{tr, tr_format};
 use egui::{self, Align, Frame, Layout, Margin, Rect, RichText, Sense, StrokeKind, Ui, Vec2};
 use open_360_link_protocol::{CameraModel, DiscoveredCamera, VideoMode};
 
 use crate::right_panel::render_right_settings_panel;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::state::UiMode;
 use crate::theme::InsTheme;
 use crate::transport::DeviceSelection;
-use crate::video_engine::{CaptureStatus, RecordingAvailability, MicrophoneStatus, RecordingCodec};
-use crate::workspace_controls::{icon_button, mode_button, paint_microphone, Icon};
+use crate::video_engine::CaptureStatus;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::video_engine::{RecordingAvailability, MicrophoneStatus, RecordingCodec};
+use crate::workspace_controls::{icon_button, mode_button, Icon};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::workspace_controls::paint_microphone;
 use crate::{simulators_visible, Insta360App};
-use std::time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::clock::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn smooth_microphone_level(ui: &Ui, id: egui::Id, target: Option<f32>) -> f32 {
     let time = ui.input(|input| input.time);
     ui.ctx().data_mut(|data| {
@@ -88,9 +96,9 @@ impl Insta360App {
             let name = match &self.selected_device {
                 DeviceSelection::Usb(camera) => camera_label(camera, &self.connected_cameras),
                 DeviceSelection::Simulate(m) if simulators_visible() => {
-                    format!("{} · Demo", m.display_name())
+                    tr_format!("{} · Demo", "{} · Демо", m.display_name())
                 }
-                _ => "Select camera".into(),
+                _ => tr("Select camera").into(),
             };
             egui::ComboBox::from_id_salt("camera.source")
                 .width(ui.available_width())
@@ -107,9 +115,9 @@ impl Insta360App {
                                 egui::Button::selectable(selected, name),
                             )
                             .on_disabled_hover_text(if self.state.is_recording {
-                                "Stop recording to switch cameras"
+                                tr("Stop recording to switch cameras")
                             } else {
-                                "Waiting for camera discovery"
+                                tr("Waiting for camera discovery")
                             })
                             .clicked()
                         {
@@ -121,8 +129,9 @@ impl Insta360App {
                             if ui
                                 .add_enabled(
                                     !self.state.is_recording,
-                                    egui::Button::new(format!(
+                                    egui::Button::new(tr_format!(
                                         "{} simulator",
+                                        "Симулятор {}",
                                         model.display_name()
                                     )),
                                 )
@@ -133,13 +142,17 @@ impl Insta360App {
                             }
                         }
                     }
-                    if ui.button("Refresh cameras").clicked() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if ui.button(tr("Refresh cameras")).clicked() {
                         self.begin_discovery(ui.ctx());
                         ui.close();
                     }
                 })
                 .response
-                .on_hover_text(format!("Select camera · {name}"));
+                .on_hover_text(tr_format!(
+                    "Select camera · {name}",
+                    "Выбрать камеру · {name}"
+                ));
         });
     }
 
@@ -158,7 +171,11 @@ impl Insta360App {
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "App settings")
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        tr("App settings"),
+                    )
                 });
                 if response.hovered() || response.has_focus() {
                     ui.painter().rect_filled(rect, 6.0, theme.bg03);
@@ -179,7 +196,7 @@ impl Insta360App {
                 ui.painter().text(
                     rect.left_center() + Vec2::new(32.0, 0.0),
                     egui::Align2::LEFT_CENTER,
-                    "App settings",
+                    tr("App settings"),
                     egui::FontId::proportional(13.0),
                     theme.text02,
                 );
@@ -211,18 +228,18 @@ impl Insta360App {
                     && matches!(self.selected_device, DeviceSelection::Usb(_))
                 {
                     ui.label(
-                        RichText::new("Camera controls")
+                        RichText::new(tr("Camera controls"))
                             .strong()
                             .color(theme.text01),
                     );
                     if self.startup.is_pending() && !self.startup.timed_out() {
-                        ui.label("Reading camera controls…");
+                        ui.label(tr("Reading camera controls…"));
                     } else {
-                        ui.label("Camera controls are unavailable.");
+                        ui.label(tr("Camera controls are unavailable."));
                         if ui
                             .add_enabled(
                                 self.startup.can_start(),
-                                egui::Button::new("Retry controls"),
+                                egui::Button::new(tr("Retry controls")),
                             )
                             .clicked()
                         {
@@ -277,34 +294,38 @@ impl Insta360App {
                 ui.horizontal(|ui| {
                     ui.set_min_height(38.);
                     let (label, color) = match status {
+                        #[cfg(not(target_arch = "wasm32"))]
                         _ if self.video_engine.is_saving_recording() => {
-                            ("Saving recording…", theme.text02)
+                            (tr("Saving recording…"), theme.text02)
                         }
                         _ if !self.state.preview_open
-                            && matches!(self.selected_device, DeviceSelection::Usb(_)) =>
+                            && (cfg!(target_arch = "wasm32") || matches!(self.selected_device, DeviceSelection::Usb(_))) =>
                         {
-                            ("Preview paused", theme.text02)
+                            (tr("Preview paused"), theme.text02)
                         }
                         CaptureStatus::Live { .. } if self.state.is_recording => {
-                            ("Recording", theme.error)
+                            (tr("Recording"), theme.error)
                         }
                         CaptureStatus::Live { .. } if self.state.preparing_recording => {
-                            ("Preparing recording…", theme.text02)
+                            (tr("Preparing recording…"), theme.text02)
                         }
-                        CaptureStatus::Live { .. } => ("Live preview", theme.brand_text),
-                        CaptureStatus::Starting => ("Connecting", theme.text02),
-                        CaptureStatus::Failed(_) => ("Preview unavailable", theme.text02),
+                        #[cfg(target_arch = "wasm32")]
+                        CaptureStatus::Live { .. } => (tr("Demo preview"), theme.brand_text),
+                        #[cfg(not(target_arch = "wasm32"))]
+                        CaptureStatus::Live { .. } => (tr("Live preview"), theme.brand_text),
+                        CaptureStatus::Starting => (tr("Connecting"), theme.text02),
+                        CaptureStatus::Failed(_) => (tr("Preview unavailable"), theme.text02),
                         CaptureStatus::Idle
                             if self.startup.is_pending() && !self.startup.timed_out() =>
                         {
-                            ("Connecting", theme.text02)
+                            (tr("Connecting"), theme.text02)
                         }
                         CaptureStatus::Idle
                             if matches!(self.selected_device, DeviceSelection::Usb(_)) =>
                         {
-                            ("Preview unavailable", theme.text02)
+                            (tr("Preview unavailable"), theme.text02)
                         }
-                        CaptureStatus::Idle => ("Offline", theme.text03),
+                        CaptureStatus::Idle => (tr("Offline"), theme.text03),
                     };
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
                     ui.painter().circle_filled(dot.center(), 3.5, color);
@@ -317,9 +338,10 @@ impl Insta360App {
                         ui.label(format!("{:02}:{:02}", time / 60, time % 60));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_button(ui, Icon::Compact, "Compact controls").clicked() {
+                        if icon_button(ui, Icon::Compact, tr("Compact controls")).clicked() {
                             self.enter_compact_mode(ui.ctx());
                         }
+                        #[cfg(not(target_arch = "wasm32"))]
                         self.render_microphone_status(ui, theme);
                         if matches!(status, CaptureStatus::Live { .. })
                             && self.has_camera_controls()
@@ -328,7 +350,7 @@ impl Insta360App {
                             && ui.available_width() > 220.
                         {
                             ui.label(
-                                RichText::new("Drag to pan · Scroll to zoom")
+                                RichText::new(tr("Drag to pan · Scroll to zoom"))
                                     .size(12.)
                                     .color(theme.text02),
                             );
@@ -347,6 +369,7 @@ impl Insta360App {
             });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn render_microphone_status(&mut self, ui: &mut Ui, theme: &InsTheme) {
         let enabled = self.state.recording_microphone;
         let recording = self.state.is_recording;
@@ -478,9 +501,11 @@ impl Insta360App {
                 }
                 return;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             self.auto_select_insta360_video_feed();
         } else {
             self.state.preparing_recording = false;
+            #[cfg(not(target_arch = "wasm32"))]
             self.video_engine.stop_physical_capture();
         }
     }
@@ -488,16 +513,23 @@ impl Insta360App {
     pub(crate) fn empty_preview(&mut self, ui: &mut Ui, rect: Rect, theme: &InsTheme) {
         ui.painter().rect_filled(rect, 12., theme.bg03);
         let status = self.video_engine.capture_status();
-        let connected = matches!(self.selected_device, DeviceSelection::Usb(_));
+        let connected = cfg!(target_arch = "wasm32") || matches!(self.selected_device, DeviceSelection::Usb(_));
         let show_framing_hint = connected
             && self.has_camera_controls()
             && (!self.state.preview_open
                 || matches!(status, CaptureStatus::Failed(_) | CaptureStatus::Idle));
-        let (heading, detail, action) = if !self.state.preview_open && connected {
+        let (heading, detail, action) = if !self.state.preview_open && cfg!(target_arch = "wasm32")
+        {
             (
-                "Preview paused",
-                "Open the Link in your meeting or streaming app.".to_owned(),
-                Some("Resume preview"),
+                tr("Preview paused"),
+                String::new(),
+                Some(tr("Resume preview")),
+            )
+        } else if !self.state.preview_open && connected {
+            (
+                tr("Preview paused"),
+                tr("Open the Link in your meeting or streaming app.").to_owned(),
+                Some(tr("Resume preview")),
             )
         } else if self.startup.is_pending()
             && !matches!(self.selected_device, DeviceSelection::Usb(_))
@@ -505,52 +537,52 @@ impl Insta360App {
             if self.startup.timed_out() {
                 if self.startup.can_start() {
                     (
-                        "Camera unavailable",
-                        "Check the USB connection, then retry.".to_owned(),
-                        Some("Refresh cameras"),
+                        tr("Camera unavailable"),
+                        tr("Check the USB connection, then retry.").to_owned(),
+                        Some(tr("Refresh cameras")),
                     )
                 } else {
                     (
-                        "Waiting for camera driver",
-                        "Reconnect the camera to retry discovery.".to_owned(),
+                        tr("Waiting for camera driver"),
+                        tr("Reconnect the camera to retry discovery.").to_owned(),
                         None,
                     )
                 }
             } else {
                 (
-                    "Finding your camera",
-                    "Checking connected Link cameras and capture devices.".to_owned(),
+                    tr("Finding your camera"),
+                    tr("Checking connected Link cameras and capture devices.").to_owned(),
                     None,
                 )
             }
         } else {
             match status {
                 CaptureStatus::Starting | CaptureStatus::Live { .. } => (
-                    "Opening preview",
-                    "Waiting for the first camera frame.".into(),
+                    tr("Opening preview"),
+                    tr("Waiting for the first camera frame.").into(),
                     None,
                 ),
                 CaptureStatus::Failed(message) => {
                     let failure = message.to_lowercase();
                     let detail = if failure.contains("busy") || failure.contains("in use") {
-                        "Another app may be using the Link. To restore this preview, pause video there and retry.".into()
+                        tr("Another app may be using the Link. To restore this preview, pause video there and retry.").into()
                     } else {
                         message
                     };
-                    ("Preview unavailable", detail, Some("Retry preview"))
+                    (tr("Preview unavailable"), detail, Some(tr("Retry preview")))
                 }
                 CaptureStatus::Idle if matches!(self.selected_device, DeviceSelection::Usb(_)) => (
-                    "Preview unavailable",
+                    tr("Preview unavailable"),
                     self.video_engine
                         .capture_discovery_error()
-                        .unwrap_or("Check camera access and refresh the connected camera.")
+                        .unwrap_or(tr("Check camera access and refresh the connected camera."))
                         .to_owned(),
-                    Some("Refresh camera"),
+                    Some(tr("Refresh camera")),
                 ),
                 CaptureStatus::Idle => (
-                    "Connect your Insta360 Link",
-                    "Connect the camera by USB to see its preview and controls.".into(),
-                    Some("Refresh cameras"),
+                    tr("Connect your Insta360 Link"),
+                    tr("Connect the camera by USB to see its preview and controls.").into(),
+                    Some(tr("Refresh cameras")),
                 ),
             }
         };
@@ -576,7 +608,7 @@ impl Insta360App {
                 ui.label(RichText::new(detail).color(theme.text02));
                 if show_framing_hint {
                     ui.label(
-                        RichText::new("Framing controls still adjust your shot in other apps.")
+                        RichText::new(tr("Framing controls still adjust your shot in other apps."))
                             .color(theme.text02),
                     );
                 }
@@ -601,6 +633,7 @@ impl Insta360App {
         wide: bool,
     ) {
         let connected = self.has_camera_controls();
+        #[cfg(not(target_arch = "wasm32"))]
         let live = matches!(status, CaptureStatus::Live { .. });
         let (bar, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), if wide { 66. } else { 46. }),
@@ -620,9 +653,9 @@ impl Insta360App {
                 && !self.state.is_recording,
             |ui| {
                 let (icon, label) = if self.state.preview_open {
-                    (Icon::Pause, "Pause preview and release camera")
+                    (Icon::Pause, tr("Pause preview and release camera"))
                 } else {
-                    (Icon::Play, "Resume preview")
+                    (Icon::Play, tr("Resume preview"))
                 };
                 if icon_button(ui, icon, label).clicked() {
                     self.toggle_preview(ui.ctx());
@@ -639,48 +672,27 @@ impl Insta360App {
                 ))
                 .layout(Layout::right_to_left(Align::Center)),
         );
-        let saving_recording = self.video_engine.is_saving_recording();
-        right.add_enabled_ui((live || self.state.is_recording) && !saving_recording, |ui| {
-            let (icon, label) = if self.state.is_recording {
-                (Icon::Stop, "Stop recording")
-            } else if self.state.preparing_recording {
-                (Icon::Stop, "Cancel recording setup")
-            } else {
-                (Icon::Record, "Record video")
-            };
-            let response = icon_button(ui, icon, label);
-            if saving_recording {
-                response.on_disabled_hover_text("Wait for the current recording to finish saving.");
-            } else if response.clicked() {
-                self.toggle_recording(ui.ctx());
-            }
+        #[cfg(target_arch = "wasm32")]
+        right.add_enabled_ui(false, |ui| {
+            let hint = tr("Capture is available in the desktop app.");
+            icon_button(ui, Icon::Record, tr("Record video")).on_disabled_hover_text(hint);
+            icon_button(ui, Icon::Shutter, tr("Save a screenshot")).on_disabled_hover_text(hint);
         });
-        right.add_enabled_ui(live, |ui| {
-            if icon_button(ui, Icon::Shutter, "Save a screenshot").clicked() {
-                match self
-                    .video_engine
-                    .save_screenshot(&self.state.screenshot_dir, &self.state)
-                {
-                    Ok(path) => self
-                        .state
-                        .show_toast(format!("Saved {}", path.display()), false),
-                    Err(message) => self.state.show_toast(message, true),
-                }
-            }
-        });
+        #[cfg(not(target_arch = "wasm32"))]
+        self.capture_buttons(&mut right, live);
         let model = self.controller.model();
         let mut buttons = Vec::new();
         let mut menu = Vec::new();
         for mode in framing_modes(model) {
             let button = match mode {
-                VideoMode::Normal => Some((Icon::Camera, "Manual")),
-                VideoMode::AutoTracking => Some((Icon::Framing, "Tracking")),
+                VideoMode::Normal => Some((Icon::Camera, tr("Manual"))),
+                VideoMode::AutoTracking => Some((Icon::Framing, tr("Tracking"))),
                 VideoMode::AutoFraming if !self.controller.capabilities().support_auto_track => {
-                    Some((Icon::Framing, "Auto frame"))
+                    Some((Icon::Framing, tr("Auto frame")))
                 }
-                VideoMode::WhiteBoard => Some((Icon::Board, "Whiteboard")),
-                VideoMode::OverheadShot => Some((Icon::Overhead, "Overhead")),
-                VideoMode::DeskView => Some((Icon::Desk, "Desk view")),
+                VideoMode::WhiteBoard => Some((Icon::Board, tr("Whiteboard"))),
+                VideoMode::OverheadShot => Some((Icon::Overhead, tr("Overhead"))),
+                VideoMode::DeskView => Some((Icon::Desk, tr("Desk view"))),
                 _ => None,
             };
             if let Some((icon, label)) = button.filter(|_| wide) {
@@ -723,29 +735,60 @@ impl Insta360App {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn capture_buttons(&mut self, right: &mut Ui, live: bool) {
+        let saving_recording = self.video_engine.is_saving_recording();
+        right.add_enabled_ui((live || self.state.is_recording) && !saving_recording, |ui| {
+            let (icon, label) = if self.state.is_recording {
+                (Icon::Stop, "Stop recording")
+            } else if self.state.preparing_recording {
+                (Icon::Stop, "Cancel recording setup")
+            } else {
+                (Icon::Record, "Record video")
+            };
+            let response = icon_button(ui, icon, label);
+            if saving_recording {
+                response.on_disabled_hover_text("Wait for the current recording to finish saving.");
+            } else if response.clicked() {
+                self.toggle_recording(ui.ctx());
+            }
+        });
+        right.add_enabled_ui(live, |ui| {
+            if icon_button(ui, Icon::Shutter, "Save a screenshot").clicked() {
+                match self
+                    .video_engine
+                    .save_screenshot(&self.state.screenshot_dir, &self.state)
+                {
+                    Ok(path) => self
+                        .state
+                        .show_toast(format!("Saved {}", path.display()), false),
+                    Err(message) => self.state.show_toast(message, true),
+                }
+            }
+        });
+    }
+
     fn mode_picker(&mut self, ui: &mut Ui, wide: bool, modes: &[VideoMode]) {
         let current = self.state.video_mode;
         let label = if current == VideoMode::Normal {
-            "Manual"
+            tr("Manual")
         } else {
-            current.name()
+            tr(current.name())
         };
         egui::ComboBox::from_id_salt("framing.mode")
             .width(if wide { 60. } else { 115. })
             .height((ui.ctx().content_rect().height() - 70.).clamp(170., 380.))
-            .selected_text(
-                if wide && !modes.contains(&current) {
-                    "More"
-                } else {
-                    label
-                },
-            )
+            .selected_text(if wide && !modes.contains(&current) {
+                tr("More")
+            } else {
+                label
+            })
             .show_ui(ui, |ui| {
                 for &mode in modes {
                     let name = if mode == VideoMode::Normal {
-                        "Manual"
+                        tr("Manual")
                     } else {
-                        mode.name()
+                        tr(mode.name())
                     };
                     if ui.selectable_label(mode == current, name).clicked() && current != mode {
                         self.set_video_mode(mode);
@@ -754,22 +797,23 @@ impl Insta360App {
                 if self.controller.model() == CameraModel::Link2 {
                     ui.separator();
                     let mut group = self.state.default_track_mode != 0;
-                    if ui.checkbox(&mut group, "Track a group").changed() {
+                    if ui.checkbox(&mut group, tr("Track a group")).changed() {
                         let value = u8::from(group);
                         if self.controller.set_default_track_mode(value).is_ok() {
                             self.state.default_track_mode = value;
                         }
                     }
                 }
-                if current == VideoMode::DeskView && ui.button("Adjust desk angle").clicked() {
+                if current == VideoMode::DeskView && ui.button(tr("Adjust desk angle")).clicked() {
                     self.state.show_deskview_pitch_pop = true;
                     ui.close();
                 }
             })
             .response
-            .on_hover_text("Camera framing mode");
+            .on_hover_text(tr("Camera framing mode"));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn toggle_recording(&mut self, ctx: &egui::Context) {
         if self.state.is_recording {
             match self.video_engine.save_recording(ctx) {
@@ -794,6 +838,7 @@ impl Insta360App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn poll_recording_preparation(&mut self, ctx: &egui::Context) {
         if !self.state.preparing_recording
             || !self.state.preview_open
@@ -821,6 +866,7 @@ impl Insta360App {
         self.begin_recording(codec);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn poll_saved_recording(&mut self) {
         let Some(result) = self.video_engine.poll_saved_recording() else {
             return;
@@ -838,6 +884,7 @@ impl Insta360App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn begin_recording(&mut self, codec: RecordingCodec) {
         match self
             .video_engine
@@ -867,6 +914,180 @@ mod tests {
     use super::*;
     use crate::state::CameraAppState;
     use open_360_link_protocol::{Insta360CameraController, MockCameraTransport};
+
+    #[test]
+    fn compact_workspace_fits_localized_sidebar_tabs_and_actions() {
+        let find = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some((
+                            shape.clip_rect,
+                            text.visual_bounding_rect(),
+                            text.galley.rows.len(),
+                            text.galley.elided,
+                        ))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(840., 505.));
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = CameraAppState::default();
+        state.image_profiles =
+            crate::image_profiles::ImageProfiles::new(temp.path().join("profiles.json"));
+        state.right_tab = crate::state::RightSidebarTab::Effects;
+        let mut app = Insta360App::disconnected(state);
+        app.state.ptz_presets.connect(&app.controller, true, "");
+        let theme = InsTheme::new(false);
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_workspace(ui, &theme));
+            output.textures_delta.clear();
+            output
+        };
+        let click = |frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::FullOutput, label| {
+            let (_, rect, _, _) = find(&frame(Vec::new()), label);
+            let pos = rect.center();
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        };
+        for name in ["Window light", "Afternoon light"] {
+            click(&mut frame, "Save profile");
+            click(&mut frame, "Profile name");
+            frame(vec![egui::Event::Text(name.into())]);
+            click(&mut frame, "Save");
+        }
+
+        for language in ["en", "ru"] {
+            crate::locale::set_language(language);
+            click(&mut frame, tr("Image"));
+            let output = frame(Vec::new());
+            let preview = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(background)
+                        if background.fill == theme.bg01 && background.rect.height() == screen.height() =>
+                    {
+                        Some(background.rect)
+                    }
+                    _ => None,
+                })
+                .expect("painted preview panel");
+            assert_eq!(preview.right(), screen.right() - 268.0, "{language}: sidebar width changed");
+            for label in [
+                "Image",
+                "Image profiles",
+                "Image adjustments",
+                "Auto exposure",
+                "More",
+                "Window light",
+                "Afternoon light",
+            ] {
+                let (clip, text, rows, elided) = find(&output, tr(label));
+                assert!(
+                    clip.expand(0.5).contains_rect(text),
+                    "{language}: {label} {text:?} clipped by {clip:?}"
+                );
+                assert!(
+                    text.left() >= preview.right() + 16.0 && text.right() <= screen.right() - 16.0,
+                    "{language}: {label} exceeds the sidebar: {text:?}"
+                );
+                if label == "Image" {
+                    assert_eq!(rows, 1, "{language}: image tab wraps");
+                    assert!(!elided, "{language}: image tab is truncated");
+                }
+            }
+            let toggles: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(toggle)
+                        if toggle.rect.size() == egui::vec2(34., 18.)
+                            && shape.clip_rect.y_range().contains(toggle.rect.top())
+                            && shape.clip_rect.y_range().contains(toggle.rect.bottom()) =>
+                    {
+                        Some((shape.clip_rect, toggle.rect))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(toggles.len() >= 3, "{language}: missing image toggles");
+            for (clip, toggle) in toggles {
+                assert!(
+                    clip.expand(0.5).contains_rect(toggle),
+                    "{language}: toggle {toggle:?} clipped by {clip:?}"
+                );
+            }
+            for (heading, action) in [
+                ("Image profiles", "Save profile"),
+                ("Image adjustments", "All auto"),
+            ] {
+                let (_, heading_rect, _, _) = find(&output, tr(heading));
+                let (_, action_rect, _, _) = find(&output, tr(action));
+                assert!(
+                    heading_rect.right() + 8. <= action_rect.left(),
+                    "{language}: {heading} overlaps {action}"
+                );
+            }
+
+            click(&mut frame, tr("Framing"));
+            let framing = frame(Vec::new());
+            let reset_view = if language == "ru" { "Сброс" } else { "Reset view" };
+            for label in [
+                tr("Framing"),
+                tr("Presets"),
+                tr("Add preset"),
+                tr("Pan, tilt & zoom"),
+                reset_view,
+            ] {
+                let (clip, text, rows, elided) = find(&framing, label);
+                assert_eq!(rows, 1, "{language}: {label} wraps");
+                assert!(!elided, "{language}: {label} is truncated");
+                assert!(clip.expand(0.5).contains_rect(text), "{language}: {label} clips");
+            }
+
+            let scroll_event = |delta| egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, delta),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![
+                egui::Event::PointerMoved(egui::pos2(800.0, 360.0)),
+                scroll_event(-250.0),
+            ]);
+            let scrolled = frame(Vec::new());
+            for label in [tr("Slow"), tr("Normal"), tr("Quick")] {
+                let (clip, text, rows, elided) = find(&scrolled, label);
+                assert_eq!(rows, 1, "{language}: {label} wraps");
+                assert!(!elided, "{language}: {label} is truncated");
+                assert!(clip.expand(0.5).contains_rect(text), "{language}: {label} clips");
+            }
+            frame(vec![scroll_event(250.0)]);
+        }
+        crate::locale::set_language("en");
+    }
 
     #[test]
     fn microphone_icon_keeps_its_size_and_reports_enabled_state() {

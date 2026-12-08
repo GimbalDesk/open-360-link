@@ -23,6 +23,10 @@ jobs:
           persist-credentials: false
       - name: Stage landing page files
         run: bash scripts/ci/build-pages.sh
+      - name: Install Rust with WebAssembly support
+        run: rustup toolchain install stable --profile minimal --no-self-update --target wasm32-unknown-unknown
+      - name: Build the shared controller
+        run: bash scripts/ci/build-pages-controller.sh
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/master'
         with:

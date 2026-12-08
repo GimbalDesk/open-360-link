@@ -34,6 +34,7 @@
 
 .demo-workspace h3, .demo-workspace h4 { margin: 0; font-weight: normal; }
 .demo-workspace h4 { font-size: 15px; }
+.demo-workspace[hidden] { display: none; }
 .demo-workspace svg { display: block; width: 20px; height: 20px; flex: none; }
 .demo-workspace [hidden] { display: none; }
 .demo-workspace :where(button, select, summary.demo-button) {
@@ -132,6 +133,7 @@
 .demo-scene {
   position: absolute;
   inset: 0;
+  pointer-events: none;
   transform: translate(var(--pan, 0), var(--tilt, 0)) scale(var(--zoom, 1.37));
   filter: brightness(var(--brightness, 1)) contrast(var(--contrast, 1))
     saturate(var(--filter-saturation, var(--saturation, 1))) sepia(var(--filter-sepia, var(--sepia, 0)))

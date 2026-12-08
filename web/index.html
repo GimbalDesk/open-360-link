@@ -55,7 +55,9 @@
         <header class="demo-header">
           <h2 id="demo-heading" data-text="demo">Interactive demo</h2>
           <p class="simulation"><span aria-hidden="true"></span><span data-text="simulation">Simulated camera</span></p>
+          <button type="button" class="demo-launch" id="demo-launch" aria-controls="demo-controller" aria-expanded="false" hidden>Run full controller</button>
         </header>
+        <p id="demo-launch-status" class="demo-launch-status" role="status"></p>
         <div class="demo-workspace" id="camera-demo">
           <div class="demo-preview">
             <div class="demo-preview-header">
@@ -72,7 +74,7 @@
             <div id="demo-frame" class="demo-frame" role="group" data-label="preview" aria-label="Demo preview" aria-describedby="demo-help">
               <picture id="demo-scene" class="demo-scene" aria-hidden="true">
                 <source id="demo-night-scene" media="(prefers-color-scheme: dark)" srcset="./demo-scene-night.webp">
-                <img src="./demo-scene.webp" alt="" width="1280" height="720" fetchpriority="high">
+                <img src="./demo-scene.webp" alt="" width="1280" height="720" fetchpriority="high" draggable="false">
               </picture>
               <div class="demo-paused">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#offline"></use></svg>
@@ -416,6 +418,13 @@
               </div>
             </div>
           </dialog>
+        </div>
+        <div id="demo-controller" class="demo-controller" role="region" data-label="fullController" aria-label="Full Open 360 Link controller" inert hidden>
+          <div class="demo-controller-nav" role="group" data-label="controllerViews" aria-label="Controller views">
+            <button type="button" data-controller-side="preview" data-text="controllerPreview" aria-controls="demo-controller-scroll">Preview</button>
+            <button type="button" data-controller-side="controls" data-text="controllerControls" aria-controls="demo-controller-scroll">Controls</button>
+          </div>
+          <div id="demo-controller-scroll" class="demo-controller-scroll"></div>
         </div>
         <noscript><p class="demo-no-js">Enable JavaScript to try the camera controls.</p></noscript>
       </section>

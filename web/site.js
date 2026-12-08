@@ -9,6 +9,14 @@ const russian = {
   download: "Скачать последнюю версию",
   demo: "Интерактивное демо",
   simulation: "Камера в режиме симуляции",
+  fullController: "Полный интерфейс Open 360 Link",
+  controllerViews: "Области интерфейса",
+  controllerPreview: "Изображение",
+  controllerControls: "Настройки",
+  runController: "Запустить полное демо",
+  backToPreview: "Вернуться к предпросмотру",
+  loadingController: "Загружаем полное демо…",
+  controllerFailed: "Не удалось запустить полное демо. Предпросмотр доступен, запуск можно повторить.",
   preview: "Демонстрация",
   paused: "Предпросмотр приостановлен",
   demoHelp: "Перетащите для поворота · Прокрутите для зума",
@@ -163,6 +171,10 @@ const english = {
   title: document.title,
   description: document.querySelector('meta[name="description"]').content,
   githubStars: "Stars",
+  runController: "Run full controller",
+  backToPreview: "Back to preview",
+  loadingController: "Loading the full controller…",
+  controllerFailed: "The full controller could not start. You can keep using the preview or try again.",
   light: "Light",
   dark: "Dark",
 };
@@ -178,12 +190,21 @@ const repoLink = document.querySelector(".source");
 const repoStars = repoLink.querySelector(".repo-stars");
 const demoTheme = document.getElementById("demo-theme");
 const nightScene = document.getElementById("demo-night-scene");
+const quickPreview = document.getElementById("camera-demo");
+const controllerRegion = document.getElementById("demo-controller");
+const controllerViewport = document.getElementById("demo-controller-scroll");
+const controllerLaunch = document.getElementById("demo-launch");
+const controllerStatus = document.getElementById("demo-launch-status");
 const languages = { en: english, ru: russian };
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const updateDemo = initializeDemo();
 let themeTransition;
 let starCount;
+let controller;
+let controllerStatusKey;
+let controllerLoader;
+let controllerLoadAttempts = 0;
 
 function chooseLanguage() {
   const override = new URLSearchParams(location.search).get("lang");
@@ -211,6 +232,71 @@ function applyLanguage(language) {
   updateDemo(translation);
   updateThemeButton();
   updateRepoStars();
+  updateControllerLabels();
+  if (controller) {
+    controller.set_language(language);
+    controllerViewport.querySelector("canvas").setAttribute("aria-label", translation.fullController);
+  }
+}
+
+function updateControllerLabels() {
+  const translation = languages[root.lang];
+  controllerLaunch.textContent = translation[controller ? "backToPreview" : "runController"];
+  controllerLaunch.setAttribute("aria-expanded", String(Boolean(controller)));
+  controllerStatus.textContent = controllerStatusKey ? translation[controllerStatusKey] : "";
+}
+
+controllerLaunch.addEventListener("click", async () => {
+  if (controller) {
+    try {
+      controller.stop();
+    } finally {
+      controller = undefined;
+      controllerRegion.inert = true;
+      controllerRegion.hidden = true;
+      controllerViewport.replaceChildren();
+      quickPreview.hidden = false;
+      updateControllerLabels();
+    }
+    return;
+  }
+
+  controllerLaunch.disabled = true;
+  controllerStatusKey = "loadingController";
+  updateControllerLabels();
+
+  const canvas = document.createElement("canvas");
+  canvas.className = "demo-controller-canvas";
+  canvas.draggable = false;
+  controllerViewport.replaceChildren(canvas);
+  controllerRegion.hidden = false;
+  try {
+    // A failed module fetch is cached under its URL for the life of this page.
+    controllerLoader ??= await import(`./live-controller.js?attempt=${++controllerLoadAttempts}`);
+    controller = await controllerLoader.startController(canvas, root, nightScene);
+    controller.set_language(root.lang);
+    controller.set_site_theme(root.dataset.theme === "light");
+    canvas.setAttribute("aria-label", languages[root.lang].fullController);
+    controllerRegion.inert = false;
+    quickPreview.hidden = true;
+    controllerStatusKey = undefined;
+    canvas.focus({ preventScroll: true });
+  } catch (error) {
+    console.error("Could not start the full Open 360 Link controller", error);
+    controllerRegion.hidden = true;
+    controllerViewport.replaceChildren();
+    controllerStatusKey = "controllerFailed";
+  } finally {
+    controllerLaunch.disabled = false;
+    updateControllerLabels();
+    if (!controller) controllerLaunch.focus({ preventScroll: true });
+  }
+});
+
+for (const button of controllerRegion.querySelectorAll("[data-controller-side]")) {
+  button.addEventListener("click", () => {
+    controllerViewport.scrollLeft = button.dataset.controllerSide === "controls" ? controllerViewport.scrollWidth : 0;
+  });
 }
 
 function updateRepoStars() {
@@ -255,6 +341,7 @@ function applyTheme(preference) {
   root.dataset.theme = theme;
   const light = theme === "light";
   nightScene.media = light ? "not all" : "all";
+  controller?.set_site_theme(light);
   document.querySelector('meta[name="theme-color"]').content = light ? "#f1f4f5" : "#141b1e";
   updateThemeButton();
 }
@@ -267,7 +354,7 @@ systemTheme.addEventListener("change", () => {
 themeToggle.addEventListener("click", event => {
   if (themeTransition) return;
   const next = root.dataset.theme === "light" ? "dark" : "light";
-  if (!document.startViewTransition || reducedMotion.matches || document.hidden) {
+  if (controller || !document.startViewTransition || reducedMotion.matches || document.hidden) {
     applyTheme(next);
     return;
   }
@@ -302,4 +389,5 @@ for (const link of languageLinks) {
 applyLanguage(chooseLanguage());
 applyTheme("system");
 themeToggle.hidden = false;
+controllerLaunch.hidden = false;
 loadRepoStars();

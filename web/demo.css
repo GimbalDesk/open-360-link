@@ -4,7 +4,8 @@
   font-display: swap;
 }
 
-.demo-workspace {
+.demo-workspace,
+.demo-workspace[data-theme="dark"] {
   --app-panel: #1c2528;
   --app-control: #283236;
   --app-raised: #2e393d;
@@ -12,6 +13,9 @@
   --app-line: rgb(255 255 255 / 8%);
   --app-edge: rgb(255 255 255 / 14%);
   --app-faint: #9bb0b0;
+}
+
+.demo-workspace {
   --demo-height: clamp(505px, 48vw, 560px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(268px, 24.5%, 326px);
@@ -22,7 +26,8 @@
   font: 14px/1.26 "Demo Inter", system-ui, sans-serif;
 }
 
-[data-theme="light"] .demo-workspace {
+[data-theme="light"] .demo-workspace:not([data-theme]),
+.demo-workspace[data-theme="light"] {
   --app-panel: #fff;
   --app-control: #e9efee;
   --app-raised: #fff;

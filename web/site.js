@@ -198,6 +198,7 @@ const themeToggle = document.getElementById("theme-toggle");
 const languageLinks = document.querySelectorAll(".languages a");
 const repoLink = document.querySelector(".source");
 const repoStars = repoLink.querySelector(".repo-stars");
+const demoWorkspace = document.getElementById("camera-demo");
 const demoTheme = document.getElementById("demo-theme");
 const nightAvif = document.getElementById("demo-night-avif");
 const dayAvif = document.getElementById("demo-day-avif");
@@ -206,6 +207,7 @@ const languages = { en: english, ru: russian };
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const updateDemo = initializeDemo();
+let pageThemePreference = "system";
 let themeTransition;
 let starCount;
 
@@ -273,8 +275,8 @@ function updateThemeButton() {
   themeToggle.title = label;
 }
 
-function applyTheme(preference) {
-  demoTheme.querySelector(`[value="${preference}"]`).checked = true;
+function applyPageTheme(preference) {
+  pageThemePreference = preference;
   const theme = preference === "system" ? (systemTheme.matches ? "dark" : "light") : preference;
   root.dataset.theme = theme;
   const light = theme === "light";
@@ -285,16 +287,22 @@ function applyTheme(preference) {
   updateThemeButton();
 }
 
-demoTheme.addEventListener("change", event => applyTheme(event.target.value));
+function applyAppTheme(preference) {
+  demoTheme.querySelector(`[value="${preference}"]`).checked = true;
+  if (preference === "system") delete demoWorkspace.dataset.theme;
+  else demoWorkspace.dataset.theme = preference;
+}
+
+demoTheme.addEventListener("change", event => applyAppTheme(event.target.value));
 systemTheme.addEventListener("change", () => {
-  if (demoTheme.querySelector('[value="system"]').checked) applyTheme("system");
+  if (pageThemePreference === "system") applyPageTheme("system");
 });
 
 themeToggle.addEventListener("click", event => {
   if (themeTransition) return;
   const next = root.dataset.theme === "light" ? "dark" : "light";
   if (!document.startViewTransition || reducedMotion.matches || document.hidden) {
-    applyTheme(next);
+    applyPageTheme(next);
     return;
   }
 
@@ -307,7 +315,7 @@ themeToggle.addEventListener("click", event => {
   root.style.setProperty("--wave-origin", `${100 * x / innerWidth}% ${100 * y / innerHeight}%`);
   root.style.setProperty("--wave-radius", `${100 * Math.SQRT2 * radius / diagonal}%`);
 
-  const transition = document.startViewTransition(() => applyTheme(next));
+  const transition = document.startViewTransition(() => applyPageTheme(next));
   themeTransition = transition;
   transition.ready.catch(() => transition.skipTransition());
   const finished = () => { themeTransition = undefined; };
@@ -326,6 +334,7 @@ for (const link of languageLinks) {
 }
 
 applyLanguage(chooseLanguage());
-applyTheme("system");
+applyPageTheme("system");
+applyAppTheme("system");
 themeToggle.hidden = false;
 loadRepoStars();

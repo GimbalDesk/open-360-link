@@ -60,5 +60,14 @@ for input in default manual; do
     pactl load-module module-remap-source "master=open360_${input}_sink.monitor" "source_name=open360_$input"
   fi
 done
-pactl set-default-source open360_default
+# PipeWire can accept clients before WirePlumber publishes the default-device metadata.
+attempt=0
+until pactl set-default-source open360_default 2>"$XDG_RUNTIME_DIR/default-source.log" &&
+  [[ "$(pactl get-default-source)" == open360_default ]]; do
+  if (( ++attempt >= 50 )); then
+    printf 'Timed out configuring open360_default on %s\n' "$backend" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
 cargo test --locked "$@" -p open-360-link-gui linux_microphone_captures_the_selected_pulse_input -- --ignored --nocapture

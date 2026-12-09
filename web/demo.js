@@ -497,8 +497,7 @@ export function initializeDemo() {
     if (pointer?.id === event.pointerId) pointer = undefined;
   });
   frame.addEventListener("wheel", event => {
-    if (document.activeElement !== frame || event.ctrlKey || !event.deltaY
-      || root.hasAttribute("data-paused")) return;
+    if (event.ctrlKey || !event.deltaY || root.hasAttribute("data-paused")) return;
     event.preventDefault();
     let delta = event.deltaY;
     if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) delta *= 16;

@@ -1,16 +1,55 @@
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const center = { pan: 0, tilt: 0, zoom: 1 };
 const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+const isoSteps = [100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200];
+const shutterSteps = [30, 40, 50, 60, 80, 100, 120, 160, 200, 240, 320, 400, 500, 640, 800, 1000, 1600, 2000, 4000, 8000];
 const colorFields = ["brightness", "contrast", "saturation", "sharpness"];
 const autoFields = ["auto-exposure", "auto-focus", "auto-wb", "exposure", "focus", "temperature", "iso", "shutter"];
 const profileFields = [...autoFields, ...colorFields, "filter"];
 const storageKey = "open-360-link.web-presets";
+const profilesStorageKey = "open-360-link.web-profiles";
+
+const cameraSpecs = {
+  link2: {
+    serial: "INSTA360SIM0001",
+    slots: 6,
+    gimbal: true,
+    modes: ["manual", "tracking", "auto-frame", "whiteboard", "smart-whiteboard", "desk"],
+    wideButtons: ["manual", "tracking", "whiteboard", "desk"],
+  },
+  link: {
+    serial: "INSTA360SIM0002",
+    slots: 10,
+    gimbal: true,
+    modes: ["manual", "tracking", "whiteboard", "overhead", "desk"],
+    wideButtons: ["manual", "tracking", "whiteboard", "overhead", "desk"],
+  },
+  link2c: {
+    serial: "INSTA360SIM0003",
+    slots: 0,
+    gimbal: false,
+    modes: ["manual", "auto-frame", "whiteboard", "smart-whiteboard", "desk"],
+    wideButtons: ["manual", "auto-frame", "whiteboard", "desk"],
+  },
+};
+
+const modeTextKey = {
+  manual: "manual",
+  tracking: "tracking",
+  "auto-frame": "autoFrame",
+  whiteboard: "whiteboard",
+  "smart-whiteboard": "smartWhiteboard",
+  overhead: "overhead",
+  desk: "desk",
+};
 
 function loadPresets(camera) {
+  const count = cameraSpecs[camera]?.slots ?? 6;
+  if (!count) return [];
   try {
     const saved = JSON.parse(localStorage.getItem(`${storageKey}.${camera}`));
     if (Array.isArray(saved)) {
-      return Array.from({ length: 10 }, (_, index) => {
+      return Array.from({ length: count }, (_, index) => {
         const view = saved[index];
         return view && Math.abs(view.pan) <= 1 && Math.abs(view.tilt) <= 1
           && view.zoom >= 1 && view.zoom <= 4 && Object.keys(center).every(key => Number.isFinite(view[key]))
@@ -20,7 +59,19 @@ function loadPresets(camera) {
   } catch {
     // Web storage can be disabled or cleared.
   }
-  return Array(10).fill(null);
+  return Array(count).fill(null);
+}
+
+function loadProfiles(camera) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`${profilesStorageKey}.${camera}`));
+    if (Array.isArray(saved)) {
+      return saved.filter(entry => Array.isArray(entry) && entry.length === profileFields.length).slice(0, 5);
+    }
+  } catch {
+    // Web storage can be disabled or cleared.
+  }
+  return [];
 }
 
 function initializeInspectorScrollbar(root) {
@@ -83,37 +134,56 @@ export function initializeDemo() {
   const frame = element("frame");
   const scene = element("scene");
   const joystick = element("joystick");
+  const cropBox = element("crop-box");
+  const cropRect = element("crop-rect");
   const camera = element("camera");
   const modes = Array.from(root.querySelectorAll("[data-demo-mode]"));
+  const modeSelect = element("mode");
+  const modePicker = element("mode-picker");
   const save = element("save");
   const presets = element("presets");
   const profileSave = element("profile-save");
   const profiles = element("profiles");
+  const toolbar = element("toolbar");
+  const toolbarPanel = element("toolbar-panel");
+  const toolbarTabs = Array.from(toolbar.querySelectorAll("[data-toolbar-tab]"));
+  const toolbarPanels = Array.from(toolbarPanel.querySelectorAll("[data-toolbar-panel]"));
   const controls = Object.fromEntries(profileFields.map(name => [name, element(name)]));
+  const hdrControl = element("hdr");
+  const rollControl = element("roll");
+  const colorDetails = element("color-details");
   const cameraPresets = new Map();
-  const savedProfiles = [];
+  const cameraProfiles = new Map();
   let strings = {};
   let view = { ...center };
   let mode = "manual";
   let pointer;
   let stick;
+  let cropDrag;
   let selectedSlot;
+  let activeToolbarTab = null;
 
+  const spec = () => cameraSpecs[camera.value] ?? cameraSpecs.link2;
   const getSlots = () => {
     if (!cameraPresets.has(camera.value)) cameraPresets.set(camera.value, loadPresets(camera.value));
     return cameraPresets.get(camera.value);
   };
+  const getProfiles = () => {
+    if (!cameraProfiles.has(camera.value)) cameraProfiles.set(camera.value, loadProfiles(camera.value));
+    return cameraProfiles.get(camera.value);
+  };
   const measure = (name, fallback = 0) => controls[name]?.valueAsNumber ?? fallback;
   const enabled = name => controls[name]?.checked ?? true;
-  const number = (value, signDisplay = "auto") => value.toLocaleString(document.documentElement.lang, {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
+  const number = (value, signDisplay = "auto", digits = 1) => value.toLocaleString(document.documentElement.lang, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
     signDisplay,
   });
 
   // At 1× the photo still has a margin to simulate the gimbal's range of motion.
   const sceneScale = zoom => zoom / 0.73;
   const travel = zoom => (sceneScale(zoom) - 1) / 2;
+  const canDragPreview = () => spec().gimbal && mode === "manual" && !root.hasAttribute("data-paused");
 
   function setFraming(style, { pan, tilt, zoom }) {
     style.setProperty("--pan", `${-pan * travel(zoom) * 100}%`);
@@ -121,19 +191,83 @@ export function initializeDemo() {
     style.setProperty("--zoom", sceneScale(zoom));
   }
 
+  function updateCropBox() {
+    if (!cropBox || !cropRect) return;
+    const fullLabel = cropBox.querySelector(".demo-crop-full");
+    const zoomed = view.zoom > 1.01;
+    fullLabel.hidden = zoomed;
+    cropRect.hidden = !zoomed;
+    if (!zoomed) return;
+    const widthPct = 100 / view.zoom;
+    const heightPct = 100 / view.zoom;
+    const leftPct = (0.5 + view.pan * 0.5) * (100 - widthPct);
+    const topPct = (0.5 + view.tilt * 0.5) * (100 - heightPct);
+    cropRect.style.width = `${widthPct}%`;
+    cropRect.style.height = `${heightPct}%`;
+    cropRect.style.left = `${leftPct}%`;
+    cropRect.style.top = `${topPct}%`;
+  }
+
+  function syncToolbarMirror() {
+    const tbZoom = element("toolbar-zoom");
+    if (tbZoom) tbZoom.value = String(view.zoom);
+    const tbZoomVal = element("toolbar-zoom-value");
+    if (tbZoomVal) tbZoomVal.value = `${number(view.zoom, "auto", 2)}×`;
+    const tbOut = element("toolbar-zoom-out");
+    const tbIn = element("toolbar-zoom-in");
+    if (tbOut) tbOut.disabled = view.zoom <= 1;
+    if (tbIn) tbIn.disabled = view.zoom >= 4;
+    const modeLabel = element("toolbar-mode-name");
+    if (modeLabel) {
+      const key = modeTextKey[mode] ?? "manual";
+      modeLabel.textContent = strings[key] ?? mode;
+    }
+    const syncCheck = (tbId, src) => {
+      const target = element(tbId);
+      if (target && src) target.checked = src.checked;
+    };
+    syncCheck("tb-hdr", hdrControl);
+    syncCheck("tb-ae", controls["auto-exposure"]);
+    syncCheck("tb-af", controls["auto-focus"]);
+    syncCheck("tb-awb", controls["auto-wb"]);
+    syncCheck("tb-gestures", element("gestures"));
+    syncCheck("tb-palm", element("palm"));
+    syncCheck("tb-v", element("gesture-v"));
+    syncCheck("tb-l", element("gesture-l"));
+    syncCheck("tb-mirror-h", element("mirror-h"));
+    syncCheck("tb-mirror-v", element("mirror-v"));
+    const tbAe = element("tb-ae");
+    if (tbAe && hdrControl) tbAe.disabled = hdrControl.checked;
+    for (const name of ["brightness", "contrast", "saturation"]) {
+      const target = element(`tb-${name}`);
+      if (target && controls[name]) target.value = controls[name].value;
+    }
+  }
+
   function draw() {
     setFraming(scene.style, view);
+    updateCropBox();
     element("zoom-value").value = `${number(view.zoom)}x`;
     element("zoom-in").disabled = view.zoom >= 4;
     element("zoom-out").disabled = view.zoom <= 1;
+
+    const hdrOn = Boolean(hdrControl?.checked);
+    for (const name of ["auto-exposure", "exposure", "iso", "shutter"]) {
+      if (controls[name]) controls[name].disabled = hdrOn;
+    }
+
     const exposure = measure("exposure");
     const focus = measure("focus", 100);
     element("exposure-value").value = `${number(exposure, "always")} EV`;
     element("focus-value").value = `${focus}%`;
-    const iso = measure("iso", 100);
-    const shutter = measure("shutter", 60);
+    const isoIndex = clamp(Math.round(measure("iso", 0)), 0, isoSteps.length - 1);
+    const shutterIndex = clamp(Math.round(measure("shutter", 3)), 0, shutterSteps.length - 1);
+    const iso = isoSteps[isoIndex];
+    const shutter = shutterSteps[shutterIndex];
     const brightness = measure("brightness", 50);
-    const ev = enabled("auto-exposure") ? exposure : Math.log2((iso / 100) * (60 / shutter));
+    const ev = (hdrOn || enabled("auto-exposure"))
+      ? (hdrOn ? 0 : exposure)
+      : Math.log2((iso / 100) * (60 / shutter));
     const temperature = measure("temperature", 6500);
     const warm = enabled("auto-wb") ? 0 : (temperature - 6500) / 9000;
     const outputs = { temperature: `${temperature}K`, iso, shutter: `1/${shutter} s` };
@@ -142,44 +276,99 @@ export function initializeDemo() {
       const output = element(`${name}-value`);
       if (output) output.value = value;
     }
+
+    const hdrBoost = hdrOn ? 1.06 : 1;
+    const hdrContrast = hdrOn ? 0.94 : 1;
     const balance = Math.abs(warm);
-    const contrast = Math.max(0, measure("contrast", 50) / 50);
-    const saturation = Math.max(0, measure("saturation", 50) / 50);
+    const contrast = Math.max(0, measure("contrast", 50) / 50) * hdrContrast;
+    const saturation = Math.max(0, measure("saturation", 50) / 50) * (hdrOn ? 1.08 : 1);
+    const sharpness = measure("sharpness", 50);
+    const sharpContrast = 1 + (sharpness - 50) / 350;
     const blur = enabled("auto-focus") ? 0 : (100 - focus) / 18;
-    scene.style.setProperty("--brightness", (0.5 + brightness / 100) * 2 ** (ev / 2));
-    scene.style.setProperty("--contrast", contrast);
+    const retouch = element("retouch")?.checked ? (element("retouch-intensity")?.valueAsNumber ?? 30) / 100 : 0;
+    const totalBlur = blur + retouch * 0.65;
+    const roll = camera.value === "link" ? (rollControl?.valueAsNumber ?? 0) : 0;
+    if (element("roll-value")) element("roll-value").value = `${number(roll)}°`;
+
+    scene.style.setProperty("--brightness", (0.5 + brightness / 100) * 2 ** (ev / 2) * hdrBoost);
+    scene.style.setProperty("--contrast", contrast * sharpContrast);
     scene.style.setProperty("--saturation", saturation);
-    scene.style.setProperty("--blur", `${blur}px`);
+    scene.style.setProperty("--blur", `${totalBlur}px`);
     scene.style.setProperty("--sepia", balance);
     scene.style.setProperty("--hue", warm < 0 ? "155deg" : "0deg");
+    scene.style.setProperty("--roll", `${roll}deg`);
     scene.style.setProperty("--mirror-x", element("mirror-h")?.checked ? -1 : 1);
     scene.style.setProperty("--mirror-y", element("mirror-v")?.checked ? -1 : 1);
     if (controls.filter) root.dataset.filter = controls.filter.value;
+    syncToolbarMirror();
   }
 
   function aim(pan, tilt) {
     view.pan = clamp(pan, -1, 1);
     view.tilt = clamp(tilt, -1, 1);
     setFraming(scene.style, view);
+    updateCropBox();
   }
 
   function nudge(pan, tilt) {
+    if (!spec().gimbal && view.zoom <= 1.01) return;
     aim(view.pan + 0.2 * pan, view.tilt + 0.2 * tilt);
   }
 
   function zoomTo(zoom) {
     view.zoom = clamp(zoom, 1, 4);
+    if (!spec().gimbal && view.zoom <= 1.01) {
+      view.pan = 0;
+      view.tilt = 0;
+    }
     draw();
   }
 
+  function updateToolbarModes() {
+    const container = toolbarPanel.querySelector('[data-toolbar-panel="mode"]');
+    if (!container) return;
+    container.replaceChildren();
+    for (const m of spec().modes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(m === mode));
+      btn.textContent = strings[modeTextKey[m]] ?? m;
+      btn.addEventListener("click", () => {
+        setMode(m);
+        setToolbarTab(null);
+      });
+      container.append(btn);
+    }
+  }
+
+  function updateModeOptions() {
+    const currentSpec = spec();
+    for (const button of modes) {
+      const visible = currentSpec.wideButtons.includes(button.dataset.demoMode);
+      button.hidden = !visible;
+    }
+    const extraInWide = currentSpec.modes.filter(m => !currentSpec.wideButtons.includes(m));
+    if (modeSelect) {
+      for (const option of modeSelect.options) {
+        const supported = currentSpec.modes.includes(option.value);
+        option.hidden = option.disabled = !supported;
+      }
+    }
+    if (modePicker) {
+      // On Link 1, all 5 modes are direct buttons in wide layout (no extra items unless narrow).
+      modePicker.dataset.hasExtra = String(extraInWide.length > 0);
+    }
+    updateToolbarModes();
+  }
+
   function setMode(value) {
+    if (!spec().modes.includes(value)) value = "manual";
     mode = value;
     root.dataset.mode = mode;
-    const picker = element("mode");
-    if (picker) picker.value = mode;
-    const more = element("more");
-    if (more) more.value = Array.from(more.options).some(option => option.value === mode) ? mode : "";
+    if (modeSelect) modeSelect.value = mode;
     for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.demoMode === value));
+    updateToolbarModes();
+    syncToolbarMirror();
   }
 
   function setPaused(paused) {
@@ -187,9 +376,23 @@ export function initializeDemo() {
     element("pause").setAttribute("aria-pressed", String(paused));
   }
 
+  function setToolbarTab(tab) {
+    activeToolbarTab = activeToolbarTab === tab ? null : tab;
+    toolbarPanel.hidden = !activeToolbarTab;
+    for (const btn of toolbarTabs) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.toolbarTab === activeToolbarTab));
+    }
+    for (const panel of toolbarPanels) {
+      panel.hidden = panel.dataset.toolbarPanel !== activeToolbarTab;
+    }
+  }
+
   function setCompact(compact) {
     root.toggleAttribute("data-compact", compact);
+    toolbar.hidden = !compact;
     element("compact").setAttribute("aria-pressed", String(compact));
+    if (!compact) setToolbarTab(null);
+    else syncToolbarMirror();
   }
 
   function updatePresets() {
@@ -216,9 +419,7 @@ export function initializeDemo() {
       button.append(thumbnail, caption);
       presets.append(button);
     }
-    save.disabled = slots.every(Boolean) || camera.value === "link2c";
-    const count = element("preset-count");
-    if (count) count.hidden = !slots.some(Boolean);
+    save.disabled = !slots.length || slots.every(Boolean) || !spec().gimbal;
     const remove = element("preset-delete");
     if (remove) remove.disabled = selectedSlot === undefined;
   }
@@ -231,27 +432,41 @@ export function initializeDemo() {
     }
   }
 
+  function storeProfiles() {
+    try {
+      localStorage.setItem(`${profilesStorageKey}.${camera.value}`, JSON.stringify(getProfiles()));
+    } catch {
+      // The in-memory profiles still work in this page.
+    }
+  }
+
   function switchCamera() {
     root.dataset.camera = camera.value;
     selectedSlot = undefined;
     view = { ...center };
+    if (element("serial")) element("serial").textContent = spec().serial;
+    if (colorDetails) colorDetails.open = camera.value === "link";
+    if (camera.value === "link" && element("mirror-v")) element("mirror-v").checked = false;
+    updateModeOptions();
     setMode("manual");
     draw();
     updatePresets();
+    updateProfiles();
   }
 
   function updateProfiles() {
     if (!profiles) return;
+    const list = getProfiles();
     const label = strings.profileName ?? "Profile {n}";
     profiles.replaceChildren();
-    for (const [index] of savedProfiles.entries()) {
+    for (const [index] of list.entries()) {
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.demoProfile = String(index);
       button.textContent = label.replace("{n}", String(index + 1));
       profiles.append(button);
     }
-    profileSave.disabled = savedProfiles.length >= 5;
+    profileSave.disabled = list.length >= 5;
   }
 
   root.querySelectorAll("[data-demo-enable]").forEach(control => {
@@ -262,17 +477,18 @@ export function initializeDemo() {
   initializeInspectorScrollbar(root);
 
   frame.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || event.button !== 0 || event.target.closest("button")
-      || root.hasAttribute("data-paused")) return;
+    if (!event.isPrimary || event.button !== 0 || event.target.closest("button") || !canDragPreview()) return;
     frame.focus({ preventScroll: true });
     frame.setPointerCapture(event.pointerId);
     pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
   });
   frame.addEventListener("pointermove", event => {
     if (pointer?.id !== event.pointerId) return;
+    const mirrorX = element("mirror-h")?.checked ? -1 : 1;
+    const mirrorY = element("mirror-v")?.checked ? -1 : 1;
     aim(
-      view.pan - (event.clientX - pointer.x) / (frame.clientWidth * travel(view.zoom)),
-      view.tilt - (event.clientY - pointer.y) / (frame.clientHeight * travel(view.zoom)),
+      view.pan - mirrorX * (event.clientX - pointer.x) / (frame.clientWidth * travel(view.zoom)),
+      view.tilt - mirrorY * (event.clientY - pointer.y) / (frame.clientHeight * travel(view.zoom)),
     );
     pointer.x = event.clientX;
     pointer.y = event.clientY;
@@ -332,22 +548,88 @@ export function initializeDemo() {
     joystick.style.removeProperty("--stick-y");
   });
 
-  for (const target of [frame, joystick]) {
+  if (cropBox) {
+    cropBox.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || event.button !== 0 || view.zoom <= 1.01) return;
+      cropBox.focus({ preventScroll: true });
+      cropBox.setPointerCapture(event.pointerId);
+      cropDrag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    });
+    cropBox.addEventListener("pointermove", event => {
+      if (cropDrag?.id !== event.pointerId || view.zoom <= 1.01) return;
+      const bounds = cropBox.getBoundingClientRect();
+      const spanX = bounds.width * (1 - 1 / view.zoom);
+      const spanY = bounds.height * (1 - 1 / view.zoom);
+      if (spanX > 1 && spanY > 1) {
+        aim(
+          view.pan + 2 * (event.clientX - cropDrag.x) / spanX,
+          view.tilt + 2 * (event.clientY - cropDrag.y) / spanY,
+        );
+      }
+      cropDrag.x = event.clientX;
+      cropDrag.y = event.clientY;
+    });
+    cropBox.addEventListener("lostpointercapture", event => {
+      if (cropDrag?.id === event.pointerId) cropDrag = undefined;
+    });
+  }
+
+  for (const target of [frame, joystick, cropBox].filter(Boolean)) {
     target.addEventListener("keydown", event => {
       if (!Object.hasOwn(arrows, event.key)) return;
+      if (target === frame && !canDragPreview()) return;
       event.preventDefault();
       nudge(...arrows[event.key]);
     });
   }
-  for (const button of joystick.querySelectorAll("[data-pan], [data-tilt]")) {
+  for (const button of root.querySelectorAll("[data-pan], [data-tilt]")) {
     button.addEventListener("click", () => nudge(Number(button.dataset.pan ?? 0), Number(button.dataset.tilt ?? 0)));
   }
-  element("center").addEventListener("click", () => {
+  const resetView = () => {
     view = { ...center };
     draw();
-  });
+  };
+  element("center").addEventListener("click", resetView);
+  element("toolbar-center")?.addEventListener("click", resetView);
   element("zoom-in").addEventListener("click", () => zoomTo(Math.round((view.zoom + 0.1) * 10) / 10));
   element("zoom-out").addEventListener("click", () => zoomTo(Math.round((view.zoom - 0.1) * 10) / 10));
+  element("toolbar-zoom-in")?.addEventListener("click", () => zoomTo(Math.round((view.zoom + 0.25) * 100) / 100));
+  element("toolbar-zoom-out")?.addEventListener("click", () => zoomTo(Math.round((view.zoom - 0.25) * 100) / 100));
+  element("toolbar-zoom")?.addEventListener("input", event => zoomTo(event.target.valueAsNumber));
+
+  for (const btn of toolbarTabs) {
+    btn.addEventListener("click", () => setToolbarTab(btn.dataset.toolbarTab));
+  }
+  const bindToolbarCheck = (tbId, srcEl) => {
+    element(tbId)?.addEventListener("change", event => {
+      if (!srcEl) return;
+      srcEl.checked = event.target.checked;
+      srcEl.dispatchEvent(new Event("input", { bubbles: true }));
+      srcEl.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  bindToolbarCheck("tb-hdr", hdrControl);
+  bindToolbarCheck("tb-ae", controls["auto-exposure"]);
+  bindToolbarCheck("tb-af", controls["auto-focus"]);
+  bindToolbarCheck("tb-awb", controls["auto-wb"]);
+  bindToolbarCheck("tb-gestures", element("gestures"));
+  bindToolbarCheck("tb-palm", element("palm"));
+  bindToolbarCheck("tb-v", element("gesture-v"));
+  bindToolbarCheck("tb-l", element("gesture-l"));
+  bindToolbarCheck("tb-mirror-h", element("mirror-h"));
+  bindToolbarCheck("tb-mirror-v", element("mirror-v"));
+  for (const name of ["brightness", "contrast", "saturation"]) {
+    element(`tb-${name}`)?.addEventListener("input", event => {
+      if (!controls[name]) return;
+      controls[name].value = event.target.value;
+      draw();
+    });
+  }
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !root.hasAttribute("data-compact")) return;
+    if (activeToolbarTab) setToolbarTab(null);
+    else setCompact(false);
+  });
 
   camera.addEventListener("change", switchCamera);
   const format = element("format");
@@ -359,6 +641,8 @@ export function initializeDemo() {
   function updateAspectRatio() {
     const [width, height] = format.value.split(":").map(Number);
     if (width > 0 && height > 0) frame.style.setProperty("--demo-aspect", `${width} / ${height}`);
+    const level = element("level");
+    if (level) level.disabled = width >= 3840;
   }
 
   function updateAvailableFormats(keepCurrent = false) {
@@ -384,11 +668,9 @@ export function initializeDemo() {
   for (const button of modes) {
     button.addEventListener("click", () => setMode(button.dataset.demoMode));
   }
-  for (const name of ["mode", "more"]) {
-    element(name)?.addEventListener("change", event => {
-      if (event.target.value) setMode(event.target.value);
-    });
-  }
+  modeSelect?.addEventListener("change", event => {
+    if (event.target.value) setMode(event.target.value);
+  });
   element("pause").addEventListener("click", () => setPaused(!root.hasAttribute("data-paused")));
   element("resume")?.addEventListener("click", () => setPaused(false));
   element("compact").addEventListener("click", () => setCompact(!root.hasAttribute("data-compact")));
@@ -439,47 +721,79 @@ export function initializeDemo() {
     draw();
   }
 
-  for (const control of [...Object.values(controls), element("mirror-h"), element("mirror-v")]) {
+  for (const control of [...Object.values(controls), hdrControl, rollControl, element("mirror-h"), element("mirror-v"), element("retouch")]) {
     control?.addEventListener("input", draw);
+    control?.addEventListener("change", draw);
   }
-  element("reset-image")?.addEventListener("click", () => resetFields(autoFields));
+  element("reset-image")?.addEventListener("click", () => {
+    if (hdrControl) hdrControl.checked = false;
+    resetFields(autoFields);
+  });
   element("reset-color")?.addEventListener("click", () => resetFields(colorFields));
   const retouchIntensity = element("retouch-intensity");
   retouchIntensity?.addEventListener("input", () => {
     element("retouch-intensity-value").value = `${retouchIntensity.value}%`;
+    draw();
   });
   const gestures = element("gestures");
   if (gestures) {
-    const updateGestures = () => { element("gesture-actions").disabled = !gestures.checked; };
+    const updateGestures = () => {
+      element("gesture-actions").disabled = !gestures.checked;
+      syncToolbarMirror();
+    };
     gestures.addEventListener("change", updateGestures);
     updateGestures();
   }
+  element("factory-reset")?.addEventListener("click", () => {
+    view = { ...center };
+    if (hdrControl) hdrControl.checked = false;
+    if (rollControl) rollControl.value = "0";
+    for (const id of ["mirror-h", "mirror-v", "smart", "level", "retouch", "denoise", "tap-track"]) {
+      const el = element(id);
+      if (el) el.checked = el.defaultChecked;
+    }
+    if (gestures) {
+      gestures.checked = true;
+      for (const id of ["palm", "gesture-v", "gesture-l"]) {
+        const el = element(id);
+        if (el) el.checked = true;
+      }
+      element("gesture-actions").disabled = false;
+    }
+    resetFields(profileFields);
+    setMode("manual");
+  });
 
   profileSave?.addEventListener("click", () => {
-    savedProfiles.push(profileFields.map(name => {
+    const list = getProfiles();
+    if (list.length >= 5) return;
+    list.push(profileFields.map(name => {
       const control = controls[name];
       return control?.type === "checkbox" ? control.checked : control?.value;
     }));
+    storeProfiles();
     updateProfiles();
   });
   profiles?.addEventListener("click", event => {
     const button = event.target.closest("[data-demo-profile]");
     if (!button) return;
+    const list = getProfiles();
     const index = Number(button.dataset.demoProfile);
+    if (!list[index]) return;
     for (const [field, value] of profileFields.entries()) {
       const control = controls[value];
       if (!control) continue;
-      if (control.type === "checkbox") control.checked = savedProfiles[index][field];
-      else control.value = savedProfiles[index][field];
+      if (control.type === "checkbox") control.checked = list[index][field];
+      else control.value = list[index][field];
     }
     draw();
   });
 
-  root.dataset.camera = camera.value;
-  setMode(mode);
+  switchCamera();
   return translation => {
     if (translation) strings = translation;
     draw();
+    updateModeOptions();
     updatePresets();
     updateProfiles();
   };

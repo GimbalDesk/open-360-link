@@ -55,9 +55,7 @@
         <header class="demo-header">
           <h2 id="demo-heading" data-text="demo">Interactive demo</h2>
           <p class="simulation"><span aria-hidden="true"></span><span data-text="simulation">Simulated camera</span></p>
-          <button type="button" class="demo-launch" id="demo-launch" aria-controls="demo-controller" aria-expanded="false" hidden>Run full controller</button>
         </header>
-        <p id="demo-launch-status" class="demo-launch-status" role="status"></p>
         <div class="demo-workspace" id="camera-demo">
           <div class="demo-preview">
             <div class="demo-preview-header">
@@ -73,6 +71,8 @@
             </div>
             <div id="demo-frame" class="demo-frame" role="group" data-label="preview" aria-label="Demo preview" aria-describedby="demo-help">
               <picture id="demo-scene" class="demo-scene" aria-hidden="true">
+                <source id="demo-night-avif" type="image/avif" media="(prefers-color-scheme: dark)" srcset="./demo-scene-night.avif">
+                <source id="demo-day-avif" type="image/avif" media="(prefers-color-scheme: light)" srcset="./demo-scene.avif">
                 <source id="demo-night-scene" media="(prefers-color-scheme: dark)" srcset="./demo-scene-night.webp">
                 <img src="./demo-scene.webp" alt="" width="1280" height="720" fetchpriority="high" draggable="false">
               </picture>
@@ -107,21 +107,27 @@
                 <button type="button" class="demo-mode-button" data-demo-mode="tracking" aria-pressed="false">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#framing"></use></svg><span data-text="tracking">Tracking</span>
                 </button>
+                <button type="button" class="demo-mode-button" data-demo-mode="auto-frame" aria-pressed="false" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#framing"></use></svg><span data-text="autoFrameShort">Auto frame</span>
+                </button>
                 <button type="button" class="demo-mode-button" data-demo-mode="whiteboard" aria-pressed="false">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#board"></use></svg><span data-text="whiteboard">Whiteboard</span>
+                </button>
+                <button type="button" class="demo-mode-button" data-demo-mode="overhead" aria-pressed="false" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#overhead"></use></svg><span data-text="overhead">Overhead</span>
                 </button>
                 <button type="button" class="demo-mode-button" data-demo-mode="desk" aria-pressed="false">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#desk"></use></svg><span data-text="desk">Desk view</span>
                 </button>
-                <label class="demo-select demo-mode-select">
+                <label class="demo-select demo-mode-select" id="demo-mode-picker">
                   <select id="demo-mode" data-label="framingMode" aria-label="Camera framing mode">
                     <option value="manual" data-text="manual">Manual</option>
                     <option value="tracking" data-text="tracking">Tracking</option>
-                    <option value="whiteboard" data-text="whiteboard">Whiteboard</option>
-                    <option value="desk" data-text="desk">Desk view</option>
                     <option value="auto-frame" data-text="autoFrame">Auto framing</option>
+                    <option value="whiteboard" data-text="whiteboard">Whiteboard</option>
                     <option value="smart-whiteboard" data-text="smartWhiteboard">Smart whiteboard</option>
                     <option value="overhead" data-text="overhead">Overhead</option>
+                    <option value="desk" data-text="desk">Desk view</option>
                   </select>
                   <span class="demo-more-label" data-text="more">More</span>
                 </label>
@@ -129,6 +135,58 @@
               <div class="demo-capture">
                 <button class="demo-icon-button" type="button" disabled data-label="screenshot" aria-label="Save a screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#shutter"></use></svg></button>
                 <button class="demo-icon-button" type="button" disabled data-label="record" aria-label="Record video"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#record"></use></svg></button>
+              </div>
+            </div>
+          </div>
+          <div id="demo-toolbar" class="demo-toolbar" role="region" data-label="compact" aria-label="Compact controls" hidden>
+            <div class="demo-toolbar-row">
+              <button type="button" id="demo-expand" data-text="fullWindow">Full window</button>
+              <button type="button" data-toolbar-tab="mode"><span data-text="modePrefix">Mode</span> · <span id="demo-toolbar-mode-name" data-text="manual">Manual</span></button>
+              <button type="button" data-toolbar-tab="image" data-text="image">Image</button>
+              <button type="button" data-toolbar-tab="gestures" data-text="gesturesShort">Gestures</button>
+              <button type="button" data-toolbar-tab="more" data-text="more">More</button>
+            </div>
+            <div class="demo-toolbar-controls">
+              <div class="demo-toolbar-gimbal">
+                <span data-text="gimbal">Gimbal</span>
+                <button type="button" data-pan="-1" data-label="panLeft" aria-label="Pan left">‹</button>
+                <button type="button" data-tilt="-1" data-label="tiltUp" aria-label="Tilt up">⌃</button>
+                <button type="button" id="demo-toolbar-center" data-label="centerGimbal" aria-label="Center gimbal">◎</button>
+                <button type="button" data-tilt="1" data-label="tiltDown" aria-label="Tilt down">⌄</button>
+                <button type="button" data-pan="1" data-label="panRight" aria-label="Pan right">›</button>
+              </div>
+              <div class="demo-toolbar-zoom">
+                <span data-text="zoom">Zoom</span>
+                <button type="button" id="demo-toolbar-zoom-out" data-label="zoomOut" aria-label="Zoom out">-</button>
+                <input id="demo-toolbar-zoom" type="range" min="1" max="4" step="0.01" value="1" data-label="adjustZoom" aria-label="Adjust zoom">
+                <button type="button" id="demo-toolbar-zoom-in" data-label="zoomIn" aria-label="Zoom in">+</button>
+                <output id="demo-toolbar-zoom-value" aria-live="off">1.00×</output>
+              </div>
+            </div>
+            <div id="demo-toolbar-panel" class="demo-toolbar-panel" hidden>
+              <div data-toolbar-panel="mode" class="demo-toolbar-modes" hidden></div>
+              <div data-toolbar-panel="image" class="demo-toolbar-image" hidden>
+                <div class="demo-toolbar-toggles">
+                  <label><input type="checkbox" id="demo-tb-hdr"> <span>HDR</span></label>
+                  <label><input type="checkbox" id="demo-tb-ae" checked> <span data-text="autoExposure">Auto exposure</span></label>
+                  <label><input type="checkbox" id="demo-tb-af" checked> <span data-text="autoFocus">Autofocus</span></label>
+                  <label><input type="checkbox" id="demo-tb-awb" checked> <span data-text="autoWb">Auto white balance</span></label>
+                </div>
+                <div class="demo-toolbar-sliders">
+                  <label><span data-text="brightness">Brightness</span><input type="range" id="demo-tb-brightness" min="0" max="100" value="50"></label>
+                  <label><span data-text="contrast">Contrast</span><input type="range" id="demo-tb-contrast" min="0" max="100" value="50"></label>
+                  <label><span data-text="saturation">Saturation</span><input type="range" id="demo-tb-saturation" min="0" max="100" value="50"></label>
+                </div>
+              </div>
+              <div data-toolbar-panel="gestures" class="demo-toolbar-toggles" hidden>
+                <label><input type="checkbox" id="demo-tb-gestures" checked> <span data-text="gestures">Gesture controls</span></label>
+                <label><input type="checkbox" id="demo-tb-palm" checked> <span data-text="palm">Toggle tracking with palm</span></label>
+                <label><input type="checkbox" id="demo-tb-v" checked> <span data-text="gestureV">Open whiteboard with V</span></label>
+                <label><input type="checkbox" id="demo-tb-l" checked> <span data-text="gestureL">Zoom with L shape</span></label>
+              </div>
+              <div data-toolbar-panel="more" class="demo-toolbar-toggles" hidden>
+                <label><input type="checkbox" id="demo-tb-mirror-h"> <span data-text="mirrorH">Mirror horizontally</span></label>
+                <label><input type="checkbox" id="demo-tb-mirror-v"> <span data-text="mirrorV">Mirror vertically</span></label>
               </div>
             </div>
           </div>
@@ -181,6 +239,10 @@
                       <button type="button" class="aim-right" data-pan="1" data-label="panRight" aria-label="Pan right"></button>
                       <button type="button" class="aim-down" data-tilt="1" data-label="tiltDown" aria-label="Tilt down"></button>
                     </div>
+                    <div id="demo-crop-box" class="demo-crop-box" role="group" tabindex="0" data-label="cropBox" aria-label="Move crop with arrow keys">
+                      <span class="demo-crop-full" data-text="fullFrame">Full frame</span>
+                      <div id="demo-crop-rect" class="demo-crop-rect" hidden></div>
+                    </div>
                     <div class="demo-rocker" role="group" data-label="zoom" aria-label="Zoom">
                       <button type="button" id="demo-zoom-in" data-label="zoomIn" aria-label="Zoom in">+</button>
                       <output id="demo-zoom-value" aria-live="off">1.0x</output>
@@ -196,12 +258,16 @@
                     <label><input type="radio" name="demo-speed" value="normal" checked><span data-text="normal">Normal</span></label>
                     <label><input type="radio" name="demo-speed" value="quick"><span data-text="quick">Quick</span></label>
                   </div>
-                  <div class="demo-setting">
+                  <div class="demo-setting demo-exclusion-row">
                     <span data-text="exclusion">Tracking exclusion area</span>
                     <button id="demo-exclusion" type="button" aria-pressed="false" aria-controls="demo-exclusion-area">
                       <span data-text="set">Set</span><span data-text="done">Done</span>
                     </button>
                   </div>
+                  <label class="demo-setting demo-tap-track">
+                    <span data-text="tapTrack">Tap camera to track</span>
+                    <input type="checkbox" role="switch" id="demo-tap-track">
+                  </label>
                 </div>
               </fieldset>
               <fieldset class="demo-panel demo-image" aria-label="Image" data-label="image" data-demo-enable disabled>
@@ -229,12 +295,12 @@
                   <div class="demo-slider">
                     <label for="demo-iso">ISO</label>
                     <output for="demo-iso" id="demo-iso-value" aria-live="off">100</output>
-                    <input id="demo-iso" type="range" min="100" max="1600" step="100" value="100">
+                    <input id="demo-iso" type="range" min="0" max="15" step="1" value="0">
                   </div>
                   <div class="demo-slider">
                     <label for="demo-shutter" data-text="shutter">Shutter</label>
                     <output for="demo-shutter" id="demo-shutter-value" aria-live="off">1/60 s</output>
-                    <input id="demo-shutter" type="range" min="30" max="240" step="30" value="60">
+                    <input id="demo-shutter" type="range" min="0" max="19" step="1" value="3">
                   </div>
                   <label class="demo-setting">
                     <span data-text="autoFocus">Autofocus</span>
@@ -254,7 +320,7 @@
                     <output for="demo-temperature" id="demo-temperature-value" aria-live="off">6500K</output>
                     <input id="demo-temperature" type="range" min="2000" max="10000" step="100" value="6500">
                   </div>
-                  <details class="demo-color">
+                  <details id="demo-color-details" class="demo-color">
                     <summary class="demo-button">
                       <span data-text="moreAdjustments">More adjustments</span>
                       <span data-text="fewerAdjustments">Fewer adjustments</span>
@@ -283,6 +349,21 @@
                       <output for="demo-sharpness" id="demo-sharpness-value" aria-live="off">50%</output>
                       <input id="demo-sharpness" type="range" min="0" max="100" step="1" value="50">
                     </div>
+                    <label class="demo-setting">
+                      <span>HDR</span>
+                      <input type="checkbox" role="switch" id="demo-hdr">
+                    </label>
+                    <div class="demo-setting">
+                      <label for="demo-antiflicker" data-text="antiFlicker">Anti-flicker</label>
+                      <label class="demo-select demo-inline-select">
+                        <select id="demo-antiflicker" data-label="antiFlicker" aria-label="Anti-flicker">
+                          <option value="auto" data-text="auto">Auto</option>
+                          <option value="50" data-text="hz50">50 Hz</option>
+                          <option value="60" data-text="hz60">60 Hz</option>
+                          <option value="off" data-text="off">Off</option>
+                        </select>
+                      </label>
+                    </div>
                   </details>
                 </div>
                 <div class="demo-control-group demo-filter">
@@ -290,9 +371,14 @@
                   <label class="demo-select">
                     <select id="demo-filter" data-label="cameraFilter" aria-label="Camera filter">
                       <option value="none" data-text="none">None</option>
-                      <option value="warm" data-text="warm">Warm</option>
+                      <option value="neon" data-text="filterNeon">Neon</option>
+                      <option value="vintage1" data-text="filterVintage1">Vintage 1</option>
+                      <option value="vintage2" data-text="filterVintage2">Vintage 2</option>
+                      <option value="daylight" data-text="filterDaylight">Daylight</option>
+                      <option value="clear" data-text="filterClear">Clear</option>
+                      <option value="portrait" data-text="filterPortrait">Portrait</option>
                       <option value="cool" data-text="cool">Cool</option>
-                      <option value="mono" data-text="mono">Black &amp; white</option>
+                      <option value="warm" data-text="warm">Warm</option>
                     </select>
                   </label>
                 </div>
@@ -333,9 +419,15 @@
                 </div>
                 <div class="demo-control-group demo-radio">
                   <h4 data-text="audio">Audio</h4>
-                  <label><input type="radio" name="demo-audio" value="voice" checked><span data-text="voiceFocus">Voice focus</span></label>
-                  <label><input type="radio" name="demo-audio" value="speech"><span data-text="voiceSuppression">Voice suppression</span></label>
-                  <label><input type="radio" name="demo-audio" value="music"><span data-text="musicBalance">Music balance</span></label>
+                  <div class="demo-audio-modes">
+                    <label><input type="radio" name="demo-audio" value="voice" checked><span data-text="voiceFocus">Voice focus</span></label>
+                    <label><input type="radio" name="demo-audio" value="speech"><span data-text="voiceSuppression">Voice suppression</span></label>
+                    <label><input type="radio" name="demo-audio" value="music"><span data-text="musicBalance">Music balance</span></label>
+                  </div>
+                  <label class="demo-setting demo-audio-denoise">
+                    <span data-text="noiseReduction">Noise reduction</span>
+                    <input type="checkbox" role="switch" id="demo-denoise">
+                  </label>
                 </div>
                 <div class="demo-control-group demo-orientation">
                   <h4 data-text="orientation">Orientation</h4>
@@ -343,18 +435,23 @@
                     <span data-text="mirrorH">Mirror horizontally</span>
                     <input type="checkbox" role="switch" id="demo-mirror-h">
                   </label>
-                  <label class="demo-setting">
+                  <label class="demo-setting demo-link2-only">
                     <span data-text="mirrorV">Mirror vertically</span>
                     <input type="checkbox" role="switch" id="demo-mirror-v">
                   </label>
-                  <label class="demo-setting">
+                  <label class="demo-setting demo-link2-only">
                     <span data-text="smartAdjustment">Smart adjustment</span>
                     <input type="checkbox" role="switch" id="demo-smart">
                   </label>
-                  <label class="demo-setting">
+                  <label class="demo-setting demo-gimbal-only">
                     <span data-text="levelHorizon">Level horizon</span>
                     <input type="checkbox" role="switch" id="demo-level">
                   </label>
+                  <div class="demo-slider demo-link-only">
+                    <label for="demo-roll" data-text="horizonAngle">Horizon angle</label>
+                    <output for="demo-roll" id="demo-roll-value" aria-live="off">0.0°</output>
+                    <input id="demo-roll" type="range" min="-1" max="1" step="0.1" value="0">
+                  </div>
                 </div>
                 <div class="demo-control-group demo-device-extra">
                   <h4 data-text="videoFormats">Video formats</h4>
@@ -362,7 +459,7 @@
                     <span data-text="portrait">Portrait &amp; 60 fps</span>
                     <input type="checkbox" role="switch" id="demo-portrait">
                   </label>
-                  <label class="demo-setting">
+                  <label class="demo-setting demo-link2-only">
                     <span data-text="allow360">Allow 360p</span>
                     <input type="checkbox" role="switch" id="demo-low-resolution">
                   </label>
@@ -371,9 +468,9 @@
                   <h4 data-text="deviceInformation">Device information</h4>
                   <dl>
                     <div><dt data-text="firmware">Firmware version</dt><dd>v2.5.8.8_build1</dd></div>
-                    <div><dt data-text="serial">Serial number</dt><dd>INSTA360SIM0001</dd></div>
+                    <div><dt data-text="serial">Serial number</dt><dd id="demo-serial">INSTA360SIM0001</dd></div>
                   </dl>
-                  <button type="button" disabled data-text="factoryReset">Factory reset</button>
+                  <button type="button" id="demo-factory-reset" data-text="factoryReset">Factory reset</button>
                 </div>
               </fieldset>
             </div>
@@ -418,13 +515,6 @@
               </div>
             </div>
           </dialog>
-        </div>
-        <div id="demo-controller" class="demo-controller" role="region" data-label="fullController" aria-label="Full Open 360 Link controller" inert hidden>
-          <div class="demo-controller-nav" role="group" data-label="controllerViews" aria-label="Controller views">
-            <button type="button" data-controller-side="preview" data-text="controllerPreview" aria-controls="demo-controller-scroll">Preview</button>
-            <button type="button" data-controller-side="controls" data-text="controllerControls" aria-controls="demo-controller-scroll">Controls</button>
-          </div>
-          <div id="demo-controller-scroll" class="demo-controller-scroll"></div>
         </div>
         <noscript><p class="demo-no-js">Enable JavaScript to try the camera controls.</p></noscript>
       </section>

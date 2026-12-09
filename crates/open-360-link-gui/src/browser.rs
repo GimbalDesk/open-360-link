@@ -40,7 +40,7 @@ pub async fn start(
     let context = Rc::new(RefCell::new(None));
     let app_context = Rc::clone(&context);
     let runner = eframe::WebRunner::new();
-    let started = runner
+    runner
         .start(
             canvas.clone(),
             eframe::WebOptions::default(),
@@ -57,15 +57,8 @@ pub async fn start(
                 Ok(Box::new(app))
             }),
         )
-        .await;
-    if let Err(error) = started {
-        runner.destroy();
-        return Err(error);
-    }
-    let Some(ctx) = context.take() else {
-        runner.destroy();
-        return Err("The demo did not start.".into());
-    };
+        .await?;
+    let ctx = context.take().ok_or("The demo did not start.")?;
     RUNNER.with_borrow_mut(|current| *current = Some((runner, ctx)));
     DEMO_CANVAS.with_borrow_mut(|current| *current = Some(canvas));
     Ok(())
@@ -90,14 +83,6 @@ pub fn frame_number() -> u64 {
             .as_ref()
             .map_or(0, |(_, ctx)| ctx.cumulative_frame_nr())
     })
-}
-
-#[wasm_bindgen]
-pub fn stop() {
-    if let Some((runner, _)) = RUNNER.with(RefCell::take) {
-        runner.destroy();
-    }
-    DEMO_CANVAS.with_borrow_mut(|canvas| *canvas = None);
 }
 
 pub(super) fn site_is_light() -> bool {

@@ -25,6 +25,28 @@ cleanup() {
 }
 trap cleanup EXIT
 
+wait_for_pipewire_metadata() {
+  local pattern=$1 event
+  while IFS= read -r event; do
+    if [[ "$event" =~ $pattern ]]; then
+      return 0
+    fi
+  done
+  printf 'PipeWire metadata watcher ended while waiting for %s\n' "$pattern" >&2
+  return 1
+}
+
+set_pipewire_default_source() (
+  # Register before setting the default so we see the update even if it is immediate.
+  exec {metadata_fd}< <(exec timeout 10 pw-metadata --monitor --name default 0 default.audio.source)
+  metadata_pid=$!
+  trap 'kill "$metadata_pid" 2>/dev/null || true; wait "$metadata_pid" 2>/dev/null || true' EXIT
+
+  wait_for_pipewire_metadata '^Found "default" metadata ' <&"$metadata_fd"
+  pactl set-default-source open360_default
+  wait_for_pipewire_metadata '^update: .*"open360_default"' <&"$metadata_fd"
+)
+
 case "$backend" in
   pulseaudio)
     mkdir -p "$XDG_RUNTIME_DIR/pulse"
@@ -60,14 +82,9 @@ for input in default manual; do
     pactl load-module module-remap-source "master=open360_${input}_sink.monitor" "source_name=open360_$input"
   fi
 done
-# PipeWire can accept clients before WirePlumber publishes the default-device metadata.
-attempt=0
-until pactl set-default-source open360_default 2>"$XDG_RUNTIME_DIR/default-source.log" &&
-  [[ "$(pactl get-default-source)" == open360_default ]]; do
-  if (( ++attempt >= 50 )); then
-    printf 'Timed out configuring open360_default on %s\n' "$backend" >&2
-    exit 1
-  fi
-  sleep 0.1
-done
+if [[ "$backend" == pipewire-session ]]; then
+  set_pipewire_default_source
+else
+  pactl set-default-source open360_default
+fi
 cargo test --locked "$@" -p open-360-link-gui linux_microphone_captures_the_selected_pulse_input -- --ignored --nocapture

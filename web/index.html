@@ -212,14 +212,14 @@
                   <div class="demo-section-head">
                     <h4 data-text="presets">Presets</h4>
                     <button id="demo-save" type="button" data-text="addPreset">Add preset</button>
+                    <span id="demo-preset-full" class="demo-preset-full" hidden></span>
                     <details id="demo-preset-menu" class="demo-preset-menu">
                       <summary data-label="managePresets" aria-label="Manage presets">…</summary>
-                      <div class="demo-menu">
-                        <button id="demo-preset-delete" type="button" data-text="deletePreset">Delete preset</button>
-                      </div>
+                      <div id="demo-preset-menu-list" class="demo-menu"></div>
                     </details>
                   </div>
                   <div id="demo-presets" class="demo-presets" aria-live="polite"></div>
+                  <div id="demo-preset-editor" class="demo-inline-editor" hidden></div>
                   <p class="demo-preset-note" data-text="presetNote">Saved locally for this camera.</p>
                   <p class="demo-no-gimbal" data-text="noGimbal">This camera has no hardware gimbal.</p>
                 </div>
@@ -277,6 +277,8 @@
                     <button type="button" id="demo-profile-save" data-text="saveProfile">Save profile</button>
                   </div>
                   <div id="demo-profiles" class="demo-profiles" aria-live="polite"></div>
+                  <div id="demo-profile-editor" class="demo-inline-editor" hidden></div>
+                  <p id="demo-profile-error" class="demo-inline-error" role="alert" hidden></p>
                 </div>
                 <div class="demo-control-group demo-adjustments">
                   <div class="demo-section-head">

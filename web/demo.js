@@ -8,6 +8,7 @@ const autoFields = ["auto-exposure", "auto-focus", "auto-wb", "exposure", "focus
 const profileFields = [...autoFields, ...colorFields, "filter"];
 const storageKey = "open-360-link.web-presets";
 const profilesStorageKey = "open-360-link.web-profiles";
+const nameMaxLength = 64;
 
 const cameraSpecs = {
   link2: {
@@ -43,18 +44,25 @@ const modeTextKey = {
   desk: "desk",
 };
 
+function sanitizePreset(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  if (!Object.keys(center).every(key => Number.isFinite(entry[key]))) return null;
+  if (Math.abs(entry.pan) > 1 || Math.abs(entry.tilt) > 1 || entry.zoom < 1 || entry.zoom > 4) return null;
+  const preset = { pan: entry.pan, tilt: entry.tilt, zoom: entry.zoom };
+  if (typeof entry.name === "string") {
+    const trimmed = entry.name.trim().slice(0, nameMaxLength);
+    if (trimmed) preset.name = trimmed;
+  }
+  return preset;
+}
+
 function loadPresets(camera) {
   const count = cameraSpecs[camera]?.slots ?? 6;
   if (!count) return [];
   try {
     const saved = JSON.parse(localStorage.getItem(`${storageKey}.${camera}`));
     if (Array.isArray(saved)) {
-      return Array.from({ length: count }, (_, index) => {
-        const view = saved[index];
-        return view && Math.abs(view.pan) <= 1 && Math.abs(view.tilt) <= 1
-          && view.zoom >= 1 && view.zoom <= 4 && Object.keys(center).every(key => Number.isFinite(view[key]))
-          ? view : null;
-      });
+      return Array.from({ length: count }, (_, index) => sanitizePreset(saved[index]));
     }
   } catch {
     // Web storage can be disabled or cleared.
@@ -62,11 +70,43 @@ function loadPresets(camera) {
   return Array(count).fill(null);
 }
 
+function defaultLegacyProfileName(index, used) {
+  let n = index + 1;
+  while (used.has(`Profile ${n}`)) n += 1;
+  return `Profile ${n}`;
+}
+
 function loadProfiles(camera) {
   try {
     const saved = JSON.parse(localStorage.getItem(`${profilesStorageKey}.${camera}`));
     if (Array.isArray(saved)) {
-      return saved.filter(entry => Array.isArray(entry) && entry.length === profileFields.length).slice(0, 5);
+      const entries = [];
+      const used = new Set();
+      for (const [index, entry] of saved.entries()) {
+        let name = null;
+        let values = null;
+        if (Array.isArray(entry) && entry.length === profileFields.length) {
+          // Legacy web demo format: bare array of field values.
+          name = defaultLegacyProfileName(index, used);
+          values = entry;
+        } else if (
+          entry && typeof entry === "object"
+          && typeof entry.name === "string"
+          && Array.isArray(entry.values)
+          && entry.values.length === profileFields.length
+        ) {
+          const trimmed = entry.name.trim().slice(0, nameMaxLength);
+          if (trimmed && !used.has(trimmed)) {
+            name = trimmed;
+            values = entry.values;
+          }
+        }
+        if (name && values) {
+          used.add(name);
+          entries.push({ name, values });
+        }
+      }
+      return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     }
   } catch {
     // Web storage can be disabled or cleared.
@@ -141,9 +181,17 @@ export function initializeDemo() {
   const modeSelect = element("mode");
   const modePicker = element("mode-picker");
   const save = element("save");
+  const presetFull = element("preset-full");
+  const presetMenu = element("preset-menu");
+  const presetMenuList = element("preset-menu-list");
   const presets = element("presets");
+  const presetEditorEl = element("preset-editor");
+  const presetGroupHead = root.querySelector(".demo-preset-group .demo-section-head");
+  const presetNote = root.querySelector(".demo-preset-note");
   const profileSave = element("profile-save");
   const profiles = element("profiles");
+  const profileEditorEl = element("profile-editor");
+  const profileErrorEl = element("profile-error");
   const toolbar = element("toolbar");
   const toolbarPanel = element("toolbar-panel");
   const toolbarTabs = Array.from(toolbar.querySelectorAll("[data-toolbar-tab]"));
@@ -161,7 +209,25 @@ export function initializeDemo() {
   let stick;
   let cropDrag;
   let selectedSlot;
+  let presetEditor = null; // null | { kind: "rename", slot, draft } | { kind: "delete", slot }
+  let profileEditor = null; // null | { kind: "name", old: string | null, draft } | { kind: "delete", name }
+  let profileError = "";
   let activeToolbarTab = null;
+
+  const text = (key, fallback, vars = null) => {
+    let value = strings[key] ?? fallback;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) value = value.replaceAll(`{${k}}`, String(v));
+    }
+    return value;
+  };
+  const closeMenus = (except = null) => {
+    for (const menu of root.querySelectorAll("details.demo-preset-menu[open], details.demo-preset-card-menu[open], details.demo-profile-menu[open]")) {
+      if (menu !== except) menu.open = false;
+    }
+  };
+  const sortProfiles = list => list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const presetDisplayName = (slot, entry) => entry?.name || text("presetName", "Preset {n}", { n: slot + 1 });
 
   const spec = () => cameraSpecs[camera.value] ?? cameraSpecs.link2;
   const getSlots = () => {
@@ -369,6 +435,7 @@ export function initializeDemo() {
     for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.demoMode === value));
     updateToolbarModes();
     syncToolbarMirror();
+    updatePresets();
   }
 
   function setPaused(paused) {
@@ -395,17 +462,220 @@ export function initializeDemo() {
     else syncToolbarMirror();
   }
 
-  function updatePresets() {
+  function savePresetToSlot(slot) {
     const slots = getSlots();
-    const label = strings.presetName ?? "Position {n}";
+    if (!spec().gimbal || mode !== "manual" || slot < 0 || slot >= slots.length || slots[slot]) return;
+    slots[slot] = { pan: view.pan, tilt: view.tilt, zoom: view.zoom };
+    selectedSlot = slot;
+    presetEditor = null;
+    closeMenus();
+    storeSlots();
+    updatePresets();
+  }
+
+  function startPresetRename(slot) {
+    const slots = getSlots();
+    if (!slots[slot]) return;
+    presetEditor = { kind: "rename", slot, draft: presetDisplayName(slot, slots[slot]) };
+    closeMenus();
+    updatePresets({ focusEditor: true, selectEditor: true });
+  }
+
+  function startPresetDelete(slot) {
+    const slots = getSlots();
+    if (!slots[slot]) return;
+    presetEditor = { kind: "delete", slot };
+    closeMenus();
+    updatePresets({ focusEditor: true });
+  }
+
+  function commitPresetRename(slot, draft) {
+    const trimmed = draft.trim().slice(0, nameMaxLength);
+    if (!trimmed) return false;
+    const slots = getSlots();
+    if (!slots[slot]) return false;
+    slots[slot].name = trimmed;
+    presetEditor = null;
+    storeSlots();
+    updatePresets();
+    presets.querySelector(`[data-preset-menu-trigger="${slot}"]`)?.focus();
+    return true;
+  }
+
+  function commitPresetDelete(slot) {
+    const slots = getSlots();
+    if (!slots[slot]) return;
+    slots[slot] = null;
+    if (selectedSlot === slot) selectedSlot = undefined;
+    presetEditor = null;
+    storeSlots();
+    updatePresets();
+    (presets.querySelector("[data-preset-menu-trigger]") ?? presetMenu?.querySelector("summary"))?.focus();
+  }
+
+  function buildPresetActions(slot) {
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.textContent = text("rename", "Rename");
+    renameBtn.addEventListener("click", () => startPresetRename(slot));
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.textContent = text("delete", "Delete");
+    deleteBtn.addEventListener("click", () => startPresetDelete(slot));
+    return [renameBtn, deleteBtn];
+  }
+
+  function renderPresetEditor({ focusEditor = false, selectEditor = false } = {}) {
+    if (!presetEditorEl) return;
+    presetEditorEl.replaceChildren();
+    if (!presetEditor) {
+      presetEditorEl.hidden = true;
+      return;
+    }
+    const slots = getSlots();
+    const entry = slots[presetEditor.slot];
+    if (!entry) {
+      presetEditor = null;
+      presetEditorEl.hidden = true;
+      return;
+    }
+    presetEditorEl.hidden = false;
+    const { slot } = presetEditor;
+    if (presetEditor.kind === "rename") {
+      const form = document.createElement("form");
+      form.className = "demo-inline-editor";
+      form.noValidate = true;
+
+      const head = document.createElement("div");
+      head.className = "demo-rename-head";
+      const image = scene.querySelector("img");
+      if (image?.currentSrc) {
+        const thumb = document.createElement("span");
+        thumb.className = "demo-rename-thumb";
+        thumb.setAttribute("aria-hidden", "true");
+        const photo = document.createElement("img");
+        photo.alt = "";
+        photo.src = image.currentSrc;
+        setFraming(photo.style, entry);
+        thumb.append(photo);
+        head.append(thumb);
+      }
+      const title = document.createElement("h5");
+      title.textContent = text("renamePresetHeading", "Rename preset {n}", { n: slot + 1 });
+      head.append(title);
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = nameMaxLength;
+      input.value = presetEditor.draft;
+      input.placeholder = text("presetNameHint", "Preset name");
+      input.setAttribute("aria-label", text("presetNameHint", "Preset name"));
+
+      const actions = document.createElement("div");
+      actions.className = "demo-inline-actions demo-inline-actions-end";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = text("cancel", "Cancel");
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "demo-primary-action";
+      saveBtn.textContent = text("save", "Save");
+      saveBtn.disabled = !presetEditor.draft.trim();
+
+      input.addEventListener("input", () => {
+        if (presetEditor?.kind === "rename") presetEditor.draft = input.value;
+        saveBtn.disabled = !input.value.trim();
+      });
+      const cancelRename = () => {
+        presetEditor = null;
+        updatePresets();
+        presets.querySelector(`[data-preset-menu-trigger="${slot}"]`)?.focus();
+      };
+      cancelBtn.addEventListener("click", cancelRename);
+      form.addEventListener("keydown", event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelRename();
+        }
+      });
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        commitPresetRename(slot, input.value);
+      });
+
+      actions.append(cancelBtn, saveBtn);
+      form.append(head, input, actions);
+      presetEditorEl.append(form);
+      if (focusEditor) {
+        input.focus();
+        if (selectEditor) input.select();
+      }
+    } else if (presetEditor.kind === "delete") {
+      const prompt = document.createElement("p");
+      prompt.textContent = text("deletePresetConfirm", "Delete {name}?", {
+        name: presetDisplayName(slot, entry),
+      });
+      const actions = document.createElement("div");
+      actions.className = "demo-inline-actions";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.textContent = text("deletePreset", "Delete preset");
+      confirmBtn.addEventListener("click", () => commitPresetDelete(slot));
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = text("cancel", "Cancel");
+      const cancelDelete = () => {
+        presetEditor = null;
+        updatePresets();
+        presets.querySelector(`[data-preset-menu-trigger="${slot}"]`)?.focus();
+      };
+      cancelBtn.addEventListener("click", cancelDelete);
+      presetEditorEl.onkeydown = event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelDelete();
+        }
+      };
+      actions.append(confirmBtn, cancelBtn);
+      presetEditorEl.append(prompt, actions);
+      if (focusEditor) confirmBtn.focus();
+    }
+  }
+
+  function updatePresets(options = {}) {
+    const slots = getSlots();
+    if (presetEditor && !slots[presetEditor.slot]) presetEditor = null;
+    const renaming = presetEditor?.kind === "rename";
     const image = scene.querySelector("img");
+    const canMove = spec().gimbal && mode === "manual";
+    const firstFree = slots.findIndex(slot => !slot);
+    const occupiedCount = slots.filter(Boolean).length;
+
+    if (presetGroupHead) presetGroupHead.hidden = renaming;
+    presets.hidden = renaming;
+    if (presetNote) presetNote.hidden = renaming || !spec().gimbal;
+
     presets.replaceChildren();
+    presets.dataset.columns = occupiedCount > 2 ? "3" : "2";
     for (const [index, saved] of slots.entries()) {
       if (!saved) continue;
+      const name = presetDisplayName(index, saved);
+      const card = document.createElement("div");
+      card.className = "demo-preset-card";
+      card.dataset.selected = String(index === selectedSlot);
+
       const button = document.createElement("button");
       button.type = "button";
+      button.className = "demo-preset-recall";
       button.dataset.demoRecall = String(index);
+      button.disabled = !canMove;
       button.setAttribute("aria-pressed", String(index === selectedSlot));
+      button.title = text("recallPreset", "Recall {name}", { name });
+
       const thumbnail = document.createElement("span");
       thumbnail.className = "demo-preset-preview";
       thumbnail.setAttribute("aria-hidden", "true");
@@ -414,14 +684,74 @@ export function initializeDemo() {
       if (image.currentSrc) photo.src = image.currentSrc;
       setFraming(photo.style, saved);
       thumbnail.append(photo);
+
       const caption = document.createElement("span");
-      caption.textContent = label.replace("{n}", String(index + 1));
+      caption.className = "demo-preset-caption";
+      const labelEl = document.createElement("span");
+      labelEl.className = "demo-preset-name";
+      labelEl.textContent = name;
+      caption.append(labelEl);
+
       button.append(thumbnail, caption);
-      presets.append(button);
+
+      const menuDetails = document.createElement("details");
+      menuDetails.className = "demo-preset-card-menu";
+      const summary = document.createElement("summary");
+      summary.textContent = "…";
+      summary.dataset.presetMenuTrigger = String(index);
+      const optionsLabel = text("optionsFor", "Options for {name}", { name });
+      summary.setAttribute("aria-label", optionsLabel);
+      summary.title = optionsLabel;
+      const menu = document.createElement("div");
+      menu.className = "demo-menu";
+      menu.append(...buildPresetActions(index));
+      menuDetails.append(summary, menu);
+      // Place the card menu below the card on the right; left-column cards open left-aligned if narrow.
+      card.append(button, menuDetails);
+      presets.append(card);
     }
-    save.disabled = !slots.length || slots.every(Boolean) || !spec().gimbal;
-    const remove = element("preset-delete");
-    if (remove) remove.disabled = selectedSlot === undefined;
+
+    if (save) {
+      save.hidden = !slots.length || firstFree < 0;
+      save.disabled = !canMove || firstFree < 0;
+    }
+    if (presetFull) {
+      const full = slots.length > 0 && firstFree < 0;
+      presetFull.hidden = !full;
+      if (full) {
+        presetFull.textContent = text("presetsFull", "{n} of {total} saved", {
+          n: slots.length,
+          total: slots.length,
+        });
+      }
+    }
+
+    if (presetMenuList) {
+      presetMenuList.replaceChildren();
+      for (const [index, saved] of slots.entries()) {
+        if (saved) {
+          const name = presetDisplayName(index, saved);
+          const sub = document.createElement("details");
+          sub.className = "demo-submenu-group";
+          const sum = document.createElement("summary");
+          sum.textContent = `${index + 1}. ${name}`;
+          const items = document.createElement("div");
+          items.className = "demo-submenu-items";
+          items.append(...buildPresetActions(index));
+          sub.append(sum, items);
+          presetMenuList.append(sub);
+        } else {
+          const saveBtn = document.createElement("button");
+          saveBtn.type = "button";
+          saveBtn.disabled = !canMove;
+          saveBtn.textContent = text("saveToSlot", "Save to slot {n}", { n: index + 1 });
+          saveBtn.addEventListener("click", () => savePresetToSlot(index));
+          presetMenuList.append(saveBtn);
+        }
+      }
+    }
+
+    renderPresetEditor(options);
   }
 
   function storeSlots() {
@@ -440,9 +770,224 @@ export function initializeDemo() {
     }
   }
 
+  function captureCurrentProfileValues() {
+    return profileFields.map(name => {
+      const control = controls[name];
+      return control?.type === "checkbox" ? control.checked : control?.value;
+    });
+  }
+
+  function applyProfileEntry(entry) {
+    const hdrOn = Boolean(hdrControl?.checked);
+    const aeIndex = profileFields.indexOf("auto-exposure");
+    const evIndex = profileFields.indexOf("exposure");
+    if (hdrOn) {
+      const savedAuto = Boolean(entry.values[aeIndex]);
+      const savedEv = Number(entry.values[evIndex]);
+      const currentAuto = Boolean(controls["auto-exposure"]?.checked);
+      const currentEv = measure("exposure");
+      if (!savedAuto || !currentAuto || Math.abs(currentEv - savedEv) >= 0.01) {
+        profileError = text("hdrExposureConflict", "Turn off HDR to recall this exposure profile.");
+        updateProfileError();
+        return;
+      }
+    }
+    profileError = "";
+    for (const [field, name] of profileFields.entries()) {
+      if (hdrOn && ["auto-exposure", "exposure", "iso", "shutter"].includes(name)) continue;
+      const control = controls[name];
+      if (!control) continue;
+      if (control.type === "checkbox") control.checked = Boolean(entry.values[field]);
+      else control.value = String(entry.values[field]);
+    }
+    draw();
+    updateProfileError();
+  }
+
+  function updateProfileError() {
+    if (!profileErrorEl) return;
+    profileErrorEl.textContent = profileError;
+    profileErrorEl.hidden = !profileError;
+  }
+
+  function startProfileSave() {
+    profileError = "";
+    profileEditor = { kind: "name", old: null, draft: "" };
+    closeMenus();
+    updateProfiles({ focusEditor: true });
+  }
+
+  function startProfileRename(name) {
+    profileError = "";
+    profileEditor = { kind: "name", old: name, draft: name };
+    closeMenus();
+    updateProfiles({ focusEditor: true, selectEditor: true });
+  }
+
+  function startProfileDelete(name) {
+    profileError = "";
+    profileEditor = { kind: "delete", name };
+    closeMenus();
+    updateProfiles({ focusEditor: true });
+  }
+
+  function commitProfileName(oldName, draft) {
+    const trimmed = draft.trim().slice(0, nameMaxLength);
+    if (!trimmed) {
+      profileError = text("enterProfileName", "Enter a profile name.");
+      updateProfiles({ focusEditor: true });
+      return false;
+    }
+    const list = getProfiles();
+    const conflict = list.some(entry => entry.name === trimmed && entry.name !== oldName);
+    if (conflict) {
+      profileError = text("duplicateProfileName", "A profile already has this name.");
+      updateProfiles({ focusEditor: true });
+      return false;
+    }
+    if (oldName === null) {
+      list.push({ name: trimmed, values: captureCurrentProfileValues() });
+    } else {
+      const target = list.find(entry => entry.name === oldName);
+      if (!target) return false;
+      target.name = trimmed;
+    }
+    sortProfiles(list);
+    profileError = "";
+    profileEditor = null;
+    storeProfiles();
+    updateProfiles();
+    const savedIndex = list.findIndex(entry => entry.name === trimmed);
+    if (savedIndex >= 0) profiles?.querySelector(`[data-demo-profile="${savedIndex}"]`)?.focus();
+    return true;
+  }
+
+  function commitProfileDelete(name) {
+    const list = getProfiles();
+    const index = list.findIndex(entry => entry.name === name);
+    if (index >= 0) {
+      list.splice(index, 1);
+      storeProfiles();
+    }
+    profileError = "";
+    profileEditor = null;
+    updateProfiles();
+    (profiles?.querySelector("[data-demo-profile]") ?? profileSave)?.focus();
+  }
+
+  function renderProfileEditor({ focusEditor = false, selectEditor = false } = {}) {
+    if (!profileEditorEl) return;
+    profileEditorEl.replaceChildren();
+    if (!profileEditor) {
+      profileEditorEl.hidden = true;
+      return;
+    }
+    profileEditorEl.hidden = false;
+    if (profileEditor.kind === "name") {
+      const { old } = profileEditor;
+      const form = document.createElement("form");
+      form.className = "demo-inline-editor";
+      form.noValidate = true;
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = nameMaxLength;
+      input.value = profileEditor.draft;
+      input.placeholder = text("profileNameHint", "Profile name");
+      input.setAttribute("aria-label", text("profileNameHint", "Profile name"));
+
+      const actions = document.createElement("div");
+      actions.className = "demo-inline-actions";
+
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.textContent = old !== null ? text("rename", "Rename") : text("save", "Save");
+      submitBtn.disabled = !profileEditor.draft.trim();
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = text("cancel", "Cancel");
+
+      input.addEventListener("input", () => {
+        if (profileEditor?.kind === "name") profileEditor.draft = input.value;
+        submitBtn.disabled = !input.value.trim();
+      });
+      const cancelEdit = () => {
+        const previousName = old;
+        profileEditor = null;
+        profileError = "";
+        updateProfiles();
+        if (previousName !== null) {
+          const idx = getProfiles().findIndex(entry => entry.name === previousName);
+          (profiles?.querySelector(`[data-profile-menu-trigger="${idx}"]`) ?? profileSave)?.focus();
+        } else {
+          profileSave?.focus();
+        }
+      };
+      cancelBtn.addEventListener("click", cancelEdit);
+      form.addEventListener("keydown", event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelEdit();
+        }
+      });
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        commitProfileName(old, input.value);
+      });
+
+      actions.append(submitBtn, cancelBtn);
+      form.append(input, actions);
+      profileEditorEl.append(form);
+      if (focusEditor) {
+        input.focus();
+        if (selectEditor) input.select();
+      }
+    } else if (profileEditor.kind === "delete") {
+      const { name } = profileEditor;
+      const prompt = document.createElement("p");
+      prompt.textContent = text("deleteProfileConfirm", "Delete “{name}”?", { name });
+
+      const actions = document.createElement("div");
+      actions.className = "demo-inline-actions";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.textContent = text("delete", "Delete");
+      confirmBtn.addEventListener("click", () => commitProfileDelete(name));
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = text("cancel", "Cancel");
+      const cancelDelete = () => {
+        const targetIdx = getProfiles().findIndex(entry => entry.name === name);
+        profileEditor = null;
+        profileError = "";
+        updateProfiles();
+        (profiles?.querySelector(`[data-profile-menu-trigger="${targetIdx}"]`) ?? profileSave)?.focus();
+      };
+      cancelBtn.addEventListener("click", cancelDelete);
+      profileEditorEl.onkeydown = event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelDelete();
+        }
+      };
+
+      actions.append(confirmBtn, cancelBtn);
+      profileEditorEl.append(prompt, actions);
+      if (focusEditor) confirmBtn.focus();
+    }
+  }
+
   function switchCamera() {
     root.dataset.camera = camera.value;
     selectedSlot = undefined;
+    presetEditor = null;
+    profileEditor = null;
+    profileError = "";
+    closeMenus();
     view = { ...center };
     if (element("serial")) element("serial").textContent = spec().serial;
     if (colorDetails) colorDetails.open = camera.value === "link";
@@ -454,19 +999,55 @@ export function initializeDemo() {
     updateProfiles();
   }
 
-  function updateProfiles() {
+  function updateProfiles(options = {}) {
     if (!profiles) return;
     const list = getProfiles();
-    const label = strings.profileName ?? "Profile {n}";
+    if (profileEditor?.kind === "name" && profileEditor.old !== null && !list.some(entry => entry.name === profileEditor.old)) {
+      profileEditor = null;
+    }
+    if (profileEditor?.kind === "delete" && !list.some(entry => entry.name === profileEditor.name)) {
+      profileEditor = null;
+    }
     profiles.replaceChildren();
-    for (const [index] of list.entries()) {
+    const moreLabel = text("more", "More");
+    for (const [index, entry] of list.entries()) {
+      const row = document.createElement("div");
+      row.className = "demo-profile-row";
+
       const button = document.createElement("button");
       button.type = "button";
+      button.className = "demo-profile-apply";
       button.dataset.demoProfile = String(index);
-      button.textContent = label.replace("{n}", String(index + 1));
-      profiles.append(button);
+      button.textContent = entry.name;
+      button.title = text("applyProfile", "Apply {name}", { name: entry.name });
+
+      const menuDetails = document.createElement("details");
+      menuDetails.className = "demo-profile-menu";
+      const summary = document.createElement("summary");
+      summary.textContent = moreLabel;
+      summary.dataset.profileMenuTrigger = String(index);
+      const manageLabel = text("manageProfile", "Manage {name}", { name: entry.name });
+      summary.setAttribute("aria-label", manageLabel);
+      summary.title = manageLabel;
+
+      const menu = document.createElement("div");
+      menu.className = "demo-menu";
+      const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.textContent = text("rename", "Rename");
+      renameBtn.addEventListener("click", () => startProfileRename(entry.name));
+      const deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.textContent = text("delete", "Delete");
+      deleteBtn.addEventListener("click", () => startProfileDelete(entry.name));
+      menu.append(renameBtn, deleteBtn);
+
+      menuDetails.append(summary, menu);
+      row.append(button, menuDetails);
+      profiles.append(row);
     }
-    profileSave.disabled = list.length >= 5;
+    renderProfileEditor(options);
+    updateProfileError();
   }
 
   root.querySelectorAll("[data-demo-enable]").forEach(control => {
@@ -625,10 +1206,28 @@ export function initializeDemo() {
     });
   }
   document.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || !root.hasAttribute("data-compact")) return;
+    if (event.key !== "Escape") return;
+    const openMenu = root.querySelector("details.demo-preset-menu[open], details.demo-preset-card-menu[open], details.demo-profile-menu[open]");
+    if (openMenu) {
+      event.preventDefault();
+      openMenu.open = false;
+      openMenu.querySelector("summary")?.focus();
+      return;
+    }
+    if (!root.hasAttribute("data-compact")) return;
     if (activeToolbarTab) setToolbarTab(null);
     else setCompact(false);
   });
+  document.addEventListener("pointerdown", event => {
+    const insideMenu = event.target.closest?.("details.demo-preset-menu, details.demo-preset-card-menu, details.demo-profile-menu");
+    closeMenus(insideMenu);
+  });
+  root.addEventListener("toggle", event => {
+    const target = event.target;
+    if (target.matches?.("details.demo-preset-menu, details.demo-preset-card-menu, details.demo-profile-menu") && target.open) {
+      closeMenus(target);
+    }
+  }, true);
 
   camera.addEventListener("change", switchCamera);
   const format = element("format");
@@ -685,30 +1284,22 @@ export function initializeDemo() {
     const slots = getSlots();
     const index = slots.findIndex(slot => !slot);
     if (index < 0) return;
-    slots[index] = { ...view };
-    selectedSlot = index;
-    storeSlots();
-    updatePresets();
+    savePresetToSlot(index);
   });
   presets.addEventListener("click", event => {
     const button = event.target.closest("[data-demo-recall]");
-    if (!button) return;
+    if (!button || button.disabled) return;
     selectedSlot = Number(button.dataset.demoRecall);
-    view = { ...getSlots()[selectedSlot] };
+    const saved = getSlots()[selectedSlot];
+    if (!saved) return;
+    view = { pan: saved.pan, tilt: saved.tilt, zoom: saved.zoom };
     draw();
     updatePresets();
     presets.querySelector(`[data-demo-recall="${selectedSlot}"]`)?.focus();
   });
-  element("preset-delete")?.addEventListener("click", () => {
-    if (selectedSlot === undefined) return;
-    getSlots()[selectedSlot] = null;
-    selectedSlot = undefined;
-    storeSlots();
-    updatePresets();
-    const menu = element("preset-menu");
-    if (menu) menu.open = false;
+  scene.querySelector("img").addEventListener("load", () => {
+    if (!presetEditor) updatePresets();
   });
-  scene.querySelector("img").addEventListener("load", updatePresets);
 
   function resetFields(names) {
     for (const name of names) {
@@ -763,29 +1354,14 @@ export function initializeDemo() {
     setMode("manual");
   });
 
-  profileSave?.addEventListener("click", () => {
-    const list = getProfiles();
-    if (list.length >= 5) return;
-    list.push(profileFields.map(name => {
-      const control = controls[name];
-      return control?.type === "checkbox" ? control.checked : control?.value;
-    }));
-    storeProfiles();
-    updateProfiles();
-  });
+  profileSave?.addEventListener("click", startProfileSave);
   profiles?.addEventListener("click", event => {
     const button = event.target.closest("[data-demo-profile]");
     if (!button) return;
     const list = getProfiles();
     const index = Number(button.dataset.demoProfile);
     if (!list[index]) return;
-    for (const [field, value] of profileFields.entries()) {
-      const control = controls[value];
-      if (!control) continue;
-      if (control.type === "checkbox") control.checked = list[index][field];
-      else control.value = list[index][field];
-    }
-    draw();
+    applyProfileEntry(list[index]);
   });
 
   switchCamera();

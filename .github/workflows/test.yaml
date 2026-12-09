@@ -42,8 +42,6 @@ jobs:
         with:
           python-version-file: .python-version
       - id: plan
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/ci/plan-workspace-ci.sh
       - name: Check committed release version
         env:

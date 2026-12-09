@@ -21,9 +21,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install Rust with WebAssembly support
-        run: rustup toolchain install stable --profile minimal --no-self-update --target wasm32-unknown-unknown
-      - name: Build landing page and camera simulator
+      - name: Stage landing page files
         run: bash scripts/ci/build-pages.sh
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/master'

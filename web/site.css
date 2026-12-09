@@ -1,8 +1,6 @@
-:root {
+:root,
+.demo-workspace[data-theme="dark"] {
   color-scheme: dark;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  background: var(--page);
-  color: var(--text);
   --page: #141b1e;
   --text: #eff6f5;
   --wash: #20292c;
@@ -20,7 +18,14 @@
   --demo-shadow: #070b0d75;
 }
 
-:root[data-theme="light"] {
+:root {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--page);
+  color: var(--text);
+}
+
+:root[data-theme="light"],
+.demo-workspace[data-theme="light"] {
   color-scheme: light;
   --page: #f1f4f5;
   --text: #1d2a2b;
@@ -107,7 +112,6 @@ p, h1, h2 { margin: 0; }
 ::view-transition-old(root) { animation: none; mix-blend-mode: normal; }
 ::view-transition-new(root) {
   animation: theme-wave 240ms linear both;
-  animation-play-state: var(--wave-play, running);
   mix-blend-mode: normal;
 }
 
@@ -185,6 +189,7 @@ h1 {
 .platforms span { margin-inline: 5px; }
 
 .demo {
+  position: relative;
   overflow: hidden;
   border: 1px solid var(--demo-border);
   border-radius: 14px;
@@ -195,6 +200,7 @@ h1 {
 .demo-header {
   display: flex;
   justify-content: space-between;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   min-height: 47px;
@@ -207,43 +213,7 @@ h1 {
 .simulation { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .76rem; }
 .simulation span:first-child { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
-.demo-views { display: none; }
-.demo-body { position: relative; }
-.demo-scroll { overflow-x: auto; }
-.demo-scroll:focus-visible { outline-offset: -3px; }
-.demo-viewport { position: relative; min-width: 740px; height: clamp(505px, 48vw, 560px); }
-#demo-canvas { display: block; width: 100%; height: 100%; }
-#demo-canvas:focus-visible { outline-offset: -3px; }
-
-.demo:has(#demo-canvas[data-compact]) { max-width: 580px; }
-.demo:has(#demo-canvas[data-compact]) .demo-viewport { min-width: 0; height: 100px; }
-.demo:has(#demo-canvas[data-compact="panel"]) .demo-viewport { height: 245px; }
-.demo:has(#demo-canvas[data-compact]) .demo-views,
-.demo:has(#demo-canvas[data-compact]) + .demo-help { display: none; }
-
-.demo-status {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  color: var(--muted);
-  text-align: center;
-  background: var(--demo-bg);
-}
-
-.demo-status[hidden] { display: none; }
-
-.demo-help {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  margin-top: 15px;
-  color: var(--muted);
-  font-size: .83rem;
-  line-height: 1.5;
-}
+.demo:has(.demo-workspace[data-compact]) { max-width: 580px; }
 
 .comparison { margin-top: clamp(38px, 5vw, 66px); }
 .comparison h2 {
@@ -326,26 +296,6 @@ h1 {
   .shell { width: calc(100% - 40px); }
 }
 
-@media (max-width: 782px) {
-  .demo-views {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 6px 12px;
-    background: var(--surface);
-  }
-  .demo-views button {
-    min-height: 34px;
-    padding: 6px 10px;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    background: var(--button);
-    color: var(--muted);
-    font: 600 .75rem system-ui, sans-serif;
-  }
-  #demo-position { flex: 1; min-width: 46px; accent-color: var(--accent); }
-}
-
 @media (max-width: 680px) {
   .site-header { min-height: 65px; }
   .hero { grid-template-columns: 1fr; gap: 21px; }
@@ -360,11 +310,6 @@ h1 {
   .comparison-table table { font-size: .8rem; }
   .comparison-table :is(th, td) { padding: 9px 7px; }
   .benchmark-format { font-size: .72rem; }
-}
-
-@media (max-width: 512px) {
-  .demo:has(#demo-canvas[data-compact]) .demo-viewport { height: 160px; }
-  .demo:has(#demo-canvas[data-compact="panel"]) .demo-viewport { height: 300px; }
 }
 
 @media (max-width: 480px) {

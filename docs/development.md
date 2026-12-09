@@ -71,15 +71,16 @@ Compiled binaries are written to `target/release/`.
 
 ### Build the landing page and browser demo
 
-The demo builds the desktop egui interface for WebAssembly and connects it to a simulated camera. Build and serve the Pages output locally with stable Rust and Python 3.
+The landing page renders the interactive camera controller demo directly in HTML, CSS, and JavaScript without WebAssembly.
+
+Stage the static files and serve the output locally with Python 3:
 
 ```sh
-rustup target add wasm32-unknown-unknown
 bash scripts/ci/build-pages.sh
 python3 -m http.server 4173 --bind 127.0.0.1 --directory dist/pages
 ```
 
-Open [localhost:4173](http://127.0.0.1:4173). The build uses the `wasm-bindgen` CLI version in `Cargo.lock` and installs that version into `target/pages-tools` if needed.
+Open [localhost:4173](http://127.0.0.1:4173).
 
 Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. The [Pages workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/pages.yaml) checks the build on pull requests and publishes it from `master`.
 

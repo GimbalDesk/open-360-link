@@ -1,3 +1,5 @@
+import { initializeDemo } from "./demo.js";
+
 const russian = {
   title: "Open 360 Link — управление камерой",
   description: "Open 360 Link — лёгкая замена Insta360 Link Controller с открытым исходным кодом. Попробуйте управление камерой в браузере.",
@@ -7,14 +9,156 @@ const russian = {
   download: "Скачать последнюю версию",
   demo: "Интерактивное демо",
   simulation: "Камера в режиме симуляции",
-  demoViews: "Области демо",
-  demoPosition: "Прокрутить демо по горизонтали",
-  preview: "Изображение",
-  controls: "Настройки",
-  canvas: "Управление камерой в Open 360 Link",
-  loading: "Загружаем управление камерой…",
-  failed: "Не удалось запустить демо. Обновите страницу в браузере с поддержкой WebGL.",
-  demoHelp: "Перетаскивайте изображение для поворота камеры, прокручивайте для зума или сохраните ракурс.",
+  preview: "Демонстрация",
+  paused: "Предпросмотр приостановлен",
+  demoHelp: "Перетащите для поворота · Прокрутите для зума",
+  demoHelpTouch: "Смахните в сторону для поворота",
+  compact: "Компактный режим",
+  fullWindow: "Полное окно",
+  modePrefix: "Режим",
+  gimbal: "Подвес",
+  centerGimbal: "Вернуть подвес в центр",
+  adjustZoom: "Настроить зум",
+  gesturesShort: "Жесты",
+  resume: "Возобновить предпросмотр",
+  pause: "Приостановить предпросмотр",
+  format: "Формат предпросмотра",
+  framingMode: "Режим кадрирования",
+  manual: "Вручную",
+  tracking: "Слежение",
+  whiteboard: "Доска",
+  desk: "Стол",
+  autoFrame: "Автокадрирование",
+  autoFrameShort: "Автокадр",
+  smartWhiteboard: "Умная доска",
+  overhead: "Сверху",
+  more: "Ещё",
+  screenshot: "Сохранить снимок",
+  record: "Записать видео",
+  selectCamera: "Выбрать камеру",
+  cameraLink2: "Insta360 Link 2 · Демо",
+  cameraLink: "Insta360 Link · Демо",
+  cameraLink2C: "Insta360 Link 2C · Демо",
+  cameraSettings: "Настройки камеры",
+  framing: "Кадр",
+  image: "Изображение",
+  device: "Камера",
+  presets: "Позиции",
+  addPreset: "Добавить",
+  managePresets: "Управление позициями",
+  deletePreset: "Удалить позицию",
+  presetNote: "Сохранено на этом устройстве для выбранной камеры.",
+  presetName: "Позиция {n}",
+  presetNameHint: "Название позиции",
+  renamePresetHeading: "Переименовать позицию {n}",
+  deletePresetConfirm: "Удалить «{name}»?",
+  presetsFull: "Сохранено {n} из {total}",
+  saveToSlot: "Сохранить в ячейку {n}",
+  optionsFor: "Действия с «{name}»",
+  recallPreset: "Вернуться к позиции «{name}»",
+  rename: "Переименовать",
+  delete: "Удалить",
+  save: "Сохранить",
+  cancel: "Отмена",
+  noGimbal: "У этой камеры нет моторизованного подвеса.",
+  ptz: "Наведение и зум",
+  crop: "Кадрирование и зум",
+  cropBox: "Перемещать область кадра клавишами со стрелками",
+  fullFrame: "Полный кадр",
+  resetView: "Сброс",
+  joystick: "Поворот и наклон клавишами со стрелками",
+  tiltUp: "Наклонить вверх",
+  panLeft: "Повернуть влево",
+  panRight: "Повернуть вправо",
+  tiltDown: "Наклонить вниз",
+  zoom: "Зум",
+  zoomIn: "Приблизить",
+  zoomOut: "Отдалить",
+  trackingSpeed: "Скорость слежения",
+  slow: "Низкая",
+  normal: "Обычная",
+  quick: "Высокая",
+  exclusion: "Зона без слежения",
+  tapTrack: "Слежение по касанию камеры",
+  set: "Настроить",
+  done: "Готово",
+  profiles: "Профили",
+  saveProfile: "Сохранить профиль",
+  profileName: "Профиль {n}",
+  profileNameHint: "Название профиля",
+  applyProfile: "Применить «{name}»",
+  manageProfile: "Действия с «{name}»",
+  deleteProfileConfirm: "Удалить «{name}»?",
+  enterProfileName: "Введите название профиля.",
+  duplicateProfileName: "Профиль с таким названием уже есть.",
+  hdrExposureConflict: "Выключите HDR, чтобы применить этот профиль экспозиции.",
+  imageAdjustments: "Настройки",
+  allAuto: "Всё авто",
+  autoExposure: "Автоэкспозиция",
+  exposure: "Компенсация экспозиции",
+  shutter: "Выдержка",
+  autoFocus: "Автофокус",
+  focus: "Фокус",
+  autoWb: "Автобаланс белого",
+  temperature: "Температура",
+  moreAdjustments: "Дополнительные настройки",
+  fewerAdjustments: "Скрыть дополнительные настройки",
+  color: "Цвет",
+  resetSliders: "Сбросить ползунки",
+  brightness: "Яркость",
+  contrast: "Контраст",
+  saturation: "Насыщенность",
+  sharpness: "Резкость",
+  antiFlicker: "Подавление мерцания",
+  auto: "Авто",
+  hz50: "50 Гц",
+  hz60: "60 Гц",
+  off: "Выкл",
+  cameraFilter: "Фильтр камеры",
+  none: "Нет",
+  filterNeon: "Неон",
+  filterVintage1: "Винтаж 1",
+  filterVintage2: "Винтаж 2",
+  filterDaylight: "Дневной свет",
+  filterClear: "Чистый",
+  filterPortrait: "Портрет",
+  warm: "Тёплый",
+  cool: "Холодный",
+  previewEffects: "Эффекты предпросмотра",
+  effectsNote: "Действует в предпросмотре и на снимках.",
+  retouch: "Ретушь кожи",
+  intensity: "Интенсивность",
+  gestures: "Управление жестами",
+  palm: "Слежение по жесту ладонью",
+  gestureV: "Режим доски по жесту V",
+  gestureL: "Зум по жесту L",
+  audio: "Звук",
+  voiceFocus: "Усиление голоса",
+  voiceSuppression: "Подавление голоса",
+  musicBalance: "Баланс музыки",
+  noiseReduction: "Шумоподавление",
+  orientation: "Ориентация",
+  mirrorH: "Отразить по горизонтали",
+  mirrorV: "Отразить по вертикали",
+  smartAdjustment: "Умная подстройка",
+  levelHorizon: "Выравнивание горизонта",
+  horizonAngle: "Наклон горизонта",
+  videoFormats: "Видеоформаты",
+  portrait: "Вертикальное видео и 60 кадр/с",
+  allow360: "Разрешить 360p",
+  deviceInformation: "Информация об устройстве",
+  firmware: "Версия прошивки",
+  serial: "Серийный номер",
+  factoryReset: "Сброс к заводским настройкам",
+  appSettings: "Настройки приложения",
+  settings: "Настройки",
+  general: "Основные",
+  controls: "Управление",
+  logs: "Журналы камеры",
+  about: "О приложении",
+  appearance: "Оформление",
+  system: "Системное",
+  connectLogs: "Подключите камеру Link, чтобы получить её журналы.",
   comparisonHeading: "Сравнение на Mac",
   metric: "Показатель",
   installerSize: "Размер установщика",
@@ -58,28 +202,51 @@ const russian = {
 const english = {
   title: document.title,
   description: document.querySelector('meta[name="description"]').content,
-  failed: "The demo could not start. Reload the page in a browser with WebGL enabled.",
   githubStars: "Stars",
   light: "Light",
   dark: "Dark",
+  deletePreset: "Delete preset",
+  presetName: "Preset {n}",
+  presetNameHint: "Preset name",
+  renamePresetHeading: "Rename preset {n}",
+  deletePresetConfirm: "Delete {name}?",
+  presetsFull: "{n} of {total} saved",
+  saveToSlot: "Save to slot {n}",
+  optionsFor: "Options for {name}",
+  recallPreset: "Recall {name}",
+  rename: "Rename",
+  delete: "Delete",
+  save: "Save",
+  cancel: "Cancel",
+  profileName: "Profile {n}",
+  profileNameHint: "Profile name",
+  applyProfile: "Apply {name}",
+  manageProfile: "Manage {name}",
+  deleteProfileConfirm: "Delete “{name}”?",
+  enterProfileName: "Enter a profile name.",
+  duplicateProfileName: "A profile already has this name.",
+  hdrExposureConflict: "Turn off HDR to recall this exposure profile.",
 };
 const labels = document.querySelectorAll("[data-label]");
 const copy = document.querySelectorAll("[data-text]");
 for (const element of labels) english[element.dataset.label] = element.getAttribute("aria-label");
 for (const element of copy) english[element.dataset.text] = element.textContent;
 
-const demoStatus = document.getElementById("demo-status");
 const root = document.documentElement;
 const themeToggle = document.getElementById("theme-toggle");
 const languageLinks = document.querySelectorAll(".languages a");
 const repoLink = document.querySelector(".source");
 const repoStars = repoLink.querySelector(".repo-stars");
+const demoWorkspace = document.getElementById("camera-demo");
+const demoTheme = document.getElementById("demo-theme");
+const nightAvif = document.getElementById("demo-night-avif");
+const dayAvif = document.getElementById("demo-day-avif");
+const nightScene = document.getElementById("demo-night-scene");
 const languages = { en: english, ru: russian };
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const sceneWidth = 1280;
-const sceneHeight = 720;
-let demo;
-let demoFailed = false;
+const updateDemo = initializeDemo();
+let pageThemePreference = "system";
 let themeTransition;
 let starCount;
 
@@ -106,8 +273,7 @@ function applyLanguage(language) {
     if (link.lang === language) link.setAttribute("aria-current", "true");
     else link.removeAttribute("aria-current");
   }
-  if (demoFailed) demoStatus.textContent = translation.failed;
-  demo?.set_language(language);
+  updateDemo(translation);
   updateThemeButton();
   updateRepoStars();
 }
@@ -148,37 +314,34 @@ function updateThemeButton() {
   themeToggle.title = label;
 }
 
-function applyTheme(theme) {
+function applyPageTheme(preference) {
+  pageThemePreference = preference;
+  const theme = preference === "system" ? (systemTheme.matches ? "dark" : "light") : preference;
   root.dataset.theme = theme;
   const light = theme === "light";
+  if (nightAvif) nightAvif.media = light ? "not all" : "all";
+  if (dayAvif) dayAvif.media = light ? "all" : "not all";
+  nightScene.media = light ? "not all" : "all";
   document.querySelector('meta[name="theme-color"]').content = light ? "#f1f4f5" : "#141b1e";
   updateThemeButton();
-  demo?.set_site_theme(light);
 }
 
-function waitForDemoPaint(previousFrame) {
-  return new Promise(resolve => {
-    let frame;
-    const timeout = setTimeout(() => finish(false), 120);
-    function finish(painted) {
-      clearTimeout(timeout);
-      cancelAnimationFrame(frame);
-      resolve(painted);
-    }
-    function check() {
-      frame = demo.frame_number() === previousFrame
-        ? requestAnimationFrame(check)
-        : requestAnimationFrame(() => finish(true));
-    }
-    frame = requestAnimationFrame(check);
-  });
+function applyAppTheme(preference) {
+  demoTheme.querySelector(`[value="${preference}"]`).checked = true;
+  if (preference === "system") delete demoWorkspace.dataset.theme;
+  else demoWorkspace.dataset.theme = preference;
 }
+
+demoTheme.addEventListener("change", event => applyAppTheme(event.target.value));
+systemTheme.addEventListener("change", () => {
+  if (pageThemePreference === "system") applyPageTheme("system");
+});
 
 themeToggle.addEventListener("click", event => {
   if (themeTransition) return;
   const next = root.dataset.theme === "light" ? "dark" : "light";
   if (!document.startViewTransition || reducedMotion.matches || document.hidden) {
-    applyTheme(next);
+    applyPageTheme(next);
     return;
   }
 
@@ -191,70 +354,12 @@ themeToggle.addEventListener("click", event => {
   root.style.setProperty("--wave-origin", `${100 * x / innerWidth}% ${100 * y / innerHeight}%`);
   root.style.setProperty("--wave-radius", `${100 * Math.SQRT2 * radius / diagonal}%`);
 
-  // Hold the old view until the new canvas is painted alongside the new page.
-  const withDemo = Boolean(demo);
-  if (withDemo) root.style.setProperty("--wave-play", "paused");
-  let previousFrame;
-  const transition = document.startViewTransition(() => {
-    if (withDemo) previousFrame = demo.frame_number();
-    applyTheme(next);
-  });
+  const transition = document.startViewTransition(() => applyPageTheme(next));
   themeTransition = transition;
-  transition.ready.then(async () => {
-    if (!withDemo) return;
-    const painted = await waitForDemoPaint(previousFrame);
-    if (themeTransition !== transition) return;
-    if (painted) root.style.removeProperty("--wave-play");
-    else transition.skipTransition();
-  }).catch(() => transition.skipTransition());
-  const finished = () => {
-    root.style.removeProperty("--wave-play");
-    themeTransition = undefined;
-  };
+  transition.ready.catch(() => transition.skipTransition());
+  const finished = () => { themeTransition = undefined; };
   transition.finished.then(finished, finished);
 });
-
-async function loadScene(src) {
-  try {
-    const image = new Image();
-    image.src = src;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = sceneWidth;
-    canvas.height = sceneHeight;
-    const context = canvas.getContext("2d");
-    context.drawImage(image, 0, 0, sceneWidth, sceneHeight);
-    return new Uint8Array(context.getImageData(0, 0, sceneWidth, sceneHeight).data.buffer);
-  } catch {
-    return null;
-  }
-}
-
-async function startDemo() {
-  demoStatus.hidden = false;
-  try {
-    const loading = import("./demo/demo.js").then(async module => {
-      await module.default();
-      return module;
-    });
-    const [module, day, night] = await Promise.all([
-      loading, loadScene("./demo-scene.jpg"), loadScene("./demo-scene-night.jpg"),
-    ]);
-    const fallback = day ?? night ?? new Uint8Array();
-    await module.start(
-      document.getElementById("demo-canvas"), root.lang, root.dataset.theme === "light",
-      sceneWidth, sceneHeight, day ?? fallback, night ?? fallback,
-    );
-    demo = module;
-    demo.set_language(root.lang);
-    demo.set_site_theme(root.dataset.theme === "light");
-    demoStatus.hidden = true;
-  } catch (error) {
-    console.error("Open 360 Link demo", error);
-    demoFailed = true;
-    demoStatus.textContent = languages[root.lang].failed;
-  }
-}
 
 for (const link of languageLinks) {
   link.addEventListener("click", event => {
@@ -267,23 +372,8 @@ for (const link of languageLinks) {
   });
 }
 
-const demoScroll = document.getElementById("demo-scroll");
-const demoPosition = document.getElementById("demo-position");
-const scrollDistance = () => demoScroll.scrollWidth - demoScroll.clientWidth;
-demoPosition.addEventListener("input", () => {
-  demoScroll.scrollLeft = scrollDistance() * demoPosition.valueAsNumber / 100;
-});
-demoScroll.addEventListener("scroll", () => {
-  demoPosition.value = 100 * demoScroll.scrollLeft / Math.max(scrollDistance(), 1);
-});
-for (const button of document.querySelectorAll("[data-demo-side]")) {
-  button.addEventListener("click", () => {
-    demoScroll.scrollLeft = button.dataset.demoSide === "controls" ? scrollDistance() : 0;
-  });
-}
-
 applyLanguage(chooseLanguage());
-applyTheme(root.dataset.theme);
+applyPageTheme("system");
+applyAppTheme("system");
 themeToggle.hidden = false;
-startDemo();
 loadRepoStars();

@@ -692,25 +692,21 @@ impl Insta360App {
         }
 
         if self.state.show_factory_reset_pop {
-            let mut open = true;
-            let mut close = false;
-            egui::Window::new(tr("Restore factory settings"))
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
+            let modal = egui::Modal::new(egui::Id::unique("factory-reset"))
                 .show(ctx, |ui| {
+                    ui.heading(tr("Restore factory settings"));
                     ui.label(tr(
                         "Restore this camera's settings to their factory defaults?",
                     ));
                     ui.horizontal(|ui| {
                         if ui.button(tr("Cancel")).clicked() {
-                            close = true;
+                            ui.close();
                         }
                         if ui
                             .button(RichText::new(tr("Restore settings")).color(theme.error))
                             .clicked()
                         {
-                            close = true;
+                            ui.close();
                             match self.controller.restore_factory_settings(false) {
                                 Ok(()) => {
                                     self.sync_device_info();
@@ -728,7 +724,7 @@ impl Insta360App {
                         }
                     });
                 });
-            self.state.show_factory_reset_pop = open && !close;
+            self.state.show_factory_reset_pop = !modal.should_close();
         }
 
         if self.state.show_deskview_pitch_pop {

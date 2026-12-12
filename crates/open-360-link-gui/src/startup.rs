@@ -609,6 +609,29 @@ mod tests {
     }
 
     #[test]
+    fn camera_restart_waits_for_recording_and_factory_reset_can_be_cancelled() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let (mut app, camera, _) = connected_fixture();
+        app.state.show_preferences = true;
+        app.state.preference_tab = crate::state::PreferenceTab::GetLog;
+        app.state.is_recording = true;
+        paint(&mut app, &ctx, None);
+        assert!(has_text(
+            &paint(&mut app, &ctx, None),
+            "Stop recording before restarting the camera."
+        ));
+        app.state.is_recording = false;
+        paint(&mut app, &ctx, Some(Key::Escape));
+        app.state.show_factory_reset_pop = true;
+        paint(&mut app, &ctx, None);
+        assert!(has_text(&paint(&mut app, &ctx, None), "Restore settings"));
+        paint(&mut app, &ctx, Some(Key::Escape));
+        assert!(!app.state.show_factory_reset_pop);
+        assert!(camera.command_log().is_empty());
+    }
+
+    #[test]
     fn connected_refresh_keeps_the_live_source_and_resuming_a_released_camera_is_explicit() {
         let ctx = Context::default();
         crate::theme::configure(&ctx);
@@ -701,7 +724,35 @@ mod tests {
             // A capture stall must keep the original duration and audio timeline.
             app.video_engine
                 .recording_fixture_frame(120, Duration::from_millis(200));
-            app.toggle_recording(&ctx);
+            app.state.ui_mode = crate::state::UiMode::Toolbar;
+            let mut toolbar = |events| {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(580., 100.))),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    app.render_toolbar_mode(ui, &InsTheme::new(false))
+                });
+                output.textures_delta.clear();
+                output
+            };
+            let stop = toolbar(vec![]).shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Stop recording" =>
+                    Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).expect("compact stop button");
+            for pressed in [true, false] {
+                toolbar(vec![
+                    InputEvent::PointerMoved(stop),
+                    InputEvent::PointerButton {
+                        pos: stop,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]).drop_without_applying_deltas();
+            }
             assert!(!app.video_engine.is_recording());
             wait_until(|| {
                 app.poll_saved_recording();

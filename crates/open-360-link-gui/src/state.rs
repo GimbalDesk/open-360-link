@@ -438,6 +438,15 @@ impl Default for CameraAppState {
 }
 
 impl CameraAppState {
+    pub(crate) fn recording_busy(&self) -> bool {
+        self.is_recording || self.preparing_recording
+    }
+
+    pub(crate) fn recording_timer(&self) -> String {
+        let seconds = self.recording_started.map_or(0, |t| t.elapsed().as_secs());
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+
     pub fn set_manual_zoom<T: UvcControlTransport>(
         &mut self, ctrl: &Insta360CameraController<T>, zoom: f32,
     ) {

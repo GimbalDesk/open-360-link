@@ -1177,6 +1177,7 @@ fn render_more_tab<T: UvcControlTransport>(
     section(ui, theme, |ui| {
         ins_section_header(ui, tr("Video formats"), theme);
         ui.add_space(6.0_f32);
+        let can_change_format = !state.recording_busy();
 
         if setting_toggle(
             ui,
@@ -1185,7 +1186,7 @@ fn render_more_tab<T: UvcControlTransport>(
                 "Unlock 60fps high frame rate and 9:16 portrait resolution in UVC.",
             )),
             &mut state.vertical_resolution_mode,
-            !state.is_recording,
+            can_change_format,
             theme,
         ) {
             if let Err(error) = ctrl.set_vertical_screen(state.vertical_resolution_mode) {
@@ -1223,7 +1224,7 @@ fn render_more_tab<T: UvcControlTransport>(
                 tr("Allow 360p"),
                 Some(tr("Allow 360p resolution selection.")),
                 &mut state.low_resolution_mode,
-                !state.is_recording,
+                can_change_format,
                 theme,
             ) {
                 if let Err(error) = ctrl.set_low_resolution(state.low_resolution_mode) {
@@ -1288,11 +1289,13 @@ fn render_more_tab<T: UvcControlTransport>(
         ui.add_space(10.0_f32);
         ui.vertical_centered_justified(|ui| {
             if ui
-                .button(
-                    RichText::new(tr("Factory reset"))
+                .add_enabled(
+                    !state.recording_busy(),
+                    egui::Button::new(RichText::new(tr("Factory reset"))
                         .size(13.0_f32)
-                        .color(theme.text02),
+                        .color(theme.text02)),
                 )
+                .on_disabled_hover_text(tr("Stop recording before resetting the camera."))
                 .clicked()
             {
                 state.show_factory_reset_pop = true;

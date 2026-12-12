@@ -5,10 +5,13 @@ const russian = {
   description: "Open 360 Link — лёгкая замена Insta360 Link Controller с открытым исходным кодом. Попробуйте управление камерой в браузере.",
   navigation: "Навигация по сайту",
   language: "Язык",
-  intro: "Лёгкая замена официального приложения с открытым кодом. Управляйте веб-камерой, сохраняйте ракурсы и настраивайте фокус и экспозицию.",
+  headline: "Управление Insta360 Link",
+  intro: "Выберите ракурс, настройте фокус и экспозицию и сохраните настройки к следующему звонку. Open 360 Link — бесплатное приложение с открытым кодом. Оно работает по USB без интернета.",
+  installFor: "Установка на macOS, Windows и Linux",
   download: "Скачать последнюю версию",
   demo: "Интерактивное демо",
-  simulation: "Камера в режиме симуляции",
+  simulation: "Симулятор без доступа к камере",
+  captureHint: "Снимки и запись видео доступны в приложении для компьютера.",
   preview: "Демонстрация",
   paused: "Предпросмотр приостановлен",
   demoHelp: "Перетащите для поворота · Прокрутите для зума",
@@ -48,6 +51,7 @@ const russian = {
   managePresets: "Управление позициями",
   deletePreset: "Удалить позицию",
   presetNote: "Сохранено на этом устройстве для выбранной камеры.",
+  storageWarning: "Браузер не смог сохранить изменения. При перезагрузке страницы они исчезнут.",
   presetName: "Позиция {n}",
   presetNameHint: "Название позиции",
   renamePresetHeading: "Переименовать позицию {n}",
@@ -150,6 +154,9 @@ const russian = {
   firmware: "Версия прошивки",
   serial: "Серийный номер",
   factoryReset: "Сброс к заводским настройкам",
+  resetHeading: "Сбросить настройки камеры в демо?",
+  resetNote: "Настройки кадра, изображения и камеры вернутся к исходным. Сохранённые позиции и профили останутся.",
+  resetConfirm: "Сбросить",
   appSettings: "Настройки приложения",
   settings: "Настройки",
   general: "Основные",
@@ -158,14 +165,14 @@ const russian = {
   about: "О приложении",
   appearance: "Оформление",
   system: "Системное",
-  connectLogs: "Подключите камеру Link, чтобы получить её журналы.",
+  connectLogs: "Откройте приложение на компьютере и подключите Link по USB, чтобы получить журналы камеры.",
   comparisonHeading: "Сравнение на Mac",
   metric: "Показатель",
   installerSize: "Размер установщика",
   openInstaller: "4,35 МиБ",
   officialInstaller: "736,73 МиБ",
   installedSize: "Размер приложения",
-  openInstalled: "9,81 МиБ",
+  openInstalled: "9,80 МиБ",
   officialInstalled: "1 191,29 МиБ",
   firstFrame30: "Время до первого кадра",
   format30: "1080p · 30 кадр/с",
@@ -269,6 +276,9 @@ function applyLanguage(language) {
   document.querySelector('meta[name="description"]').content = translation.description;
   for (const element of labels) element.setAttribute("aria-label", translation[element.dataset.label]);
   for (const element of copy) element.textContent = translation[element.dataset.text];
+  for (const button of demoWorkspace.querySelectorAll(".demo-icon-button")) {
+    button.title = button.disabled ? translation.captureHint : button.getAttribute("aria-label");
+  }
   for (const link of languageLinks) {
     if (link.lang === language) link.setAttribute("aria-current", "true");
     else link.removeAttribute("aria-current");

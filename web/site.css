@@ -146,28 +146,28 @@ p, h1, h2 { margin: 0; }
 .hero {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
+  align-items: center;
   gap: 28px;
-  padding-block: clamp(34px, 3.8vw, 52px) clamp(30px, 3vw, 39px);
+  padding-block: clamp(28px, 3.1vw, 42px);
 }
 
 h1 {
-  font-size: clamp(2.5rem, 5.85vw, 4.65rem);
-  font-weight: 690;
-  line-height: 1.04;
-  letter-spacing: -.072em;
+  font-size: clamp(2.15rem, 4.6vw, 3.8rem);
+  font-weight: 660;
+  line-height: 1.08;
+  letter-spacing: -.042em;
   text-wrap: balance;
 }
 
 .intro {
-  max-width: 59ch;
-  margin-top: 21px;
+  max-width: 65ch;
+  margin-top: 14px;
   color: var(--muted);
   font-size: clamp(1rem, 1.4vw, 1.125rem);
   line-height: 1.55;
 }
 
-.hero-download { padding-bottom: 2px; }
+.hero-download { display: grid; justify-items: center; gap: 12px; }
 
 .download {
   display: inline-flex;
@@ -185,8 +185,9 @@ h1 {
 
 .download:hover { background: var(--download-hover); color: var(--download-text); }
 .download span[aria-hidden] { font-size: 1.21rem; line-height: 1; }
-.platforms { color: var(--muted); font-size: .78rem; margin-top: 11px; text-align: center; }
-.platforms span { margin-inline: 5px; }
+.install-guide { color: var(--muted); font-size: .8rem; }
+.install-guide:hover { text-decoration: underline; text-underline-offset: .2em; }
+.install-guide span[aria-hidden] { color: var(--accent); }
 
 .demo {
   position: relative;
@@ -299,8 +300,7 @@ h1 {
 @media (max-width: 680px) {
   .site-header { min-height: 65px; }
   .hero { grid-template-columns: 1fr; gap: 21px; }
-  .hero-download { justify-self: start; }
-  .platforms { text-align: left; }
+  .hero-download { justify-self: start; justify-items: start; }
   .site-footer { margin-top: 32px; }
 }
 

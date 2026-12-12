@@ -202,6 +202,13 @@ export function initializeDemo() {
   const colorDetails = element("color-details");
   const cameraPresets = new Map();
   const cameraProfiles = new Map();
+  const cameraSettings = new Map();
+  const unsaved = new Set();
+  const inspector = root.querySelector(".demo-inspector");
+  const fields = [element("format"), ...inspector.querySelectorAll("input, select")];
+  const isToggle = field => field.type === "checkbox" || field.type === "radio";
+  const readFields = () => fields.map(field => isToggle(field) ? field.checked : field.value);
+  const defaults = readFields();
   let strings = {};
   let view = { ...center };
   let mode = "manual";
@@ -302,6 +309,12 @@ export function initializeDemo() {
     syncCheck("tb-l", element("gesture-l"));
     syncCheck("tb-mirror-h", element("mirror-h"));
     syncCheck("tb-mirror-v", element("mirror-v"));
+    for (const id of ["tb-palm", "tb-v", "tb-l"]) {
+      element(id).disabled = !element("gestures").checked;
+    }
+    for (const button of toolbar.querySelectorAll(".demo-toolbar-gimbal button")) {
+      button.disabled = mode !== "manual";
+    }
     const tbAe = element("tb-ae");
     if (tbAe && hdrControl) tbAe.disabled = hdrControl.checked;
     for (const name of ["brightness", "contrast", "saturation"]) {
@@ -369,7 +382,18 @@ export function initializeDemo() {
     syncToolbarMirror();
   }
 
+  function clearSelectedShot() {
+    if (selectedSlot === undefined) return;
+    selectedSlot = undefined;
+    const active = presets.querySelector('[data-selected="true"]');
+    if (active) {
+      active.dataset.selected = "false";
+      active.querySelector("[data-demo-recall]").setAttribute("aria-pressed", "false");
+    }
+  }
+
   function aim(pan, tilt) {
+    if (view.pan !== clamp(pan, -1, 1) || view.tilt !== clamp(tilt, -1, 1)) clearSelectedShot();
     view.pan = clamp(pan, -1, 1);
     view.tilt = clamp(tilt, -1, 1);
     setFraming(scene.style, view);
@@ -382,6 +406,7 @@ export function initializeDemo() {
   }
 
   function zoomTo(zoom) {
+    if (view.zoom !== clamp(zoom, 1, 4)) clearSelectedShot();
     view.zoom = clamp(zoom, 1, 4);
     if (!spec().gimbal && view.zoom <= 1.01) {
       view.pan = 0;
@@ -402,6 +427,7 @@ export function initializeDemo() {
       btn.addEventListener("click", () => {
         setMode(m);
         setToolbarTab(null);
+        toolbar.querySelector('[data-toolbar-tab="mode"]').focus();
       });
       container.append(btn);
     }
@@ -431,6 +457,7 @@ export function initializeDemo() {
     if (!spec().modes.includes(value)) value = "manual";
     mode = value;
     root.dataset.mode = mode;
+    modePicker.toggleAttribute("data-extra-active", !spec().wideButtons.includes(mode));
     if (modeSelect) modeSelect.value = mode;
     for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.demoMode === value));
     updateToolbarModes();
@@ -440,7 +467,9 @@ export function initializeDemo() {
 
   function setPaused(paused) {
     root.toggleAttribute("data-paused", paused);
-    element("pause").setAttribute("aria-pressed", String(paused));
+    const label = paused ? text("resume", "Resume preview") : text("pause", "Pause preview");
+    element("pause").setAttribute("aria-label", label);
+    element("pause").title = label;
   }
 
   function setToolbarTab(tab) {
@@ -460,6 +489,7 @@ export function initializeDemo() {
     element("compact").setAttribute("aria-pressed", String(compact));
     if (!compact) setToolbarTab(null);
     else syncToolbarMirror();
+    element(compact ? "expand" : "compact").focus();
   }
 
   function savePresetToSlot(slot) {
@@ -642,7 +672,7 @@ export function initializeDemo() {
       };
       actions.append(confirmBtn, cancelBtn);
       presetEditorEl.append(prompt, actions);
-      if (focusEditor) confirmBtn.focus();
+      if (focusEditor) cancelBtn.focus();
     }
   }
 
@@ -657,7 +687,9 @@ export function initializeDemo() {
 
     if (presetGroupHead) presetGroupHead.hidden = renaming;
     presets.hidden = renaming;
-    if (presetNote) presetNote.hidden = renaming || !spec().gimbal;
+    const stored = !unsaved.has(`${storageKey}.${camera.value}`);
+    presetNote.hidden = renaming || !spec().gimbal || !stored;
+    element("preset-warning").hidden = stored;
 
     presets.replaceChildren();
     presets.dataset.columns = occupiedCount > 2 ? "3" : "2";
@@ -754,20 +786,22 @@ export function initializeDemo() {
     renderPresetEditor(options);
   }
 
-  function storeSlots() {
+  function storeForCamera(prefix, entries) {
+    const key = `${prefix}.${camera.value}`;
     try {
-      localStorage.setItem(`${storageKey}.${camera.value}`, JSON.stringify(getSlots()));
+      localStorage.setItem(key, JSON.stringify(entries));
+      unsaved.delete(key);
     } catch {
-      // The in-memory slots still work in this page.
+      unsaved.add(key);
     }
   }
 
+  function storeSlots() {
+    storeForCamera(storageKey, getSlots());
+  }
+
   function storeProfiles() {
-    try {
-      localStorage.setItem(`${profilesStorageKey}.${camera.value}`, JSON.stringify(getProfiles()));
-    } catch {
-      // The in-memory profiles still work in this page.
-    }
+    storeForCamera(profilesStorageKey, getProfiles());
   }
 
   function captureCurrentProfileValues() {
@@ -977,30 +1011,50 @@ export function initializeDemo() {
 
       actions.append(confirmBtn, cancelBtn);
       profileEditorEl.append(prompt, actions);
-      if (focusEditor) confirmBtn.focus();
+      if (focusEditor) cancelBtn.focus();
     }
   }
 
-  function switchCamera() {
-    root.dataset.camera = camera.value;
-    selectedSlot = undefined;
+  function setExclusion(active) {
+    root.toggleAttribute("data-exclusion", active);
+    element("exclusion-area").hidden = !active;
+    element("exclusion").setAttribute("aria-pressed", String(active));
+  }
+
+  function restoreCamera(settings) {
+    fields.forEach((field, index) => {
+      if (isToggle(field)) field.checked = settings.values[index];
+      else field.value = settings.values[index];
+    });
+    view = { ...settings.view };
+    selectedSlot = settings.selectedSlot;
     presetEditor = null;
     profileEditor = null;
     profileError = "";
+    setExclusion(false);
     closeMenus();
-    view = { ...center };
+    inspector.scrollTop = 0;
+    element("gesture-actions").disabled = !element("gestures").checked;
+    element("retouch-intensity-value").value = `${element("retouch-intensity").value}%`;
+    updateAvailableFormats();
     if (element("serial")) element("serial").textContent = spec().serial;
     if (colorDetails) colorDetails.open = camera.value === "link";
-    if (camera.value === "link" && element("mirror-v")) element("mirror-v").checked = false;
     updateModeOptions();
-    setMode("manual");
+    setMode(settings.mode);
     draw();
-    updatePresets();
     updateProfiles();
+  }
+
+  function switchCamera() {
+    const previous = root.dataset.camera;
+    if (previous) cameraSettings.set(previous, { values: readFields(), view, mode, selectedSlot });
+    root.dataset.camera = camera.value;
+    restoreCamera(cameraSettings.get(camera.value) ?? { values: defaults, view: center, mode: "manual" });
   }
 
   function updateProfiles(options = {}) {
     if (!profiles) return;
+    element("profile-warning").hidden = !unsaved.has(`${profilesStorageKey}.${camera.value}`);
     const list = getProfiles();
     if (profileEditor?.kind === "name" && profileEditor.old !== null && !list.some(entry => entry.name === profileEditor.old)) {
       profileEditor = null;
@@ -1009,6 +1063,8 @@ export function initializeDemo() {
       profileEditor = null;
     }
     profiles.replaceChildren();
+    profileSave.disabled = Boolean(profileEditor);
+    profiles.hidden = Boolean(profileEditor);
     const moreLabel = text("more", "More");
     for (const [index, entry] of list.entries()) {
       const row = document.createElement("div");
@@ -1079,6 +1135,7 @@ export function initializeDemo() {
   });
   frame.addEventListener("wheel", event => {
     if (event.ctrlKey || !event.deltaY || root.hasAttribute("data-paused")) return;
+    if ((view.zoom <= 1 && event.deltaY > 0) || (view.zoom >= 4 && event.deltaY < 0)) return;
     event.preventDefault();
     let delta = event.deltaY;
     if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) delta *= 16;
@@ -1166,6 +1223,7 @@ export function initializeDemo() {
     button.addEventListener("click", () => nudge(Number(button.dataset.pan ?? 0), Number(button.dataset.tilt ?? 0)));
   }
   const resetView = () => {
+    clearSelectedShot();
     view = { ...center };
     draw();
   };
@@ -1214,9 +1272,15 @@ export function initializeDemo() {
       openMenu.querySelector("summary")?.focus();
       return;
     }
-    if (!root.hasAttribute("data-compact")) return;
-    if (activeToolbarTab) setToolbarTab(null);
-    else setCompact(false);
+    if (root.hasAttribute("data-compact")) {
+      if (activeToolbarTab) {
+        toolbar.querySelector(`[data-toolbar-tab="${activeToolbarTab}"]`).focus();
+        setToolbarTab(null);
+      } else setCompact(false);
+    } else if (root.hasAttribute("data-exclusion")) {
+      setExclusion(false);
+      element("exclusion").focus();
+    }
   });
   document.addEventListener("pointerdown", event => {
     const insideMenu = event.target.closest?.("details.demo-preset-menu, details.demo-preset-card-menu, details.demo-profile-menu");
@@ -1230,6 +1294,11 @@ export function initializeDemo() {
   }, true);
 
   camera.addEventListener("change", switchCamera);
+  root.querySelector(".demo-tabs").addEventListener("change", () => {
+    inspector.scrollTop = 0;
+    setExclusion(false);
+    closeMenus();
+  });
   const format = element("format");
   const portrait = element("portrait");
   const lowResolution = element("low-resolution");
@@ -1243,13 +1312,13 @@ export function initializeDemo() {
     if (level) level.disabled = width >= 3840;
   }
 
-  function updateAvailableFormats(keepCurrent = false) {
+  function updateAvailableFormats() {
     const selected = format.selectedOptions[0];
     for (const name of ["format-portrait", "format-60", "format-720-60", "format-360"]) {
       const option = element(name);
       if (!option) continue;
-      const allowed = name === "format-360" ? lowResolution?.checked : portrait?.checked;
-      option.hidden = option.disabled = !allowed && !(keepCurrent && option === selected);
+      const allowed = name === "format-360" ? camera.value !== "link" && lowResolution.checked : portrait.checked;
+      option.hidden = option.disabled = !allowed;
     }
     if (!selected || selected.disabled) format.value = standardFormat;
     updateAspectRatio();
@@ -1261,8 +1330,6 @@ export function initializeDemo() {
     if (lowFormat) format.value = lowResolution.checked ? lowFormat.value : standardFormat;
     updateAvailableFormats();
   });
-  // The simulator starts at 1080p60 before device compatibility settings are changed.
-  updateAvailableFormats(true);
   for (const button of modes) {
     button.addEventListener("click", () => setMode(button.dataset.demoMode));
   }
@@ -1270,15 +1337,14 @@ export function initializeDemo() {
     if (event.target.value) setMode(event.target.value);
   });
   element("pause").addEventListener("click", () => setPaused(!root.hasAttribute("data-paused")));
-  element("resume")?.addEventListener("click", () => setPaused(false));
+  element("resume")?.addEventListener("click", () => {
+    setPaused(false);
+    element("pause").focus();
+  });
   element("compact").addEventListener("click", () => setCompact(!root.hasAttribute("data-compact")));
   element("expand")?.addEventListener("click", () => setCompact(false));
   element("settings")?.addEventListener("click", () => element("settings-dialog").showModal());
-  element("exclusion")?.addEventListener("click", event => {
-    const active = root.toggleAttribute("data-exclusion");
-    element("exclusion-area").hidden = !active;
-    event.currentTarget.setAttribute("aria-pressed", String(active));
-  });
+  element("exclusion")?.addEventListener("click", () => setExclusion(!root.hasAttribute("data-exclusion")));
 
   save.addEventListener("click", () => {
     const slots = getSlots();
@@ -1334,24 +1400,12 @@ export function initializeDemo() {
     gestures.addEventListener("change", updateGestures);
     updateGestures();
   }
-  element("factory-reset")?.addEventListener("click", () => {
-    view = { ...center };
-    if (hdrControl) hdrControl.checked = false;
-    if (rollControl) rollControl.value = "0";
-    for (const id of ["mirror-h", "mirror-v", "smart", "level", "retouch", "denoise", "tap-track"]) {
-      const el = element(id);
-      if (el) el.checked = el.defaultChecked;
+  const resetDialog = element("reset-dialog");
+  element("factory-reset").addEventListener("click", () => resetDialog.showModal());
+  resetDialog.querySelector("form").addEventListener("submit", event => {
+    if (event.submitter?.value === "reset") {
+      restoreCamera({ values: defaults, view: center, mode: "manual" });
     }
-    if (gestures) {
-      gestures.checked = true;
-      for (const id of ["palm", "gesture-v", "gesture-l"]) {
-        const el = element(id);
-        if (el) el.checked = true;
-      }
-      element("gesture-actions").disabled = false;
-    }
-    resetFields(profileFields);
-    setMode("manual");
   });
 
   profileSave?.addEventListener("click", startProfileSave);
@@ -1367,6 +1421,7 @@ export function initializeDemo() {
   switchCamera();
   return translation => {
     if (translation) strings = translation;
+    setPaused(root.hasAttribute("data-paused"));
     draw();
     updateModeOptions();
     updatePresets();

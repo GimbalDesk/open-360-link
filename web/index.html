@@ -40,21 +40,23 @@
     <main class="shell">
       <section class="hero" aria-labelledby="headline">
         <div>
-          <h1 id="headline">Insta360 Link Controller</h1>
-          <p class="intro" data-text="intro">A lightweight, open-source replacement for the official app. Control your webcam, save camera positions, and adjust focus and exposure.</p>
+          <h1 id="headline" data-text="headline">Control your Insta360 Link</h1>
+          <p class="intro" data-text="intro">Frame your shot, adjust focus and exposure, and save settings for your next call. Open 360 Link is free, open source and works offline over USB.</p>
         </div>
         <div class="hero-download">
           <a class="download" href="https://github.com/GimbalDesk/open-360-link/releases/latest">
             <span data-text="download">Download latest release</span><span aria-hidden="true">↓</span>
           </a>
-          <p class="platforms">macOS <span>·</span> Windows <span>·</span> Linux</p>
+          <a class="install-guide" href="https://github.com/GimbalDesk/open-360-link#install">
+            <span data-text="installFor">Setup for macOS, Windows and Linux</span> <span aria-hidden="true">↗</span>
+          </a>
         </div>
       </section>
 
       <section class="demo" aria-labelledby="demo-heading">
         <header class="demo-header">
           <h2 id="demo-heading" data-text="demo">Interactive demo</h2>
-          <p class="simulation"><span aria-hidden="true"></span><span data-text="simulation">Simulated camera</span></p>
+          <p class="simulation"><span aria-hidden="true"></span><span data-text="simulation">Simulated camera · No webcam access</span></p>
         </header>
         <div class="demo-workspace" id="camera-demo">
           <div class="demo-preview">
@@ -85,7 +87,7 @@
             </div>
             <div class="demo-preview-footer">
               <div class="demo-preview-formats">
-                <button id="demo-pause" class="demo-icon-button" type="button" aria-pressed="false" data-label="pause" aria-label="Pause preview">
+                <button id="demo-pause" class="demo-icon-button" type="button" data-label="pause" aria-label="Pause preview">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#pause"></use></svg>
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#play"></use></svg>
                 </button>
@@ -132,7 +134,7 @@
                   <span class="demo-more-label" data-text="more">More</span>
                 </label>
               </div>
-              <div class="demo-capture">
+              <div class="demo-capture" role="group" data-label="captureHint" aria-label="Screenshots and recording are available in the desktop app.">
                 <button class="demo-icon-button" type="button" disabled data-label="screenshot" aria-label="Save a screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#shutter"></use></svg></button>
                 <button class="demo-icon-button" type="button" disabled data-label="record" aria-label="Record video"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#record"></use></svg></button>
               </div>
@@ -186,7 +188,7 @@
               </div>
               <div data-toolbar-panel="more" class="demo-toolbar-toggles" hidden>
                 <label><input type="checkbox" id="demo-tb-mirror-h"> <span data-text="mirrorH">Mirror horizontally</span></label>
-                <label><input type="checkbox" id="demo-tb-mirror-v"> <span data-text="mirrorV">Mirror vertically</span></label>
+                  <label class="demo-link2-only"><input type="checkbox" id="demo-tb-mirror-v"> <span data-text="mirrorV">Mirror vertically</span></label>
               </div>
             </div>
           </div>
@@ -221,6 +223,7 @@
                   <div id="demo-presets" class="demo-presets" aria-live="polite"></div>
                   <div id="demo-preset-editor" class="demo-inline-editor" hidden></div>
                   <p class="demo-preset-note" data-text="presetNote">Saved locally for this camera.</p>
+                  <p id="demo-preset-warning" class="demo-inline-error" role="alert" data-text="storageWarning" hidden>Browser storage unavailable. Changes will be lost on reload.</p>
                   <p class="demo-no-gimbal" data-text="noGimbal">This camera has no hardware gimbal.</p>
                 </div>
                 <div class="demo-control-group demo-ptz">
@@ -279,6 +282,7 @@
                   <div id="demo-profiles" class="demo-profiles" aria-live="polite"></div>
                   <div id="demo-profile-editor" class="demo-inline-editor" hidden></div>
                   <p id="demo-profile-error" class="demo-inline-error" role="alert" hidden></p>
+                  <p id="demo-profile-warning" class="demo-inline-error" role="alert" data-text="storageWarning" hidden>Browser storage unavailable. Changes will be lost on reload.</p>
                 </div>
                 <div class="demo-control-group demo-adjustments">
                   <div class="demo-section-head">
@@ -459,7 +463,7 @@
                   <h4 data-text="videoFormats">Video formats</h4>
                   <label class="demo-setting">
                     <span data-text="portrait">Portrait &amp; 60 fps</span>
-                    <input type="checkbox" role="switch" id="demo-portrait">
+                    <input type="checkbox" role="switch" id="demo-portrait" checked>
                   </label>
                   <label class="demo-setting demo-link2-only">
                     <span data-text="allow360">Allow 360p</span>
@@ -481,6 +485,16 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#settings"></use></svg><span data-text="appSettings">App settings</span>
             </button>
           </div>
+          <dialog id="demo-reset-dialog" class="demo-settings-dialog demo-reset-dialog" aria-labelledby="demo-reset-heading" aria-describedby="demo-reset-note">
+            <form method="dialog">
+              <h3 id="demo-reset-heading" data-text="resetHeading">Reset this simulated camera?</h3>
+              <p id="demo-reset-note" data-text="resetNote">Framing, image and device settings will return to their defaults. Your saved presets and profiles will stay.</p>
+              <div class="demo-inline-actions demo-inline-actions-end">
+                <button value="cancel" data-text="cancel" autofocus>Cancel</button>
+                <button id="demo-reset-confirm" value="reset" data-text="resetConfirm">Reset camera</button>
+              </div>
+            </form>
+          </dialog>
           <dialog id="demo-settings-dialog" class="demo-settings-dialog" aria-labelledby="demo-settings-heading">
             <form method="dialog" class="demo-settings-header">
               <h3 id="demo-settings-heading" data-text="settings">Settings</h3>
@@ -508,7 +522,7 @@
                 </div>
                 <div class="demo-settings-section demo-settings-logs">
                   <h4 data-text="logs">Camera logs</h4>
-                  <p data-text="connectLogs">Connect a Link camera to access its logs.</p>
+                  <p data-text="connectLogs">Open the desktop app and connect a Link by USB to access camera logs.</p>
                 </div>
                 <div class="demo-settings-section demo-settings-about">
                   <h4>Open 360 Link</h4>
@@ -540,7 +554,7 @@
               </tr>
               <tr class="benchmark">
                 <th scope="row" data-text="installedSize">Installed app size</th>
-                <td><strong data-text="openInstalled">9.81 MiB</strong></td>
+                <td><strong data-text="openInstalled">9.80 MiB</strong></td>
                 <td data-text="officialInstalled">1,191.29 MiB</td>
               </tr>
               <tr class="benchmark">

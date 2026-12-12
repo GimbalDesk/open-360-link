@@ -82,6 +82,14 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory dist/pages
 
 Open [localhost:4173](http://127.0.0.1:4173).
 
+To test the staged demo with Node.js 22+ and Google Chrome, run these commands from the project root. The tests use isolated browser profiles and intercept requests locally. They do not need a running server or camera.
+
+```sh
+bash scripts/ci/build-pages.sh
+npm install --prefix dist/test --no-save playwright-core@1.66.0
+NODE_PATH=dist/test/node_modules node --test scripts/ci/test-pages.cjs
+```
+
 Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. The [Pages workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/pages.yaml) checks the build on pull requests and publishes it from `master`.
 
 ## Platform Notes

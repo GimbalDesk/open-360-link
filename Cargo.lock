@@ -2502,10 +2502,12 @@ version = "1.2.0"
 dependencies = [
  "axum",
  "clap",
+ "futures-util",
  "open-360-link-protocol",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tower-http",
  "tracing",

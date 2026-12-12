@@ -4,9 +4,11 @@ use axum::{
     response::Response,
     Router,
 };
+use futures_util::{SinkExt, StreamExt};
 use open_360_link_protocol::CameraModel;
-use open_360_link_server::{build_router, new_mock_state};
+use open_360_link_server::{build_router, new_mock_state, ServerTransport};
 use serde_json::{json, Value};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tower::ServiceExt;
 
 fn remote() -> Router {
@@ -64,6 +66,57 @@ async fn remote_opens_with_the_connected_camera_state() {
     let snapshot = state(&app).await;
     assert_eq!(snapshot["model"], "Link2");
     assert_eq!(snapshot["zoom"], 100);
+}
+
+#[tokio::test]
+async fn disconnect_stops_only_the_socket_that_still_controls_movement() {
+    let camera = new_mock_state(CameraModel::Link2);
+    let app = build_router(camera.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let writes = || {
+        let ctrl = camera.lock().unwrap();
+        let ServerTransport::Mock(mock) = ctrl.transport() else {
+            unreachable!()
+        };
+        mock.command_log()
+            .into_iter()
+            .filter(|(_, _, selector, _)| *selector == 0x0b)
+            .map(|(_, _, _, data)| data)
+            .collect::<Vec<_>>()
+    };
+    let mut clients = Vec::new();
+    for speed in [3, 5] {
+        let (mut client, _) = connect_async(&url).await.unwrap();
+        client.next().await.unwrap().unwrap();
+        let cmd = json!({"type": "ptz", "pan_dir": 1, "pan_speed": speed});
+        client
+            .send(Message::Text(cmd.to_string().into()))
+            .await
+            .unwrap();
+        client.next().await.unwrap().unwrap();
+        clients.push(client);
+    }
+    // Wait for the server to close the first connection before checking for a stray stop.
+    let mut first = clients.remove(0);
+    first.close(None).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while let Some(Ok(_)) = first.next().await {}
+    })
+    .await
+    .expect("server did not close the first connection");
+    assert_eq!(writes(), [vec![1, 3, 0, 1], vec![1, 5, 0, 1]]);
+    drop(clients);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while writes().len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("missing stop after disconnect");
+    assert_eq!(writes()[2], [0, 1, 0, 1]);
+    server.abort();
 }
 
 #[tokio::test]

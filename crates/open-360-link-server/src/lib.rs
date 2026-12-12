@@ -6,15 +6,15 @@ use axum::{
     http::StatusCode,
     response::{Html, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use open_360_link_protocol::{
     controller::{validate_directions, validate_roll, validate_zoom},
     list_connected_cameras, AudioCaptureMode, CameraModel, CompositionStyle, DeviceCapabilities,
     DeviceInfo, DiscoveredCamera, ExtendFunction, FilterMode, ForbiddenAreaInfo, Gesture,
     GestureFunction, HostPtzInfo, Insta360CameraController, MockCameraTransport, NusbTransport,
-    PowerLineFrequency, PresetFlag, PtzVersionInfo, TrackSpeed, TransportError, UvcControlTransport,
-    UvcRequest, VideoMode, VideoModeAuxData,
+    PowerLineFrequency, PresetFlag, PtzVersionInfo, TrackSpeed, TransportError,
+    UvcControlTransport, UvcRequest, VideoMode, VideoModeAuxData,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
@@ -242,6 +242,24 @@ pub struct PtzRequest {
     pub reset_gimbal: bool,
 }
 
+impl PtzRequest {
+    fn relative_motion(&self) -> Option<(u8, i8, u8, i8)> {
+        if self.pan_speed.is_none()
+            && self.pan_dir.is_none()
+            && self.tilt_speed.is_none()
+            && self.tilt_dir.is_none()
+        {
+            return None;
+        }
+        Some((
+            self.pan_speed.unwrap_or(0),
+            self.pan_dir.unwrap_or(0),
+            self.tilt_speed.unwrap_or(0),
+            self.tilt_dir.unwrap_or(0),
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModeRequest {
@@ -351,17 +369,8 @@ pub fn apply_ptz<T: UvcControlTransport>(
     if req.stop {
         ctrl.stop_pantilt_relative()?;
     }
-    if req.pan_speed.is_some()
-        || req.pan_dir.is_some()
-        || req.tilt_speed.is_some()
-        || req.tilt_dir.is_some()
-    {
-        ctrl.set_pantilt_relative_ext(
-            req.pan_speed.unwrap_or(0),
-            req.pan_dir.unwrap_or(0),
-            req.tilt_speed.unwrap_or(0),
-            req.tilt_dir.unwrap_or(0),
-        )?;
+    if let Some((ps, pd, ts, td)) = req.relative_motion() {
+        ctrl.set_pantilt_relative_ext(ps, pd, ts, td)?;
     }
     if req.pan_arcsec.is_some() || req.tilt_arcsec.is_some() {
         let (pan, tilt) = match (req.pan_arcsec, req.tilt_arcsec) {
@@ -652,11 +661,64 @@ async fn get_state_handler(State(state): State<AppState>) -> Json<CameraStateSna
     Json(capture_snapshot(&ctrl))
 }
 
+// A relative move continues on the camera until a stop arrives. Serialize
+// changes of ownership with movement so an old socket cannot stop a new one.
+#[derive(Default)]
+struct MotionOwner(Mutex<Option<Arc<()>>>);
+
+impl MotionOwner {
+    fn command(
+        &self,
+        state: &AppState,
+        req: PtzRequest,
+        client: Option<&Arc<()>>,
+    ) -> (StatusCode, Json<CommandReply>) {
+        let moving = req
+            .relative_motion()
+            .map(|(ps, pd, ts, td)| (ps != 0 && pd != 0) || (ts != 0 && td != 0));
+        if moving.is_none() && !req.stop {
+            return run_command(state, WsClientMessage::Ptz(req));
+        }
+        let mut owner = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let reply = run_command(state, WsClientMessage::Ptz(req));
+        if reply.0.is_success() {
+            *owner = if moving == Some(true) {
+                client.cloned()
+            } else {
+                None
+            };
+        } else if reply.0 != StatusCode::BAD_REQUEST && moving == Some(true) {
+            // A timed-out write or a later failure may leave the motor running.
+            Self::stop(state);
+        }
+        reply
+    }
+
+    fn disconnect(&self, state: &AppState, client: &Arc<()>) {
+        let mut owner = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if owner
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, client))
+        {
+            *owner = None;
+            Self::stop(state);
+        }
+    }
+
+    fn stop(state: &AppState) {
+        let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(error) = ctrl.stop_pantilt_relative() {
+            tracing::warn!("Failed to stop remote gimbal movement: {error}");
+        }
+    }
+}
+
 async fn ptz_handler(
     State(state): State<AppState>,
+    Extension(motion): Extension<Arc<MotionOwner>>,
     Json(req): Json<PtzRequest>,
 ) -> (StatusCode, Json<CommandReply>) {
-    run_command(&state, WsClientMessage::Ptz(req))
+    motion.command(&state, req, None)
 }
 
 async fn mode_handler(
@@ -704,11 +766,12 @@ async fn system_handler(
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    Extension(motion): Extension<Arc<MotionOwner>>,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_ws_socket(socket, state))
+    ws.on_upgrade(move |socket| handle_ws_socket(socket, state, motion))
 }
 
-async fn handle_ws_socket(mut socket: WebSocket, state: AppState) {
+async fn handle_ws_socket(mut socket: WebSocket, state: AppState, motion: Arc<MotionOwner>) {
     // 1. Send initial state snapshot upon connection
     let initial_snapshot = {
         let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
@@ -721,6 +784,7 @@ async fn handle_ws_socket(mut socket: WebSocket, state: AppState) {
     }
 
     // 2. Process incoming client commands and reply with updated state snapshot
+    let client = Arc::new(());
     while let Some(msg_res) = socket.recv().await {
         let msg = match msg_res {
             Ok(m) => m,
@@ -745,13 +809,17 @@ async fn handle_ws_socket(mut socket: WebSocket, state: AppState) {
             }
         };
 
-        let (_, Json(reply)) = run_command(&state, cmd);
+        let (_, Json(reply)) = match cmd {
+            WsClientMessage::Ptz(req) => motion.command(&state, req, Some(&client)),
+            other => run_command(&state, other),
+        };
         if let Ok(json_str) = serde_json::to_string(&reply) {
             if socket.send(Message::Text(json_str.into())).await.is_err() {
                 break;
             }
         }
     }
+    motion.disconnect(&state, &client);
 }
 
 /// Builds the complete Axum router configured with state, CORS, REST, WebSocket, and Web UI.
@@ -770,6 +838,7 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/audio", post(audio_handler))
         .route("/api/system", post(system_handler))
         .route("/ws", get(ws_handler))
+        .layer(Extension(Arc::new(MotionOwner::default())))
         .layer(cors)
         .with_state(state)
 }

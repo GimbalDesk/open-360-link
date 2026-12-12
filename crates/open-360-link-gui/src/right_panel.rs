@@ -1850,15 +1850,7 @@ fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str)
         presets.rename = Some((slot, name.to_owned()));
         presets.confirm_delete = None;
         ui.close();
-        let id = preset_name_id(slot);
-        ui.memory_mut(|memory| memory.request_focus(id));
-        let mut edit = egui::text_edit::TextEditState::default();
-        edit.cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(name.chars().count()),
-            )));
-        edit.store(ui.ctx(), id);
+        crate::workspace_controls::focus_name(ui, preset_name_id(slot), name);
     }
     if ui
         .add_enabled(presets.can_edit_slots(), egui::Button::new(tr("Delete")))
@@ -2060,7 +2052,10 @@ fn render_ptz_presets<T: UvcControlTransport>(
             if ui.button(tr("Delete preset")).clicked() {
                 action = Some((slot, PresetAction::Delete));
             }
-            if ui.button(tr("Cancel")).clicked() {
+            if ui.button(tr("Cancel")).clicked()
+                || (ui.is_enabled()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+            {
                 presets.confirm_delete = None;
             }
         });

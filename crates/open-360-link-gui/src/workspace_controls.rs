@@ -174,6 +174,16 @@ impl Icon {
     }
 }
 
+pub(crate) fn focus_name(ui: &Ui, id: egui::Id, name: &str) {
+    ui.memory_mut(|memory| memory.request_focus(id));
+    let mut edit = egui::text_edit::TextEditState::default();
+    edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(name.chars().count()),
+    )));
+    edit.store(ui.ctx(), id);
+}
+
 pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(38.), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));

@@ -9,6 +9,57 @@ import subprocess
 import sys
 
 MANIFEST = "SHA256SUMS.txt"
+DOWNLOADS = {
+    "macos-arm64.dmg": "macOS · Apple Silicon (M-series) · desktop app",
+    "macos-x86_64.dmg": "macOS · Intel · desktop app",
+    "windows-x86_64.zip": "Windows · x64",
+    "linux-x86_64.tar.gz": "Linux · x86-64 (Intel or AMD)",
+    "linux-arm64.tar.gz": "Linux · ARM64 (aarch64)",
+    "macos-arm64.tar.gz": "macOS · Apple Silicon · CLI and server archive",
+    "macos-x86_64.tar.gz": "macOS · Intel · CLI and server archive",
+}
+
+
+def download_notes(repo, tag, names):
+    base = f"https://github.com/{repo}/releases/download/{tag}"
+    files = {
+        f"open-360-link-{tag}-{suffix}": label for suffix, label in DOWNLOADS.items()
+    }
+    if files.keys() != set(names):
+        raise SystemExit("The Downloads table does not match the verified packages")
+    rows = ["## Downloads", "", "| Platform | File |", "| --- | --- |"]
+    for name, platform in files.items():
+        rows.append(f"| {platform} | [{name}]({base}/{name}) |")
+    table = "\n".join(rows)
+    return f"""{table}
+
+For the desktop app on macOS, choose the `.dmg`.
+On Windows or Linux, extract the archive and run `open-360-link-gui.exe` or `./open-360-link-gui`.
+
+[Installation guide](https://github.com/{repo}#install) · [SHA-256 checksums]({base}/{MANIFEST})"""
+
+
+def ensure_draft_notes(repo, tag, release, names):
+    # Older drafts may already have a hand-written table. Keep maintainer edits.
+    body = release["body"] or ""
+    if not release["isDraft"] or re.search(r"^## Downloads\s*$", body, re.MULTILINE):
+        return
+    notes = download_notes(repo, tag, names)
+    subprocess.run(
+        [
+            "gh",
+            "api",
+            f"repos/{repo}/releases/{release['databaseId']}",
+            "--method",
+            "PATCH",
+            "--input",
+            "-",
+            "--silent",
+        ],
+        input=json.dumps({"body": f"{notes}\n\n{body}"}),
+        text=True,
+        check=True,
+    )
 
 
 def release_info(repo, tag):
@@ -21,7 +72,7 @@ def release_info(repo, tag):
             "--repo",
             repo,
             "--json",
-            "databaseId,tagName,isDraft,isPrerelease,assets",
+            "databaseId,tagName,isDraft,isPrerelease,assets,body",
         ],
         capture_output=True,
         text=True,
@@ -97,7 +148,10 @@ def already_complete(repo, tag):
         return False
     # All digests come from the release itself. missing_assets verifies the
     # manifest commits to these exact bytes, in the canonical order.
-    return not missing_assets(release, tag, dict.fromkeys(names, ""))
+    if missing_assets(release, tag, dict.fromkeys(names, "")):
+        return False
+    ensure_draft_notes(repo, tag, release, names)
+    return True
 
 
 def stage_draft(repo, tag, directory):
@@ -121,6 +175,8 @@ def stage_draft(repo, tag, directory):
                 "--title",
                 tag,
                 "--generate-notes",
+                "--notes",
+                download_notes(repo, tag, checksums) + "\n",
             ],
             check=True,
         )
@@ -155,6 +211,7 @@ def stage_draft(repo, tag, directory):
         if missing_assets(release, tag, checksums):
             raise SystemExit(f"The upload for {tag} is incomplete")
     if release["isDraft"]:
+        ensure_draft_notes(repo, tag, release, checksums)
         print(f"Draft {tag} is ready for manual review and publication.")
     else:
         print(f"Verified existing published downloads for {tag}.")

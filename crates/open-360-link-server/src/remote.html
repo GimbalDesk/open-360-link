@@ -24,7 +24,7 @@
     .title-box h1 { font-size: 1.4rem; color: var(--text-bright); display: flex; align-items: center; gap: 0.5rem; }
     .badge { font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 999px; background: rgba(0,194,255,0.15); color: var(--accent); border: 1px solid var(--accent); }
     .status-pill { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; padding: 0.3rem 0.7rem; border-radius: 999px; background: #21262d; border: 1px solid var(--card-border); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #da3633; transition: background 0.3s; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #da3633; }
     .dot.online { background: #2ea043; box-shadow: 0 0 8px #2ea043; }
     [hidden] { display: none !important; }
     header, .title-box h1 { flex-wrap: wrap; gap: .75rem; overflow-wrap: anywhere; }
@@ -38,7 +38,7 @@
     input[type=range] { accent-color: var(--accent); width: 100%; cursor: pointer; }
     select, input[type=number] { background: #21262d; border: 1px solid var(--card-border); color: var(--text-bright); padding: 0.45rem; border-radius: 6px; font-size: 0.85rem; width: 100%; }
     .btn-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-    button { background: #21262d; border: 1px solid var(--card-border); color: var(--text-bright); padding: 0.5rem 0.85rem; border-radius: 6px; font-size: 0.85rem; cursor: pointer; transition: all 0.15s; font-weight: 500; }
+    button { background: #21262d; border: 1px solid var(--card-border); color: var(--text-bright); padding: 0.5rem 0.85rem; border-radius: 6px; font-size: 0.85rem; cursor: pointer; font-weight: 500; }
     button:where(:enabled):hover { background: #30363d; border-color: #8b949e; }
     button:disabled { opacity: .5; cursor: not-allowed; }
     :focus-visible, .switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -190,9 +190,9 @@
       </div>
     </div>
 
-    <!-- Image & Exposure -->
+    <!-- Exposure and white balance -->
     <div class="card">
-      <h2>Image and color</h2>
+      <h2>Exposure and white balance</h2>
       <div class="toggle-row">
         <label for="ae-toggle">Auto Exposure</label>
         <label class="switch">
@@ -220,18 +220,31 @@
       </div>
 
       <div class="form-group">
-        <label for="wb">Color Temp <span class="val" id="val-wb">5000K</span></label>
-        <input type="range" id="wb" min="2000" max="10000" step="100" value="5000" oninput="updateLabel('val-wb', this.value+'K')" onchange="sendImage({wb_kelvin: parseInt(this.value), wb_auto: false})">
+        <label for="wb">Color temperature <span class="val" id="val-wb">5000K</span></label>
+        <input type="range" id="wb" min="2000" max="10000" step="50" value="5000" oninput="updateLabel('val-wb', this.value+'K')" onchange="sendImage({wb_kelvin: parseInt(this.value), wb_auto: false})">
       </div>
+    </div>
 
+    <div class="card" id="color">
+      <h2>Color and detail</h2>
       <div class="form-group">
-        <label for="bright">Brightness <span class="val" id="val-bright">50</span></label>
-        <input type="range" id="bright" min="0" max="100" value="50" oninput="updateLabel('val-bright', this.value)" onchange="sendImage({brightness: parseInt(this.value)})">
+        <label for="brightness">Brightness <span class="val" id="val-brightness">50</span></label>
+        <input type="range" id="brightness" min="0" max="100" value="50">
       </div>
 
       <div class="form-group">
         <label for="contrast">Contrast <span class="val" id="val-contrast">50</span></label>
-        <input type="range" id="contrast" min="0" max="100" value="50" oninput="updateLabel('val-contrast', this.value)" onchange="sendImage({contrast: parseInt(this.value)})">
+        <input type="range" id="contrast" min="0" max="100" value="50">
+      </div>
+
+      <div class="form-group">
+        <label for="saturation">Saturation <span class="val" id="val-saturation">50</span></label>
+        <input type="range" id="saturation" min="0" max="100" value="50">
+      </div>
+
+      <div class="form-group">
+        <label for="sharpness">Sharpness <span class="val" id="val-sharpness">50</span></label>
+        <input type="range" id="sharpness" min="0" max="100" value="50">
       </div>
 
       <div class="form-group" data-hardware-filter hidden>
@@ -384,6 +397,12 @@
       document.getElementById(id).textContent = text;
     }
 
+    const colorSliders = document.querySelectorAll('#color input[type=range]');
+    for (const slider of colorSliders) {
+      slider.addEventListener('input', () => updateLabel('val-' + slider.id, slider.value));
+      slider.addEventListener('change', () => sendImage({ [slider.id]: slider.valueAsNumber }));
+    }
+
     // Keep press and release on the same ordered connection. Independent
     // HTTP requests could deliver a stop before the movement it belongs to.
     let held = null;
@@ -517,11 +536,10 @@
       document.getElementById('wb').value = s.wb_kelvin;
       updateLabel('val-wb', s.wb_kelvin + 'K');
 
-      document.getElementById('bright').value = s.brightness;
-      updateLabel('val-bright', s.brightness);
-
-      document.getElementById('contrast').value = s.contrast;
-      updateLabel('val-contrast', s.contrast);
+      for (const slider of colorSliders) {
+        slider.value = s[slider.id];
+        updateLabel('val-' + slider.id, s[slider.id]);
+      }
 
       document.getElementById('filter-mode').value = s.filter_mode;
       document.getElementById('audio-mode').value = s.audio_mode;

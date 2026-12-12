@@ -159,6 +159,7 @@ async fn remote_updates_image_tracking_audio_and_privacy() {
         "/api/image",
         json!({
             "brightness": 75, "contrast": 65, "wb_auto": false,
+            "saturation": 64, "sharpness": 23,
             "wb_kelvin": 5600, "hdr": true, "filter_mode": "Warm",
         }),
     )
@@ -166,6 +167,8 @@ async fn remote_updates_image_tracking_audio_and_privacy() {
     let snapshot = state(&app).await;
     assert_eq!(snapshot["brightness"], 75);
     assert_eq!(snapshot["contrast"], 65);
+    assert_eq!(snapshot["saturation"], 64);
+    assert_eq!(snapshot["sharpness"], 23);
     assert_eq!(snapshot["wb_auto"], false);
     assert_eq!(snapshot["wb_kelvin"], 5600);
     assert_eq!(snapshot["filter_mode"], "Warm");

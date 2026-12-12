@@ -36,6 +36,7 @@ async function openRemote(t) {
   const snapshot = {
     model: "Link2", capabilities: { has_physical_gimbal: true }, device_info: {},
     video_mode: "Normal", zoom: 100, ev_compensation: 0, extend_functions: [], gestures: [],
+    brightness: 45, contrast: 50, saturation: 64, sharpness: 23,
     preset_flags: { slot_mask: 1, current_slot: 0, max_slots: 6 },
   };
   await page.route("**/*", route => {
@@ -118,6 +119,24 @@ test("the remote fits narrow screens, names controls and only recalls occupied p
   page.once("dialog", dialog => dialog.dismiss());
   await page.getByRole("button", { name: "Save slot 1" }).click();
   assert.deepEqual(await page.evaluate(() => window.commands.at(-1)), { type: "preset", action: "recall", index: 1 });
+});
+
+test("the remote adjusts individual color values and restores the camera value on error", async t => {
+  const { page, connection, snapshot } = await openRemote(t);
+  const saturation = page.getByRole("slider", { name: /Saturation/ });
+  const sharpness = page.getByRole("slider", { name: /Sharpness/ });
+  assert.ok(await saturation.isVisible());
+  assert.equal(await saturation.inputValue(), "64");
+  await saturation.press("ArrowRight");
+  await sharpness.press("ArrowLeft");
+  assert.deepEqual(await page.evaluate(() => window.commands), [
+    { type: "image", saturation: 65 },
+    { type: "image", sharpness: 22 },
+  ]);
+  connection.send(JSON.stringify({ error: "Sharpness unavailable", state: { ...snapshot, saturation: 65 } }));
+  await page.getByRole("alert").waitFor();
+  assert.equal(await saturation.inputValue(), "65");
+  assert.equal(await sharpness.inputValue(), "23");
 });
 
 test("the mode bar and the active shot reflect the selected camera", async t => {

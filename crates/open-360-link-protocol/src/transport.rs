@@ -818,6 +818,14 @@ struct MockState {
     command_log: Vec<(UvcRequest, u8, u8, Vec<u8>)>,
 }
 
+impl MockState {
+    fn move_relative(&mut self, data: &[u8]) {
+        let step = |direction: u8, speed: u8| i32::from(direction as i8) * i32::from(speed) * 3600;
+        self.pan_arcsec = (self.pan_arcsec + step(data[0], data[1])).clamp(-468000, 468000);
+        self.tilt_arcsec = (self.tilt_arcsec + step(data[2], data[3])).clamp(-324000, 324000);
+    }
+}
+
 impl MockCameraTransport {
     pub fn new(model: CameraModel) -> Self {
         let pid = model.pid();
@@ -921,14 +929,7 @@ impl UvcControlTransport for MockCameraTransport {
                     st.pan_arcsec = i32::from_le_bytes([data[0], data[1], data[2], data[3]]);
                     st.tilt_arcsec = i32::from_le_bytes([data[4], data[5], data[6], data[7]]);
                 }
-                ct_selectors::PANTILT_RELATIVE if data.len() >= 4 => {
-                    let pan_dir = data[0] as i8;
-                    let pan_spd = data[1] as i32;
-                    let tilt_dir = data[2] as i8;
-                    let tilt_spd = data[3] as i32;
-                    st.pan_arcsec = (st.pan_arcsec + (pan_dir as i32) * pan_spd * 3600).clamp(-468000, 468000);
-                    st.tilt_arcsec = (st.tilt_arcsec + (tilt_dir as i32) * tilt_spd * 3600).clamp(-324000, 324000);
-                }
+                ct_selectors::PANTILT_RELATIVE if data.len() >= 4 => st.move_relative(data),
                 ct_selectors::ROLL_ABSOLUTE if data.len() >= 2 => {
                     st.roll = i16::from_le_bytes([data[0], data[1]]);
                 }
@@ -1044,14 +1045,7 @@ impl UvcControlTransport for MockCameraTransport {
                 xu1_selectors::EXTEND_FUNC_BITMASK if data.len() >= 8 => {
                     st.extend_bits = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
                 }
-                xu1_selectors::PANTILT_RELATIVE_EXT if data.len() >= 4 => {
-                    let pan_spd = data[0] as i32;
-                    let pan_dir = data[1] as i8 as i32;
-                    let tilt_spd = data[2] as i32;
-                    let tilt_dir = data[3] as i8 as i32;
-                    st.pan_arcsec = (st.pan_arcsec + pan_dir * pan_spd * 3600).clamp(-468000, 468000);
-                    st.tilt_arcsec = (st.tilt_arcsec + tilt_dir * tilt_spd * 3600).clamp(-324000, 324000);
-                }
+                xu1_selectors::PANTILT_RELATIVE_EXT if data.len() >= 4 => st.move_relative(data),
                 _ => {}
             }
         } else if unit_id == ids.extension_unit2_id {

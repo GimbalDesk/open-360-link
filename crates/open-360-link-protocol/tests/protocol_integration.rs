@@ -263,9 +263,12 @@ fn test_controller_ptz_presets_and_gimbal_commands() {
     let zoom_range = ctrl.get_zoom_range().unwrap();
     assert_eq!((zoom_range.min, zoom_range.max, zoom_range.default), (100, 400, 100));
 
-    // 2. Relative Pan/Tilt (XU1 0x0b: [pan_speed, pan_dir, tilt_speed, tilt_dir])
+    // 2. One step left and up. Stopping must leave the new position intact.
     ctrl.set_pantilt_relative_ext(5, -1, 3, 1).unwrap();
+    assert_eq!(mock.command_log().last().unwrap().3, [0xff, 5, 1, 3]);
+    assert_eq!(ctrl.get_pantilt_absolute().unwrap(), (18000, -7200));
     ctrl.stop_pantilt_relative().unwrap();
+    assert_eq!(ctrl.get_pantilt_absolute().unwrap(), (18000, -7200));
 
     // 3. Presets (XU1 0x01: [sub_op, index, 0, 0])
     ctrl.add_preset_position(4).unwrap();

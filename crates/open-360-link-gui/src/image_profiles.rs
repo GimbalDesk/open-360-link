@@ -12,7 +12,7 @@ use open_360_link_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::presets::camera_storage_key;
-use crate::workspace_controls::sidebar_heading;
+use crate::workspace_controls::{focus_name, sidebar_heading};
 use crate::state::{CameraAppState, PersistedAppSettings, ISO_LIST, SHUTTER_DENOM_LIST};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,6 +185,10 @@ enum Editor {
     Delete(String),
 }
 
+fn name_id() -> egui::Id {
+    egui::Id::unique("image-profile-name")
+}
+
 pub(crate) struct ImageProfiles {
     path: PathBuf,
     key: Option<String>,
@@ -338,17 +342,26 @@ impl ImageProfiles {
         let Some(mut editor) = self.editor.take() else {
             return;
         };
+        if ui.is_enabled()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.error = None;
+            return;
+        }
         let mut submit = false;
         let mut cancel = false;
         match &mut editor {
             Editor::Name { old, draft } => {
                 let edit = ui.add(
                     egui::TextEdit::singleline(draft)
+                        .id(name_id())
                         .hint_text(tr("Profile name"))
                         .char_limit(64)
                         .desired_width(f32::INFINITY),
                 );
-                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                submit = !draft.trim().is_empty()
+                    && edit.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
                     let label = if old.is_some() {
                         tr("Rename")
@@ -386,6 +399,9 @@ impl ImageProfiles {
             if self.error.is_none() {
                 return;
             }
+            if let Editor::Name { draft, .. } = &editor {
+                focus_name(ui, name_id(), draft);
+            }
         }
         self.editor = Some(editor);
     }
@@ -397,14 +413,16 @@ impl ImageProfiles {
         serial: &str,
     ) -> Option<(String, ImageSettings)> {
         self.select_camera(camera_storage_key(camera, serial));
-        let mut recall = None;
+        // Draw a newly requested editor next frame so the opening click doesn't blur it.
+        let editing = self.is_editing();
         let title = RichText::new(tr("Image profiles")).strong().size(14.0);
         sidebar_heading(ui, title, |ui| {
-            if ui.add_enabled(self.key.is_some(), egui::Button::new(tr("Save profile")))
+            if ui.add_enabled(self.key.is_some() && !editing, egui::Button::new(tr("Save profile")))
                 .on_hover_text(tr("Save this camera’s exposure, focus, white balance and color settings on this computer."))
                 .clicked()
             {
                 self.editor = Some(Editor::Name { old: None, draft: String::new() });
+                focus_name(ui, name_id(), "");
             }
         });
         if self.key.is_none() {
@@ -412,6 +430,31 @@ impl ImageProfiles {
                 "Camera serial unavailable. Refresh the camera to use profiles.",
             ));
         }
+        let recall = if editing {
+            self.editor(ui, camera);
+            None
+        } else {
+            self.list(ui)
+        };
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            if ui.button(tr("Reload profiles")).clicked() {
+                self.reload();
+            }
+        }
+        let name = recall?;
+        self.reload();
+        let Some(settings) = self.entries.get(&name) else {
+            if self.error.is_none() {
+                self.error = Some(tr("This profile is no longer available.").into());
+            }
+            return None;
+        };
+        Some((name, settings.clone()))
+    }
+
+    fn list(&mut self, ui: &mut Ui) -> Option<String> {
+        let mut recall = None;
         let more = egui::WidgetText::from(tr("More")).into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
@@ -441,6 +484,7 @@ impl ImageProfiles {
                                 draft: name.clone(),
                             });
                             ui.close();
+                            focus_name(ui, name_id(), name);
                         }
                         if ui.button(tr("Delete")).clicked() {
                             self.editor = Some(Editor::Delete(name.clone()));
@@ -451,22 +495,7 @@ impl ImageProfiles {
                     .on_hover_text(tr_format!("Manage {name}", "Действия с «{name}»"));
             });
         }
-        self.editor(ui, camera);
-        if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            if ui.button(tr("Reload profiles")).clicked() {
-                self.reload();
-            }
-        }
-        let name = recall?;
-        self.reload();
-        let Some(settings) = self.entries.get(&name) else {
-            if self.error.is_none() {
-                self.error = Some(tr("This profile is no longer available.").into());
-            }
-            return None;
-        };
-        Some((name, settings.clone()))
+        recall
     }
 }
 

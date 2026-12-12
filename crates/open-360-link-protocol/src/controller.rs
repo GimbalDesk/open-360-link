@@ -3,6 +3,46 @@ use crate::ids::*;
 use crate::transport::{TransportError, UvcControlTransport};
 use crate::types::*;
 
+pub fn validate_zoom(zoom: u16) -> Result<(), TransportError> {
+    if !(100..=400).contains(&zoom) {
+        return Err(TransportError::InvalidArgument("zoom must be 100 to 400 percent".into()));
+    }
+    Ok(())
+}
+
+pub fn validate_roll(roll: i16) -> Result<(), TransportError> {
+    if !(-1800..=1800).contains(&roll) {
+        return Err(TransportError::InvalidArgument("roll must be -1800 to 1800 tenths of a degree".into()));
+    }
+    Ok(())
+}
+
+pub fn validate_directions(pan: i8, tilt: i8) -> Result<(), TransportError> {
+    if !(-1..=1).contains(&pan) || !(-1..=1).contains(&tilt) {
+        return Err(TransportError::InvalidArgument("pan and tilt direction must be -1, 0 or 1".into()));
+    }
+    Ok(())
+}
+
+// Some cameras accept SET_CUR but do not expose usable range metadata.
+fn check_range(name: &str, value: i64, range: Result<ControlRange, TransportError>) -> Result<(), TransportError> {
+    if let Ok(range) = range {
+        if range.min < range.max && !(range.min..=range.max).contains(&value) {
+            return Err(TransportError::InvalidArgument(format!(
+                "{name} must be {} to {} on this camera", range.min, range.max
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_preset(index: u8) -> Result<(), TransportError> {
+    if index > 5 {
+        return Err(TransportError::InvalidArgument("preset index must be 0 to 5".into()));
+    }
+    Ok(())
+}
+
 fn read_prefix<const N: usize>(bytes: &[u8]) -> Result<[u8; N], CodecError> {
     bytes
         .first_chunk()
@@ -76,6 +116,33 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     // ========================================================================
     // Standard UVC Processing Unit Controls (Brightness, Contrast, Saturation, Sharpness, WB, PowerLine)
     // ========================================================================
+
+    /// Check a batch before changing any setting.
+    pub fn validate_image_settings(
+        &self,
+        brightness: Option<i16>,
+        contrast: Option<u16>,
+        saturation: Option<u16>,
+        sharpness: Option<u16>,
+        wb_kelvin: Option<u16>,
+    ) -> Result<(), TransportError> {
+        if let Some(v) = brightness {
+            check_range("brightness", v.into(), self.get_brightness_range())?;
+        }
+        if let Some(v) = contrast {
+            check_range("contrast", v.into(), self.get_contrast_range())?;
+        }
+        if let Some(v) = saturation {
+            check_range("saturation", v.into(), self.get_saturation_range())?;
+        }
+        if let Some(v) = sharpness {
+            check_range("sharpness", v.into(), self.get_sharpness_range())?;
+        }
+        if let Some(v) = wb_kelvin {
+            check_range("white balance", v.into(), self.get_white_balance_range())?;
+        }
+        Ok(())
+    }
 
     pub fn get_brightness_range(&self) -> Result<ControlRange, TransportError> {
         self.query_range_u16(self.unit_ids().processing_unit_id, pu_selectors::BRIGHTNESS, true)
@@ -249,6 +316,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     }
 
     pub fn set_zoom(&self, zoom: u16) -> Result<(), TransportError> {
+        validate_zoom(zoom)?;
         self.transport.set_cur(
             self.unit_ids().input_terminal_id,
             ct_selectors::ZOOM_ABSOLUTE,
@@ -272,6 +340,10 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             ct_selectors::FOCUS_AUTO,
             &[u8::from(enabled)],
         )
+    }
+
+    pub fn validate_focus(&self, focus: u16) -> Result<(), TransportError> {
+        check_range("focus", focus.into(), self.get_focus_range())
     }
 
     pub fn get_focus_range(&self) -> Result<ControlRange, TransportError> {
@@ -307,6 +379,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     }
 
     pub fn set_roll(&self, roll_tenths_deg: i16) -> Result<(), TransportError> {
+        validate_roll(roll_tenths_deg)?;
         self.transport.set_cur(
             self.unit_ids().input_terminal_id,
             ct_selectors::ROLL_ABSOLUTE,
@@ -619,6 +692,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
         tilt_speed: u8,
         tilt_dir: i8,
     ) -> Result<(), TransportError> {
+        validate_directions(pan_dir, tilt_dir)?;
         let payload = encode_pantilt_relative_ext(pan_speed, pan_dir, tilt_speed, tilt_dir);
         let sel = if self.is_hardware() {
             0x16 // `MacUVCCameraExtendController::SetPanTiltRelative` (`0x100199170`)
@@ -670,6 +744,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     }
 
     pub fn add_preset_position(&self, index: u8) -> Result<(), TransportError> {
+        validate_preset(index)?;
         self.transport.set_cur(
             self.unit_ids().extension_unit_id,
             xu1_selectors::SYSTEM_AND_PRESET_CMD,
@@ -678,6 +753,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     }
 
     pub fn recall_preset_position(&self, index: u8) -> Result<(), TransportError> {
+        validate_preset(index)?;
         self.transport.set_cur(
             self.unit_ids().extension_unit_id,
             xu1_selectors::SYSTEM_AND_PRESET_CMD,
@@ -686,6 +762,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     }
 
     pub fn delete_preset_position(&self, index: u8) -> Result<(), TransportError> {
+        validate_preset(index)?;
         self.transport.set_cur(
             self.unit_ids().extension_unit_id,
             xu1_selectors::SYSTEM_AND_PRESET_CMD,

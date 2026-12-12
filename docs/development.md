@@ -82,6 +82,14 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory dist/pages
 
 Open [localhost:4173](http://127.0.0.1:4173).
 
+To test the staged demo and the embedded remote with Node.js 22+ and Google Chrome, run these commands from the project root. The tests use isolated browser profiles and intercept requests locally. They do not need a running server or camera.
+
+```sh
+bash scripts/ci/build-pages.sh
+npm install --prefix dist/test --no-save --ignore-scripts playwright-core@1.66.0
+NODE_PATH=dist/test/node_modules node --test scripts/ci/test-pages.cjs
+```
+
 Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. The [Pages workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/pages.yaml) checks the build on pull requests and publishes it from `master`.
 
 ## Platform Notes
@@ -158,7 +166,11 @@ Start the daemon on `127.0.0.1:9360`, adding `--mock link2` if no physical camer
 cargo run -p open-360-link-server -- --bind 127.0.0.1:9360 --mock link2
 ```
 
-Example REST API requests.
+Open [the remote](http://127.0.0.1:9360/) in a browser on the same computer. Hold an arrow with the mouse, touch, Space or Enter. Release it or press Escape to stop. The arrows require a live WebSocket connection. If that connection drops, the server stops the movement when it detects the disconnect. Other controls can still use HTTP.
+
+Use zoom values from 100 to 400 (1× to 4×) and hardware preset indices from 0 to 5. For relative moves, use direction −1, 0 or 1 and speed 0 to 10 on each axis. A scripted HTTP move needs a separate `{"stop":true}` request to `/api/ptz`.
+
+Example REST API requests follow.
 
 ```bash
 # List discovered cameras
@@ -208,13 +220,21 @@ Download size is the installer file length. Installed size is the sum of regular
 
 | Mac build | Installed app | Desktop installer | Archive used by Homebrew |
 | --- | ---: | ---: | ---: |
+| Preview `5632158` Apple Silicon | 9.80 MiB | 4.36 MiB | 7.57 MiB |
+| Preview `5632158` Intel | 10.77 MiB | 5.81 MiB | 8.06 MiB |
+| 1.2.0 Apple Silicon | 9.80 MiB | 4.36 MiB | 7.48 MiB |
+| 1.2.0 Intel | 10.77 MiB | 5.81 MiB | 7.96 MiB |
 | 1.1.0 Apple Silicon | 9.80 MiB | 4.35 MiB | 7.47 MiB |
 | 1.1.0 Intel | 10.76 MiB | 5.80 MiB | 7.95 MiB |
 | 1.0.0 Apple Silicon | 10.14 MiB | 5.13 MiB | 8.85 MiB |
 | 1.0.0 Intel | 10.32 MiB | 5.28 MiB | 8.98 MiB |
 | Insta360 Link Controller 2.2.5 build 25 | 1,191.29 MiB | 736.73 MiB | — |
 
-The 1.1.0 figures come from locally packaged release builds. The 1.0.0 figures come from published downloads checked against GitHub’s SHA-256 digests. Both GimbalDesk versions were measured by mounting each DMG and inspecting the app. The Homebrew archive includes the CLI and server. Dependencies installed separately are outside these figures. [1.1.0 build source](https://github.com/GimbalDesk/open-360-link/commit/5f8fec9fa2ae2d444e3e72f7a500c6302c2d9921) · [1.0.0 release](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.0.0) · [Official installer](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg)
+The [preview](https://github.com/GimbalDesk/open-360-link/commit/5632158acec8d5d31624181471daecaa5cb1b5bd) uses locally packaged release builds for both architectures. The archives include the GUI, CLI, server and documentation, now with the setup screenshot. The screenshot is outside the app bundle and DMG.
+
+For [1.2.0](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.2.0), we verified all seven downloads against the release checksum manifest, mounted both Mac installers and measured the apps inside. The [full platform comparison](../README.md#package-and-app-sizes-v120) excludes separately installed dependencies.
+
+For [1.1.0](https://github.com/GimbalDesk/open-360-link/commit/5f8fec9fa2ae2d444e3e72f7a500c6302c2d9921), we inspected locally packaged release builds. For [1.0.0](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.0.0), we checked the published downloads against GitHub’s SHA-256 digests. We mounted each DMG for those two versions to measure its app. [Official installer](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg)
 
 ## Protocol Documentation
 

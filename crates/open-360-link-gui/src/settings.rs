@@ -585,12 +585,17 @@ fn section(
             ui.label(tr("The camera restarts as a read-only USB drive. Copy the Log folder from the drive, then reconnect the camera to resume video."));
             ui.add_space(8.0);
             if ui
-                .add_enabled(connected, Button::new(tr("Restart camera in USB log mode")))
+                .add_enabled(
+                    connected && !state.recording_busy(),
+                    Button::new(tr("Restart camera in USB log mode")),
+                )
                 .clicked()
             {
                 return true;
             }
-            if !connected {
+            if state.recording_busy() {
+                ui.label(tr("Stop recording before restarting the camera."));
+            } else if !connected {
                 ui.label(
                     RichText::new(tr("Connect a Link camera to access its logs."))
                         .color(theme.text02),

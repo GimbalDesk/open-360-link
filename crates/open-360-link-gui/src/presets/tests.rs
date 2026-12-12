@@ -767,6 +767,10 @@ fn view_panel_saves_names_recalls_and_deletes_a_simulated_gimbal_position() {
 
     view.click("...", 3);
     view.click("Delete", 0);
+    view.key(Key::Escape);
+    assert!(!view.frame(vec![]).iter().any(|(label, _)| label == "Delete preset"));
+    view.click("...", 3);
+    view.click("Delete", 0);
     view.click("Delete preset", 0);
     assert!(!view.state.ptz_presets.occupied(2));
     assert_eq!(view.controller.get_preset_flags().unwrap().slot_mask, 0b11);
@@ -1317,9 +1321,27 @@ fn image_tab_restores_a_local_profile_after_reopening_without_changing_framing()
 
         view.click("Image", 0);
         view.click("Save profile", 0);
-        view.click("Profile name", 0);
         view.frame(vec![Event::Text("Window light".into())]);
-        view.click("Save", 0);
+        view.key(Key::Enter);
+        view.label_center("Window light", 0);
+        view.click("More", 0);
+        view.click("Rename", 0);
+        view.frame(vec![Event::Text("Morning".into())]);
+        view.key(Key::Enter);
+        view.label_center("Morning", 0);
+        view.click("More", 0);
+        view.click("Delete", 0);
+        view.label_center("Delete “Morning”?", 0);
+        view.key(Key::Escape);
+        assert!(!view.frame(vec![]).iter().any(|(label, _)| label == "Cancel"));
+        view.click("Save profile", 0);
+        view.frame(vec![Event::Text("Morning".into())]);
+        view.key(Key::Enter);
+        view.label_center("A profile already has this name.", 0);
+        view.frame(vec![Event::Text("Unused".into())]);
+        view.label_center("Unused", 0);
+        view.key(Key::Escape);
+        assert!(!view.frame(vec![]).iter().any(|(label, _)| label == "Unused"));
         // Local profiles leave the camera's template slots and live controls alone.
         assert_eq!(view.controller.transport().command_log().len(), writes);
         drop(view);
@@ -1334,7 +1356,7 @@ fn image_tab_restores_a_local_profile_after_reopening_without_changing_framing()
         camera.set_zoom(280).unwrap();
 
         view.click("Image", 0);
-        view.click("Window light", 0);
+        view.click("Morning", 0);
         let camera = &view.controller;
         assert!(!camera.get_auto_exposure().unwrap());
         assert_eq!(

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod capture_status;
 mod compact;
 mod device_state;
@@ -692,25 +694,21 @@ impl Insta360App {
         }
 
         if self.state.show_factory_reset_pop {
-            let mut open = true;
-            let mut close = false;
-            egui::Window::new(tr("Restore factory settings"))
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
+            let modal = egui::Modal::new(egui::Id::unique("factory-reset"))
                 .show(ctx, |ui| {
+                    ui.heading(tr("Restore factory settings"));
                     ui.label(tr(
                         "Restore this camera's settings to their factory defaults?",
                     ));
                     ui.horizontal(|ui| {
                         if ui.button(tr("Cancel")).clicked() {
-                            close = true;
+                            ui.close();
                         }
                         if ui
                             .button(RichText::new(tr("Restore settings")).color(theme.error))
                             .clicked()
                         {
-                            close = true;
+                            ui.close();
                             match self.controller.restore_factory_settings(false) {
                                 Ok(()) => {
                                     self.sync_device_info();
@@ -728,7 +726,7 @@ impl Insta360App {
                         }
                     });
                 });
-            self.state.show_factory_reset_pop = open && !close;
+            self.state.show_factory_reset_pop = !modal.should_close();
         }
 
         if self.state.show_deskview_pitch_pop {
@@ -852,8 +850,11 @@ impl eframe::App for Insta360App {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
 
-            // Continuous repaint loop matching active capture framerate (16ms for 60fps, 33ms for 30fps)
-            if self.state.preview_open {
+            // Discovery wakes the UI itself. Only the capture worker needs frame polling.
+            if self.state.preview_open && matches!(
+                self.video_engine.capture_status(),
+                video_engine::CaptureStatus::Starting | video_engine::CaptureStatus::Live { .. }
+            ) {
                 let repaint_ms = if self.video_engine.capture_fps() >= 50 {
                     16
                 } else {
@@ -905,9 +906,12 @@ impl eframe::App for Insta360App {
 
         // 2b. Restore pre-DeskView / pre-Overhead PTZ angle once firmware finishes exiting mode
         if let Some((restore_at, pan_arc, tilt_arc)) = self.state.pending_ptz_restore {
-            if Instant::now() >= restore_at {
+            let now = Instant::now();
+            if now >= restore_at {
                 self.state.pending_ptz_restore = None;
                 let _ = self.controller.set_pantilt_absolute(pan_arc, tilt_arc);
+            } else {
+                ctx.request_repaint_after(restore_at - now);
             }
         }
 

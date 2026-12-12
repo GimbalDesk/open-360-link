@@ -183,7 +183,7 @@ Implemented in `MacUVCCameraController` (`0x100193694`–`0x100195800`).
 | `0x08` | `EXPOSURE_COMPENSATION` | 4B | `SET_CUR`, `GET_CUR` | Exposure compensation EV (`f32` IEEE-754 little-endian) |
 | `0x09` | `WHITE_BALANCE_EXT` | 129B | `SET_CUR`, `GET_CUR` | Extended white balance mode (`u8`) and 32-channel gain array (`[u32; 32]`) |
 | `0x0a` | `EXTEND_FUNC_BITMASK` | 8B | `SET_CUR`, `GET_CUR` | 15-bit Extended Function bitmask (`u32 mask`, `u32 values`) |
-| `0x0b` | `PANTILT_RELATIVE_EXT` | 4B | `SET_CUR`, `GET_CUR` | Proprietary gimbal relative pan/tilt (`[pan_speed, pan_dir, tilt_speed, tilt_dir]`) |
+| `0x0b` | `PANTILT_RELATIVE_EXT` | 4B | `SET_CUR`, `GET_CUR` | Simulated relative pan/tilt. The USB controller writes selector `0x16`. |
 | `0x0c` | `DEVICE_STATUS` | 4B | `GET_CUR` | Runtime device status bitflags (`u32`) |
 | `0x0d` | `PTZ_VERSION_AND_ABS` | 30B | `GET_CUR` | Gimbal firmware version string (`[0..20]`) and current pan/tilt/zoom (`[20..27]`) |
 | `0x0e` | `PRESET_POSITION_FLAGS` | 8B | `GET_CUR` | Populated gimbal preset slot bitmask, active slot, and max slots |
@@ -356,9 +356,9 @@ Verified in `EnableExtendFuncWork` (`0x100199afc`), `GetExtendFuncStatus` (`0x10
 ---
 
 #### `XU1 0x0b` — `PANTILT_RELATIVE_EXT` (4 Bytes)
-Verified in `SetPanTiltRelative` (`0x1001990f4`) and `GetPanTiltRelative`.
-- **Payload**: `[pan_speed: u8, pan_dir: i8, tilt_speed: u8, tilt_dir: i8]`
-- Note that the byte order (`speed` then `dir`) is reversed compared to standard UVC `CT_PANTILT_RELATIVE_CONTROL` (`0x0e`, which uses `dir` then `speed`).
+The controller uses selector `0x0b` for the simulator and `0x16` for USB writes (`SetPanTiltRelative`, `0x100199170`). Both paths use the same encoder.
+- **Payload**: `[pan_dir: i8, pan_speed: u8, tilt_dir: i8, tilt_speed: u8]`
+- Each axis uses speeds 1–10. A stationary axis has direction 0 and speed 1. The stop packet is `00 01 00 01`.
 - `dir`: `0` = Stop, `1` = Positive (Right / Up), `-1` (`0xff`) = Negative (Left / Down).
 
 ---

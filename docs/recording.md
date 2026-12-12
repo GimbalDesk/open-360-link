@@ -2,6 +2,8 @@
 
 With a live camera preview, click **Record video** and then **Stop recording**. The app saves an MP4 in the recording folder shown in **App settings → General**. Wait for the save notification before opening the clip.
 
+Switching to **Compact controls** keeps recording. The toolbar shows the elapsed time and **Stop recording**. During setup, **Cancel recording setup** stops the attempt before recording starts. You can also return to **Full window** at any time.
+
 ## Recording codec
 
 - **H.264** is the default for new and existing installations. It requires FFmpeg with `libx264`.

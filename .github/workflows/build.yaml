@@ -80,18 +80,26 @@ jobs:
   build:
     name: Build on ${{ matrix.os }}
     needs: prepare
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os:
           - ubuntu-24.04
           - ubuntu-24.04-arm
-          - macos-15
-          - macos-15-intel
-          - windows-2022
+          - macos-26
+          - macos-26-intel
+          - windows-2025
+        include:
+          - os: macos-26
+            target: aarch64-apple-darwin
+            label: macos-arm64
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            label: macos-x86_64
         exclude:
           - os: ${{ !inputs.full && 'ubuntu-24.04-arm' || 'none' }}
-    runs-on: ${{ matrix.os == 'macos-15' && inputs.intel_fallback && 'macos-15-intel' || matrix.os }}
+    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && inputs.intel_fallback && 'macos-26-intel' || matrix.os }}
     defaults:
       run:
         shell: bash
@@ -100,7 +108,7 @@ jobs:
       RUSTFLAGS: -Dunused
       CARGO_NET_OFFLINE: "true"
       RELEASE_VERSION: ${{ inputs.version }}
-      MAC_LABEL: ${{ matrix.os == 'macos-15' && 'macos-arm64' || 'macos-x86_64' }}
+      MAC_LABEL: ${{ matrix.label }}
     steps:
       - name: Check out the source to build
         uses: actions/checkout@v7
@@ -121,11 +129,11 @@ jobs:
 
       - name: Select the build target
         env:
-          BUILD_TARGET: ${{ matrix.os == 'macos-15' && 'aarch64-apple-darwin' || steps.host.outputs.target }}
+          BUILD_TARGET: ${{ matrix.target || steps.host.outputs.target }}
         run: echo "TARGET=$BUILD_TARGET" >> "$GITHUB_ENV"
 
       - name: Install the Apple Silicon standard library on Intel
-        if: matrix.os == 'macos-15' && runner.arch == 'X64'
+        if: env.TARGET == 'aarch64-apple-darwin' && runner.arch == 'X64'
         run: rustup target add aarch64-apple-darwin
 
       - name: Download shared Cargo sources
@@ -164,6 +172,10 @@ jobs:
         if: env.TARGET == steps.host.outputs.target
         run: cargo test --locked --release --target "$TARGET" -p open-360-link-gui refreshing_during_recording_keeps_a_decodable_video -- --ignored --nocapture
 
+      - name: Verify FFmpeg accepts exact DirectShow frame intervals
+        if: runner.os == 'Windows'
+        run: cargo test --locked --release --target "$TARGET" -p open-360-link-gui ffmpeg_accepts_exact_directshow_frame_intervals -- --ignored --nocapture
+
       - name: Verify microphone routing with PulseAudio
         if: runner.os == 'Linux'
         run: bash scripts/ci/test-linux-microphone.sh pulseaudio --release --target "$TARGET"
@@ -177,7 +189,7 @@ jobs:
         run: bash scripts/ci/test-linux-microphone.sh pipewire --release --target "$TARGET"
 
       - name: Cross-compile the Apple Silicon workspace tests on Intel
-        if: matrix.os == 'macos-15' && runner.arch == 'X64'
+        if: env.TARGET == 'aarch64-apple-darwin' && runner.arch == 'X64'
         run: cargo test --locked --release --workspace --target "$TARGET" --no-run
 
       - uses: actions/setup-python@v7
@@ -198,7 +210,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.os }}
-          path: dist/*
+          path: dist/open-360-link-v${{ inputs.version }}-*
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

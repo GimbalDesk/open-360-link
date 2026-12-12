@@ -75,7 +75,7 @@ impl Insta360App {
     }
 
     pub(super) fn select_camera(&mut self, ctx: &egui::Context, camera: DiscoveredCamera) {
-        if !self.state.is_recording
+        if !self.state.recording_busy()
             && self.startup.can_start()
             && !matches!(&self.selected_device, DeviceSelection::Usb(selected) if selected.unique_id == camera.unique_id)
         {
@@ -111,10 +111,10 @@ impl Insta360App {
                         let selected = self.selected_device == selection;
                         if ui
                             .add_enabled(
-                                !self.state.is_recording && self.startup.can_start(),
+                                !self.state.recording_busy() && self.startup.can_start(),
                                 egui::Button::selectable(selected, name),
                             )
-                            .on_disabled_hover_text(if self.state.is_recording {
+                            .on_disabled_hover_text(if self.state.recording_busy() {
                                 tr("Stop recording to switch cameras")
                             } else {
                                 tr("Waiting for camera discovery")
@@ -128,7 +128,7 @@ impl Insta360App {
                         for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
                             if ui
                                 .add_enabled(
-                                    !self.state.is_recording,
+                                    !self.state.recording_busy(),
                                     egui::Button::new(tr_format!(
                                         "{} simulator",
                                         "Симулятор {}",
@@ -143,7 +143,15 @@ impl Insta360App {
                         }
                     }
                     #[cfg(not(target_arch = "wasm32"))]
-                    if ui.button(tr("Refresh cameras")).clicked() {
+                    if ui
+                        .add_enabled(
+                            !self.state.preparing_recording
+                                && self.startup.can_start()
+                                && (!self.startup.is_pending() || self.startup.timed_out()),
+                            egui::Button::new(tr("Refresh cameras")),
+                        )
+                        .clicked()
+                    {
                         self.begin_discovery(ui.ctx());
                         ui.close();
                     }
@@ -224,6 +232,14 @@ impl Insta360App {
                 self.app_settings_footer(ui, theme);
                 self.camera_header(ui, theme);
                 ui.add_space(8.);
+                if !self.has_camera_controls()
+                    && !self.startup.is_pending()
+                    && !self.connected_cameras.is_empty()
+                    && !matches!(self.selected_device, DeviceSelection::Usb(_))
+                {
+                    ui.label(tr("The selected camera was disconnected."));
+                    return;
+                }
                 if !self.has_camera_controls()
                     && matches!(self.selected_device, DeviceSelection::Usb(_))
                 {
@@ -325,17 +341,16 @@ impl Insta360App {
                         {
                             (tr("Preview unavailable"), theme.text02)
                         }
+                        CaptureStatus::Idle if !self.connected_cameras.is_empty() => {
+                            (tr("Select camera"), theme.text02)
+                        }
                         CaptureStatus::Idle => (tr("Offline"), theme.text03),
                     };
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
                     ui.painter().circle_filled(dot.center(), 3.5, color);
                     ui.label(RichText::new(label).strong().color(color));
                     if self.state.is_recording {
-                        let time = self
-                            .state
-                            .recording_started
-                            .map_or(0, |t| t.elapsed().as_secs());
-                        ui.label(format!("{:02}:{:02}", time / 60, time % 60));
+                        ui.label(self.state.recording_timer());
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Compact, tr("Compact controls")).clicked() {
@@ -472,8 +487,12 @@ impl Insta360App {
             return;
         }
         ctx.request_repaint_after(timeout.saturating_sub(since.elapsed()));
+        let (anchor, offset) = match self.state.ui_mode {
+            crate::state::UiMode::MainWindow => (egui::Align2::CENTER_TOP, [0., 8.]),
+            crate::state::UiMode::Toolbar => (egui::Align2::CENTER_BOTTOM, [0., -4.]),
+        };
         egui::Area::new(egui::Id::unique("workspace.notice"))
-            .anchor(egui::Align2::CENTER_TOP, [0., 8.])
+            .anchor(anchor, offset)
             .interactable(false)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
@@ -579,6 +598,11 @@ impl Insta360App {
                         .to_owned(),
                     Some(tr("Refresh camera")),
                 ),
+                CaptureStatus::Idle if !self.connected_cameras.is_empty() => (
+                    tr("Choose a connected camera"),
+                    tr("Select a camera from the list on the right.").into(),
+                    None,
+                ),
                 CaptureStatus::Idle => (
                     tr("Connect your Insta360 Link"),
                     tr("Connect the camera by USB to see its preview and controls.").into(),
@@ -614,10 +638,17 @@ impl Insta360App {
                 }
                 if let Some(action) = action {
                     if ui.button(action).clicked() {
-                        if self.state.preview_open {
-                            self.begin_discovery(ui.ctx());
-                        } else {
+                        if !self.state.preview_open && connected {
                             self.toggle_preview(ui.ctx());
+                        } else {
+                            self.begin_discovery(ui.ctx());
+                        }
+                    }
+                } else if !connected && !self.startup.is_pending() {
+                    if let [camera] = self.connected_cameras.as_slice() {
+                        let label = tr_format!("Use {}", "Выбрать {}", camera.name);
+                        if ui.button(label).clicked() {
+                            self.select_camera(ui.ctx(), camera.clone());
                         }
                     }
                 }
@@ -650,7 +681,7 @@ impl Insta360App {
         );
         left.add_enabled_ui(
             (connected || matches!(self.selected_device, DeviceSelection::Usb(_)))
-                && !self.state.is_recording,
+                && !self.state.recording_busy(),
             |ui| {
                 let (icon, label) = if self.state.preview_open {
                     (Icon::Pause, tr("Pause preview and release camera"))
@@ -738,7 +769,7 @@ impl Insta360App {
     #[cfg(not(target_arch = "wasm32"))]
     fn capture_buttons(&mut self, right: &mut Ui, live: bool) {
         let saving_recording = self.video_engine.is_saving_recording();
-        right.add_enabled_ui((live || self.state.is_recording) && !saving_recording, |ui| {
+        right.add_enabled_ui((live || self.state.recording_busy()) && !saving_recording, |ui| {
             let (icon, label) = if self.state.is_recording {
                 (Icon::Stop, "Stop recording")
             } else if self.state.preparing_recording {
@@ -746,15 +777,20 @@ impl Insta360App {
             } else {
                 (Icon::Record, "Record video")
             };
-            let response = icon_button(ui, icon, label);
+            let response = icon_button(ui, icon, tr(label));
             if saving_recording {
                 response.on_disabled_hover_text("Wait for the current recording to finish saving.");
+            } else if !live && !self.state.recording_busy() {
+                response.on_disabled_hover_text(tr("Start a live preview to record video."));
             } else if response.clicked() {
                 self.toggle_recording(ui.ctx());
             }
         });
         right.add_enabled_ui(live, |ui| {
-            if icon_button(ui, Icon::Shutter, "Save a screenshot").clicked() {
+            if icon_button(ui, Icon::Shutter, tr("Save a screenshot"))
+                .on_disabled_hover_text(tr("Start a live preview to take a screenshot."))
+                .clicked()
+            {
                 match self
                     .video_engine
                     .save_screenshot(&self.state.screenshot_dir, &self.state)

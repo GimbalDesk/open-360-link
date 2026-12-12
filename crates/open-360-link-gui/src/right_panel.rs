@@ -1177,6 +1177,7 @@ fn render_more_tab<T: UvcControlTransport>(
     section(ui, theme, |ui| {
         ins_section_header(ui, tr("Video formats"), theme);
         ui.add_space(6.0_f32);
+        let can_change_format = !state.recording_busy();
 
         if setting_toggle(
             ui,
@@ -1185,7 +1186,7 @@ fn render_more_tab<T: UvcControlTransport>(
                 "Unlock 60fps high frame rate and 9:16 portrait resolution in UVC.",
             )),
             &mut state.vertical_resolution_mode,
-            !state.is_recording,
+            can_change_format,
             theme,
         ) {
             if let Err(error) = ctrl.set_vertical_screen(state.vertical_resolution_mode) {
@@ -1223,7 +1224,7 @@ fn render_more_tab<T: UvcControlTransport>(
                 tr("Allow 360p"),
                 Some(tr("Allow 360p resolution selection.")),
                 &mut state.low_resolution_mode,
-                !state.is_recording,
+                can_change_format,
                 theme,
             ) {
                 if let Err(error) = ctrl.set_low_resolution(state.low_resolution_mode) {
@@ -1288,11 +1289,13 @@ fn render_more_tab<T: UvcControlTransport>(
         ui.add_space(10.0_f32);
         ui.vertical_centered_justified(|ui| {
             if ui
-                .button(
-                    RichText::new(tr("Factory reset"))
+                .add_enabled(
+                    !state.recording_busy(),
+                    egui::Button::new(RichText::new(tr("Factory reset"))
                         .size(13.0_f32)
-                        .color(theme.text02),
+                        .color(theme.text02)),
                 )
+                .on_disabled_hover_text(tr("Stop recording before resetting the camera."))
                 .clicked()
             {
                 state.show_factory_reset_pop = true;
@@ -1850,15 +1853,7 @@ fn position_menu(ui: &mut Ui, presets: &mut PtzPresets, slot: usize, name: &str)
         presets.rename = Some((slot, name.to_owned()));
         presets.confirm_delete = None;
         ui.close();
-        let id = preset_name_id(slot);
-        ui.memory_mut(|memory| memory.request_focus(id));
-        let mut edit = egui::text_edit::TextEditState::default();
-        edit.cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(name.chars().count()),
-            )));
-        edit.store(ui.ctx(), id);
+        crate::workspace_controls::focus_name(ui, preset_name_id(slot), name);
     }
     if ui
         .add_enabled(presets.can_edit_slots(), egui::Button::new(tr("Delete")))
@@ -2060,7 +2055,10 @@ fn render_ptz_presets<T: UvcControlTransport>(
             if ui.button(tr("Delete preset")).clicked() {
                 action = Some((slot, PresetAction::Delete));
             }
-            if ui.button(tr("Cancel")).clicked() {
+            if ui.button(tr("Cancel")).clicked()
+                || (ui.is_enabled()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+            {
                 presets.confirm_delete = None;
             }
         });

@@ -105,7 +105,7 @@ pub mod xu1_selectors {
     /// `0x0a`: Extended Function Bitmask (`EnableExtendFuncWork` / `GetExtendFuncStatus` / `EnableVerticalScreen` / `EnableLowResolution`, 8 bytes: `u32 mask, u32 values`)
     pub const EXTEND_FUNC_BITMASK: u8 = 0x0a;
 
-    /// `0x0b`: Gimbal Relative Pan/Tilt (`SetPanTiltRelative` / `GetPanTiltRelative`, 4 bytes: `[pan_speed, pan_dir, tilt_speed, tilt_dir]`)
+    /// Simulated relative pan/tilt selector. The controller sends direction then speed for each axis.
     pub const PANTILT_RELATIVE_EXT: u8 = 0x0b;
 
     /// `0x0c`: Device Status Flags (`GetDeviceStatus`, 4 bytes: `u32` bitflags)

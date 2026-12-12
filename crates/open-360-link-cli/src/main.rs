@@ -163,19 +163,19 @@ pub enum PresetCommand {
 
     /// Recall a saved preset slot by index
     Recall {
-        #[arg(value_name = "INDEX")]
+        #[arg(value_name = "0..5")]
         index: u8,
     },
 
     /// Save current PTZ position to preset slot index
     Save {
-        #[arg(value_name = "INDEX")]
+        #[arg(value_name = "0..5")]
         index: u8,
     },
 
     /// Delete a saved preset slot by index
     Delete {
-        #[arg(value_name = "INDEX")]
+        #[arg(value_name = "0..5")]
         index: u8,
     },
 }
@@ -191,7 +191,7 @@ pub enum ModeCommand {
         mode: VideoModeArg,
         #[arg(long, allow_hyphen_values = true, value_name = "I16")]
         pitch: Option<i16>,
-        #[arg(long, value_name = "U16")]
+        #[arg(long, value_name = "100..400")]
         zoom: Option<u16>,
     },
 }
@@ -1104,6 +1104,11 @@ fn run(cli: Cli) -> Result<(), TransportError> {
                     tilt_speed,
                     tilt_dir,
                 } => {
+                    if pan_speed > 10 || tilt_speed > 10 {
+                        return Err(TransportError::InvalidArgument(
+                            "pan and tilt speed must be 0 to 10".into(),
+                        ));
+                    }
                     ctrl.set_pantilt_relative_ext(pan_speed, pan_dir, tilt_speed, tilt_dir)?;
                     let ack = ActionAck {
                         ok: true,
@@ -1303,6 +1308,7 @@ fn run(cli: Cli) -> Result<(), TransportError> {
                         aux.pitch = p;
                     }
                     if let Some(z) = zoom {
+                        open_360_link_protocol::controller::validate_zoom(z)?;
                         aux.zoom = z;
                     }
                     ctrl.set_video_mode(target_mode, &aux)?;
@@ -1617,6 +1623,9 @@ fn run(cli: Cli) -> Result<(), TransportError> {
                     hdr,
                     filter,
                 } => {
+                    ctrl.validate_image_settings(
+                        brightness, contrast, saturation, sharpness, wb_kelvin,
+                    )?;
                     if let Some(v) = brightness {
                         ctrl.set_brightness(v)?;
                     }

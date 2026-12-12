@@ -16,7 +16,6 @@ use open_360_link_protocol::{
 
 use crate::{
     framing,
-    presets::PresetAvailability,
     state::{ToolbarPopup, UiMode},
     theme::InsTheme,
     Insta360App,
@@ -131,10 +130,7 @@ impl Insta360App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let connected = !matches!(
-                            self.state.ptz_presets.availability,
-                            PresetAvailability::Disconnected
-                        );
+                        let connected = self.has_camera_controls();
                         ui.horizontal_wrapped(|ui| {
                             #[cfg(target_arch = "wasm32")]
                             let full_window_tip = tr("Return to the full controller (Esc)");
@@ -153,7 +149,23 @@ impl Insta360App {
                                 return;
                             }
                             #[cfg(not(target_arch = "wasm32"))]
-                            self.render_microphone_status(ui, theme);
+                            {
+                                self.render_microphone_status(ui, theme);
+                                if self.state.recording_busy() {
+                                    let action = if self.state.is_recording {
+                                        ui.label(egui::RichText::new(self.state.recording_timer())
+                                            .strong().color(theme.error));
+                                        tr("Stop recording")
+                                    } else {
+                                        tr("Cancel recording setup")
+                                    };
+                                    if ui.button(action).clicked() {
+                                        self.toggle_recording(ui.ctx());
+                                    }
+                                } else if self.video_engine.is_saving_recording() {
+                                    ui.label(tr("Saving recording…"));
+                                }
+                            }
                             if !connected {
                                 ui.label(tr("No camera connected"));
                                 return;
@@ -218,14 +230,6 @@ impl Insta360App {
                                 ToolbarPopup::PictureSetting => self.compact_image(ui),
                                 ToolbarPopup::MoreSetting => self.compact_more(ui),
                                 _ => {}
-                            }
-                        }
-                        if let Some((message, since, error)) = &self.state.toast_message {
-                            if since.elapsed() < Duration::from_secs(3) {
-                                ui.colored_label(
-                                    if *error { theme.error } else { theme.text02 },
-                                    message,
-                                );
                             }
                         }
                         let focus = ui.memory(|memory| memory.focused());
@@ -637,6 +641,7 @@ fn zoom_step(ui: &mut Ui, increase: bool, enabled: bool) -> Response {
 mod tests {
     use super::*;
     use crate::{
+        presets::PresetAvailability,
         state::CameraAppState,
         transport::{DeviceSelection, GuiTransport},
         video_engine::VideoPreviewEngine,
@@ -702,6 +707,30 @@ mod tests {
             .commands
             .iter()
             .any(|command| matches!(command, ViewportCommand::WindowLevel(_))));
+    }
+
+    #[test]
+    fn compact_recording_controls_remain_reachable_without_usb_controls() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        app.state.ui_mode = UiMode::Toolbar;
+        app.state.preparing_recording = true;
+        frame(&mut app, &ctx, COMPACT_MIN, None);
+        activate(&mut app, &ctx, COMPACT_MIN, "Cancel recording setup");
+        assert!(!app.state.preparing_recording);
+
+        app.state.is_recording = true;
+        for size in [COMPACT_SIZE, COMPACT_MIN] {
+            let output = frame(&mut app, &ctx, size, None);
+            for label in ["00:00", "Stop recording"] {
+                assert!(output.shapes.iter().any(|entry| {
+                    matches!(&entry.shape, egui::Shape::Text(text)
+                        if text.galley.text() == label
+                            && entry.clip_rect.contains_rect(text.visual_bounding_rect()))
+                }), "missing or clipped {label} at {size:?}");
+            }
+        }
     }
 
     #[test]

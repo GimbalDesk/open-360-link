@@ -143,7 +143,14 @@ impl Insta360App {
                         }
                     }
                     #[cfg(not(target_arch = "wasm32"))]
-                    if ui.button(tr("Refresh cameras")).clicked() {
+                    if ui
+                        .add_enabled(
+                            self.startup.can_start()
+                                && (!self.startup.is_pending() || self.startup.timed_out()),
+                            egui::Button::new(tr("Refresh cameras")),
+                        )
+                        .clicked()
+                    {
                         self.begin_discovery(ui.ctx());
                         ui.close();
                     }
@@ -224,6 +231,14 @@ impl Insta360App {
                 self.app_settings_footer(ui, theme);
                 self.camera_header(ui, theme);
                 ui.add_space(8.);
+                if !self.has_camera_controls()
+                    && !self.startup.is_pending()
+                    && !self.connected_cameras.is_empty()
+                    && !matches!(self.selected_device, DeviceSelection::Usb(_))
+                {
+                    ui.label(tr("The selected camera was disconnected."));
+                    return;
+                }
                 if !self.has_camera_controls()
                     && matches!(self.selected_device, DeviceSelection::Usb(_))
                 {
@@ -324,6 +339,9 @@ impl Insta360App {
                             if matches!(self.selected_device, DeviceSelection::Usb(_)) =>
                         {
                             (tr("Preview unavailable"), theme.text02)
+                        }
+                        CaptureStatus::Idle if !self.connected_cameras.is_empty() => {
+                            (tr("Select camera"), theme.text02)
                         }
                         CaptureStatus::Idle => (tr("Offline"), theme.text03),
                     };
@@ -579,6 +597,11 @@ impl Insta360App {
                         .to_owned(),
                     Some(tr("Refresh camera")),
                 ),
+                CaptureStatus::Idle if !self.connected_cameras.is_empty() => (
+                    tr("Choose a connected camera"),
+                    tr("Select a camera from the list on the right.").into(),
+                    None,
+                ),
                 CaptureStatus::Idle => (
                     tr("Connect your Insta360 Link"),
                     tr("Connect the camera by USB to see its preview and controls.").into(),
@@ -614,10 +637,17 @@ impl Insta360App {
                 }
                 if let Some(action) = action {
                     if ui.button(action).clicked() {
-                        if self.state.preview_open {
-                            self.begin_discovery(ui.ctx());
-                        } else {
+                        if !self.state.preview_open && connected {
                             self.toggle_preview(ui.ctx());
+                        } else {
+                            self.begin_discovery(ui.ctx());
+                        }
+                    }
+                } else if !connected && !self.startup.is_pending() {
+                    if let [camera] = self.connected_cameras.as_slice() {
+                        let label = tr_format!("Use {}", "Выбрать {}", camera.name);
+                        if ui.button(label).clicked() {
+                            self.select_camera(ui.ctx(), camera.clone());
                         }
                     }
                 }

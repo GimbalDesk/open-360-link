@@ -569,6 +569,7 @@ mod tests {
     #[test]
     fn refresh_lists_the_replacement_camera_without_binding_it_to_the_old_selection() {
         let ctx = Context::default();
+        crate::theme::configure(&ctx);
         let mut app = Insta360App::disconnected(CameraAppState::default());
         let old = MockCameraTransport::new(CameraModel::Link)
             .camera_info()
@@ -584,6 +585,10 @@ mod tests {
         });
         wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
         app.poll_discovery(&ctx);
+        let frame = paint(&mut app, &ctx, None);
+        assert!(has_text(&frame, "Choose a connected camera"));
+        assert!(has_text(&frame, &format!("Use {}", new.name)));
+        assert!(!has_text(&frame, "Connect your Insta360 Link"));
         assert_eq!(app.connected_cameras, vec![new]);
         assert!(matches!(app.selected_device, DeviceSelection::Simulate(_)));
         assert!(app.video_engine.active_capture_device().is_none());

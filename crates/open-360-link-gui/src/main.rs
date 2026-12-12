@@ -852,8 +852,11 @@ impl eframe::App for Insta360App {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
 
-            // Continuous repaint loop matching active capture framerate (16ms for 60fps, 33ms for 30fps)
-            if self.state.preview_open {
+            // Discovery wakes the UI itself. Only the capture worker needs frame polling.
+            if self.state.preview_open && matches!(
+                self.video_engine.capture_status(),
+                video_engine::CaptureStatus::Starting | video_engine::CaptureStatus::Live { .. }
+            ) {
                 let repaint_ms = if self.video_engine.capture_fps() >= 50 {
                     16
                 } else {
@@ -905,9 +908,12 @@ impl eframe::App for Insta360App {
 
         // 2b. Restore pre-DeskView / pre-Overhead PTZ angle once firmware finishes exiting mode
         if let Some((restore_at, pan_arc, tilt_arc)) = self.state.pending_ptz_restore {
-            if Instant::now() >= restore_at {
+            let now = Instant::now();
+            if now >= restore_at {
                 self.state.pending_ptz_restore = None;
                 let _ = self.controller.set_pantilt_absolute(pan_arc, tilt_arc);
+            } else {
+                ctx.request_repaint_after(restore_at - now);
             }
         }
 

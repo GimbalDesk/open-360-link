@@ -39,7 +39,8 @@ for tool in gui ctl server; do
   cp "$bin_dir/open-360-link-$tool$exe" "$STAGE_DIR/"
 done
 cp README.md "$STAGE_DIR/"
-mkdir -p "$STAGE_DIR/docs"
+mkdir -p "$STAGE_DIR/docs/images"
+cp docs/images/open-360-link.webp "$STAGE_DIR/docs/images/"
 cp docs/{development,recording,shortcuts,vendor-controls,vendor-shortcuts,PROTOCOL}.md "$STAGE_DIR/docs/"
 
 if [[ "$EXT" == zip ]]; then
@@ -59,6 +60,7 @@ else
   tar -xzf "$archive" -C "$stage/check"
 fi
 unpacked="$stage/check/$STAGE_NAME"
+cmp docs/images/open-360-link.webp "$unpacked/docs/images/open-360-link.webp"
 for guide in development recording shortcuts vendor-controls vendor-shortcuts PROTOCOL; do
   cmp "docs/$guide.md" "$unpacked/docs/$guide.md"
 done

@@ -16,14 +16,19 @@ Compatible with **Insta360 Link**, **Link 2**, **Link 2C**, **Link 2 Pro**, and 
 
 Use the **Downloads** table on the [latest release page](https://github.com/GimbalDesk/open-360-link/releases/latest) to pick the build for your computer.
 
-- **macOS** — Drag **Open 360 Link** to **Applications**, then launch it. If macOS blocks it on first launch, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445). Allow Camera access for preview and Microphone access to record sound.
-- **Windows and Linux** — Extract the download and run `open-360-link-gui.exe` on Windows or `./open-360-link-gui` on Linux. For live preview, install FFmpeg 5.1 or later and make sure `ffmpeg` is on your `PATH`. [Platform setup](docs/development.md#platform-notes)
+- **macOS** — Choose the file ending in `macos-arm64.dmg` for Apple Silicon or `macos-x86_64.dmg` for Intel. Open it, drag **Open 360 Link** to **Applications**, then launch it. If macOS blocks it on first launch, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445). Allow Camera access for preview and Microphone access to record sound.
+- **Windows** — Extract the `windows-x86_64.zip` file and run `open-360-link-gui.exe`. Allow desktop apps to use the camera in **Settings → Privacy & security → Camera**.
+- **Linux** — Extract the `linux-x86_64.tar.gz` or `linux-arm64.tar.gz` file for your processor. Run `./open-360-link-gui` from the extracted folder.
+
+On **Windows and Linux**, live preview requires [FFmpeg 5.1 or later](docs/development.md#platform-notes). Check that `ffmpeg -version` works in a new terminal, then restart Open 360 Link. On **macOS**, preview works without FFmpeg. [MP4 recording](docs/recording.md) requires FFmpeg on all three platforms.
 
 ## Getting started
 
-1. Plug in your camera by USB and select **Manual** below the preview.
-2. On motorized models, drag the preview to aim. Scroll over it to zoom. Use the format picker below the preview to change resolution, aspect ratio, or frame rate.
-3. If your meeting or streaming app needs the camera, click **Pause** next to the format picker to free the video stream. You can still use the camera controls.
+1. Connect the Link by USB. If you plugged it in after launch, click **Refresh cameras**. Choose your camera from the list on the right.
+2. Select **Manual** below the preview. On motorized models, drag the preview to aim. Scroll over it to zoom. Use the format picker to change resolution, aspect ratio, or frame rate.
+3. Before a call, click **Pause** next to the format picker to free the video stream. You can still use the camera controls. After the call, click **Resume preview**.
+
+If the preview says the camera is busy, stop video in the other app and click **Retry preview**.
 
 On supported cameras, the buttons below the preview also let you follow a person with **Tracking**, keep them in frame with **Auto frame**, show a whiteboard, or switch to **Desk view** or **Overhead** for a tabletop shot.
 
@@ -39,7 +44,7 @@ In **1.2.0 and later**, **Color → Reset sliders** restores the camera’s defa
 
 ## More you can do
 
-- **Capture video and stills.** The desktop app can save PNG screenshots and record MP4s in H.264 or H.265 (HEVC) with a microphone of your choice. [Recording setup and FFmpeg requirements](docs/recording.md)
+- **Capture video and stills.** Save PNG screenshots or record MP4s in H.264 or H.265 (HEVC) with a microphone of your choice. To find your files, go to **App settings → General → Capture folders** and click **Open folder** next to **Screenshots** or **Recordings**. [Recording setup and FFmpeg requirements](docs/recording.md)
 - **Keep controls handy during a call.** Switch to the compact toolbar or customize your keyboard shortcuts under **App settings → Controls**. [Keyboard shortcuts](docs/shortcuts.md)
 - **Tune the camera itself.** On supported models, the **Device** tab offers gesture controls, microphone modes, mirroring, and horizon leveling.
 - **Install with Homebrew.** The tap packages the Mac app and command-line tools together.

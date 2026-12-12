@@ -9,6 +9,7 @@ use axum::{
     Json, Router,
 };
 use open_360_link_protocol::{
+    controller::{validate_directions, validate_roll, validate_zoom},
     list_connected_cameras, AudioCaptureMode, CameraModel, CompositionStyle, DeviceCapabilities,
     DeviceInfo, DiscoveredCamera, ExtendFunction, FilterMode, ForbiddenAreaInfo, Gesture,
     GestureFunction, HostPtzInfo, Insta360CameraController, MockCameraTransport, NusbTransport,
@@ -333,6 +334,17 @@ pub fn apply_ptz<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &PtzRequest,
 ) -> Result<(), TransportError> {
+    // Check parameter ranges before moving the camera or disabling autofocus.
+    validate_directions(req.pan_dir.unwrap_or(0), req.tilt_dir.unwrap_or(0))?;
+    if let Some(zoom) = req.zoom {
+        validate_zoom(zoom)?;
+    }
+    if let Some(roll) = req.roll {
+        validate_roll(roll)?;
+    }
+    if let Some(focus) = req.focus {
+        ctrl.validate_focus(focus)?;
+    }
     if req.reset_gimbal {
         ctrl.reset_gimbal()?;
     }
@@ -367,11 +379,11 @@ pub fn apply_ptz<T: UvcControlTransport>(
     if let Some(roll) = req.roll {
         ctrl.set_roll(roll)?;
     }
-    if let Some(focus) = req.focus {
-        ctrl.set_focus(focus)?;
-    }
     if let Some(af) = req.auto_focus {
         ctrl.set_auto_focus(af)?;
+    }
+    if let Some(focus) = req.focus {
+        ctrl.set_focus(focus)?;
     }
     if req.reset_bias {
         ctrl.reset_composition_bias()?;
@@ -393,6 +405,7 @@ pub fn apply_mode<T: UvcControlTransport>(
         aux.pitch = p;
     }
     if let Some(z) = req.zoom {
+        validate_zoom(z)?;
         aux.zoom = z;
     }
     ctrl.set_video_mode(req.mode, &aux)
@@ -415,6 +428,13 @@ pub fn apply_image<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &ImageRequest,
 ) -> Result<(), TransportError> {
+    ctrl.validate_image_settings(
+        req.brightness,
+        req.contrast,
+        req.saturation,
+        req.sharpness,
+        req.wb_kelvin,
+    )?;
     if let Some(b) = req.brightness {
         ctrl.set_brightness(b)?;
     }
@@ -547,7 +567,9 @@ impl From<TransportError> for CommandError {
 impl CommandError {
     fn status(&self) -> StatusCode {
         match self {
-            Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
+            Self::InvalidRequest(_) | Self::Transport(TransportError::InvalidArgument(_)) => {
+                StatusCode::BAD_REQUEST
+            }
             Self::Transport(TransportError::DeviceNotFound) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Transport(TransportError::MissingUnit(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Transport(_) => StatusCode::BAD_GATEWAY,

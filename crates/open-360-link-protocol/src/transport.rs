@@ -17,6 +17,8 @@ use linux_device::LinuxUsbDevice;
 
 #[derive(Debug, Error)]
 pub enum TransportError {
+    #[error("{0}")]
+    InvalidArgument(String),
     #[error("USB error: {0}")]
     Usb(String),
     #[error("camera not found")]

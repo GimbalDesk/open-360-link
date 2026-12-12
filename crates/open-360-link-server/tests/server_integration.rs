@@ -157,6 +157,58 @@ async fn remote_updates_image_tracking_audio_and_privacy() {
 }
 
 #[tokio::test]
+async fn invalid_settings_leave_the_previous_shot_intact() {
+    let app = remote();
+    post(&app, "/api/ptz", json!({"pan_arcsec": 36000, "zoom": 400})).await;
+    post(&app, "/api/preset", json!({"action": "save", "index": 5})).await;
+    let original = state(&app).await;
+    for (path, command, field) in [
+        ("/api/ptz", json!({"pan_arcsec": 0, "zoom": 401}), "zoom"),
+        (
+            "/api/ptz",
+            json!({"reset_gimbal": true, "tilt_dir": -2}),
+            "direction",
+        ),
+        ("/api/ptz", json!({"zoom": 100, "roll": 1801}), "roll"),
+        (
+            "/api/ptz",
+            json!({"auto_focus": false, "focus": 101}),
+            "focus",
+        ),
+        ("/api/mode", json!({"mode": "DeskView", "zoom": 99}), "zoom"),
+        (
+            "/api/preset",
+            json!({"action": "recall", "index": 6}),
+            "preset",
+        ),
+        (
+            "/api/image",
+            json!({"contrast": 70, "sharpness": 101}),
+            "sharpness",
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(command.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{command}");
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let reply: Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            reply["error"].as_str().unwrap().contains(field),
+            "{command}"
+        );
+        assert_eq!(reply["state"], original, "{command}");
+    }
+}
+
+#[tokio::test]
 async fn remote_reports_unsupported_control_with_current_state() {
     let app = build_router(new_mock_state(CameraModel::Link));
     let response = app

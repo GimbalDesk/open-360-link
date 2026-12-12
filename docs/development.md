@@ -220,13 +220,17 @@ Download size is the installer file length. Installed size is the sum of regular
 
 | Mac build | Installed app | Desktop installer | Archive used by Homebrew |
 | --- | ---: | ---: | ---: |
+| 1.2.0 Apple Silicon | 9.80 MiB | 4.36 MiB | 7.48 MiB |
+| 1.2.0 Intel | 10.77 MiB | 5.81 MiB | 7.96 MiB |
 | 1.1.0 Apple Silicon | 9.80 MiB | 4.35 MiB | 7.47 MiB |
 | 1.1.0 Intel | 10.76 MiB | 5.80 MiB | 7.95 MiB |
 | 1.0.0 Apple Silicon | 10.14 MiB | 5.13 MiB | 8.85 MiB |
 | 1.0.0 Intel | 10.32 MiB | 5.28 MiB | 8.98 MiB |
 | Insta360 Link Controller 2.2.5 build 25 | 1,191.29 MiB | 736.73 MiB | — |
 
-The 1.1.0 figures come from locally packaged release builds. The 1.0.0 figures come from published downloads checked against GitHub’s SHA-256 digests. Both GimbalDesk versions were measured by mounting each DMG and inspecting the app. The Homebrew archive includes the CLI and server. Dependencies installed separately are outside these figures. [1.1.0 build source](https://github.com/GimbalDesk/open-360-link/commit/5f8fec9fa2ae2d444e3e72f7a500c6302c2d9921) · [1.0.0 release](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.0.0) · [Official installer](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg)
+The 1.2.0 download sizes come from the [published release](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.2.0). The installed sizes come from the [app bundle measurements](../README.md#package-and-app-sizes-v120). The Homebrew archive includes the CLI and server. The figures exclude separately installed dependencies.
+
+For [1.1.0](https://github.com/GimbalDesk/open-360-link/commit/5f8fec9fa2ae2d444e3e72f7a500c6302c2d9921), we inspected locally packaged release builds. For [1.0.0](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.0.0), we checked the published downloads against GitHub’s SHA-256 digests. We mounted each DMG for those two versions to measure its app. [Official installer](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg)
 
 ## Protocol Documentation
 

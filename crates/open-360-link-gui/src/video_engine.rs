@@ -38,6 +38,15 @@ fn ffmpeg_command() -> Command {
             return Command::new(ffmpeg);
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        let mut command = Command::new("ffmpeg");
+        command.creation_flags(CREATE_NO_WINDOW.0);
+        command
+    }
+    #[cfg(not(windows))]
     Command::new("ffmpeg")
 }
 

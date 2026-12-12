@@ -220,6 +220,8 @@ Download size is the installer file length. Installed size is the sum of regular
 
 | Mac build | Installed app | Desktop installer | Archive used by Homebrew |
 | --- | ---: | ---: | ---: |
+| Preview `5632158` Apple Silicon | 9.80 MiB | 4.36 MiB | 7.57 MiB |
+| Preview `5632158` Intel | 10.77 MiB | 5.81 MiB | 8.06 MiB |
 | 1.2.0 Apple Silicon | 9.80 MiB | 4.36 MiB | 7.48 MiB |
 | 1.2.0 Intel | 10.77 MiB | 5.81 MiB | 7.96 MiB |
 | 1.1.0 Apple Silicon | 9.80 MiB | 4.35 MiB | 7.47 MiB |
@@ -228,7 +230,9 @@ Download size is the installer file length. Installed size is the sum of regular
 | 1.0.0 Intel | 10.32 MiB | 5.28 MiB | 8.98 MiB |
 | Insta360 Link Controller 2.2.5 build 25 | 1,191.29 MiB | 736.73 MiB | — |
 
-The 1.2.0 download sizes come from the [published release](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.2.0). The installed sizes come from the [app bundle measurements](../README.md#package-and-app-sizes-v120). The Homebrew archive includes the CLI and server. The figures exclude separately installed dependencies.
+The [preview](https://github.com/GimbalDesk/open-360-link/commit/5632158acec8d5d31624181471daecaa5cb1b5bd) uses locally packaged release builds for both architectures. The archives include the GUI, CLI, server and documentation, now with the setup screenshot. The screenshot is outside the app bundle and DMG.
+
+For [1.2.0](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.2.0), we verified all seven downloads against the release checksum manifest, mounted both Mac installers and measured the apps inside. The [full platform comparison](../README.md#package-and-app-sizes-v120) excludes separately installed dependencies.
 
 For [1.1.0](https://github.com/GimbalDesk/open-360-link/commit/5f8fec9fa2ae2d444e3e72f7a500c6302c2d9921), we inspected locally packaged release builds. For [1.0.0](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.0.0), we checked the published downloads against GitHub’s SHA-256 digests. We mounted each DMG for those two versions to measure its app. [Official installer](https://wassets.insta360.com/common/5691fa4c032d4c15bbaa33dee8188008/Insta360LinkController_2.2.5%28build25%29.pkg)
 

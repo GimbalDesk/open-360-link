@@ -70,7 +70,7 @@ In **1.2.0 and later**, **Color → Reset sliders** restores the camera’s defa
 | Linux (x86-64) | **9.58 MiB** (`.tar.gz`) | **15.85 MiB** (`open-360-link-gui`) |
 | Linux (ARM64) | **8.88 MiB** (`.tar.gz`) | **13.59 MiB** (`open-360-link-gui`) |
 
-The download column is the size of the file you download. The app column counts the Mac app bundle or the Windows/Linux GUI executable after extraction. Windows and Linux downloads also include the CLI, server, and docs. Sizes exclude separately installed dependencies such as FFmpeg. [1.2.0 release assets](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.2.0)
+The app column counts the Mac app bundle or the Windows/Linux GUI executable after extraction. Windows and Linux downloads also include the CLI, server, and docs. Sizes exclude separately installed dependencies such as FFmpeg. [1.2.0 release assets](https://github.com/GimbalDesk/open-360-link/releases/tag/v1.2.0) · [Mac preview and Homebrew archive sizes](docs/development.md#macos-package-size)
 
 ### How it compares on Mac
 

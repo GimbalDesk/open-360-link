@@ -86,7 +86,7 @@ To test the staged demo and the embedded remote with Node.js 22+ and Google Chro
 
 ```sh
 bash scripts/ci/build-pages.sh
-npm install --prefix dist/test --no-save playwright-core@1.66.0
+npm install --prefix dist/test --no-save --ignore-scripts playwright-core@1.66.0
 NODE_PATH=dist/test/node_modules node --test scripts/ci/test-pages.cjs
 ```
 

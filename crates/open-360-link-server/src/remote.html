@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Insta360 Link Controller</title>
+  <title>Open 360 Link Remote</title>
   <style>
     :root {
       --bg: #0d1117;
@@ -19,7 +19,7 @@
       --radius: 8px;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    body { background: var(--bg); color: var(--text); padding: 1.5rem; min-height: 100vh; }
+    body { background: var(--bg); color: var(--text); padding: 1.5rem; min-height: 100vh; max-width: 1280px; margin: auto; }
     header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 1.5rem; border-bottom: 1px solid var(--card-border); margin-bottom: 1.5rem; }
     .title-box h1 { font-size: 1.4rem; color: var(--text-bright); display: flex; align-items: center; gap: 0.5rem; }
     .badge { font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 999px; background: rgba(0,194,255,0.15); color: var(--accent); border: 1px solid var(--accent); }
@@ -27,8 +27,9 @@
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #da3633; transition: background 0.3s; }
     .dot.online { background: #2ea043; box-shadow: 0 0 8px #2ea043; }
     [hidden] { display: none !important; }
-    #command-error { margin-bottom: 1rem; color: #ffaba8; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.5rem; }
+    header, .title-box h1 { flex-wrap: wrap; gap: .75rem; overflow-wrap: anywhere; }
+    #command-error { position: sticky; top: .5rem; z-index: 1; background: var(--card); padding: .8rem; margin-bottom: 1rem; color: #ffaba8; overflow-wrap: anywhere; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 1.25rem; }
     .card { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius); padding: 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
     .card h2 { font-size: 1.05rem; color: var(--text-bright); border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 0.5rem; display: flex; justify-content: space-between; align-items: center; }
     .form-group { display: flex; flex-direction: column; gap: 0.35rem; }
@@ -38,7 +39,9 @@
     select, input[type=number] { background: #21262d; border: 1px solid var(--card-border); color: var(--text-bright); padding: 0.45rem; border-radius: 6px; font-size: 0.85rem; width: 100%; }
     .btn-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
     button { background: #21262d; border: 1px solid var(--card-border); color: var(--text-bright); padding: 0.5rem 0.85rem; border-radius: 6px; font-size: 0.85rem; cursor: pointer; transition: all 0.15s; font-weight: 500; }
-    button:hover { background: #30363d; border-color: #8b949e; }
+    button:where(:enabled):hover { background: #30363d; border-color: #8b949e; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    :focus-visible, .switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 3px; }
     button.active, button.primary { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
     button.primary:hover { background: var(--accent-hover); }
     button.danger { background: rgba(218,54,51,0.2); border-color: var(--danger); color: #ff7b72; }
@@ -47,18 +50,29 @@
     .dpad-row { display: flex; gap: 0.4rem; }
     .dpad-btn { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; font-size: 1.1rem; padding: 0; }
     .toggle-row { display: flex; justify-content: space-between; align-items: center; padding: 0.3rem 0; }
-    .toggle-row span { font-size: 0.85rem; }
-    .switch { position: relative; display: inline-block; width: 38px; height: 22px; }
+    [data-pan] { touch-action: none; user-select: none; -webkit-user-select: none; }
+    #motion-hint { color: var(--muted); font-size: .8rem; text-align: center; }
+    .toggle-row label { font-size: .85rem; cursor: pointer; }
+    .switch { position: relative; display: inline-block; flex: 0 0 38px; height: 22px; }
     .switch input { opacity: 0; width: 0; height: 0; }
     .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background: #30363d; transition: .2s; border-radius: 22px; }
     .slider:before { position: absolute; content: ""; height: 16px; width: 16px; left: 3px; bottom: 3px; background: white; transition: .2s; border-radius: 50%; }
     input:checked + .slider { background: var(--accent); }
     input:checked + .slider:before { transform: translateX(16px); background: #000; }
-    .presets-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; }
+    .presets-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem; }
     .preset-box { border: 1px solid var(--card-border); background: #21262d; border-radius: 6px; padding: 0.5rem; text-align: center; }
     .preset-box span { font-size: 0.75rem; color: var(--muted); display: block; margin-bottom: 0.3rem; }
     .preset-box .preset-btns { display: flex; gap: 0.25rem; justify-content: center; }
-    .preset-box button { font-size: 0.7rem; padding: 0.2rem 0.4rem; }
+    .preset-box button { flex: 1; padding: .55rem .2rem; font-size: .8rem; }
+    .preset-box.current { border-color: var(--accent); }
+    .preset-box.current span { color: var(--accent); }
+    @media (max-width: 520px) {
+      body { padding: .75rem; }
+      .grid { gap: .75rem; }
+      .card { padding: .9rem; }
+      header { margin-bottom: .75rem; padding-bottom: .75rem; }
+      button, select, input[type=range], .toggle-row { min-height: 44px; }
+    }
   </style>
 </head>
 <body>
@@ -67,39 +81,40 @@
       <h1>Insta360 Link Remote <span class="badge" id="cam-model">Loading...</span></h1>
       <div style="font-size: 0.8rem; color: var(--muted); margin-top: 0.25rem;" id="cam-details">Connecting to hardware...</div>
     </div>
-    <div class="status-pill">
+    <div class="status-pill" role="status">
       <span class="dot" id="ws-dot"></span>
-      <span id="ws-status">Connecting WS</span>
+      <span id="ws-status">Connecting…</span>
     </div>
   </header>
   <p id="command-error" role="alert" hidden></p>
 
-  <div class="grid">
+  <div class="grid" inert>
     <!-- PTZ Controls -->
     <div class="card">
-      <h2>Gimbal & PTZ <span>🎮</span></h2>
+      <h2>Framing and focus</h2>
       <div class="dpad-container" data-capability="has_physical_gimbal" hidden>
-        <button class="dpad-btn" onmousedown="startMove(0,1)" onmouseup="stopMove()" title="Tilt Up">▲</button>
+        <button class="dpad-btn" data-pan="0" data-tilt="1" title="Tilt Up" aria-label="Tilt Up" disabled>▲</button>
         <div class="dpad-row">
-          <button class="dpad-btn" onmousedown="startMove(-1,0)" onmouseup="stopMove()" title="Pan Left">◀</button>
-          <button class="dpad-btn" onclick="sendPtz({reset_gimbal: true})" title="Home Gimbal">⌂</button>
-          <button class="dpad-btn" onmousedown="startMove(1,0)" onmouseup="stopMove()" title="Pan Right">▶</button>
+          <button class="dpad-btn" data-pan="-1" data-tilt="0" title="Pan Left" aria-label="Pan Left" disabled>◀</button>
+          <button class="dpad-btn" onclick="sendPtz({reset_gimbal: true})" title="Reset view" aria-label="Reset view">⌂</button>
+          <button class="dpad-btn" data-pan="1" data-tilt="0" title="Pan Right" aria-label="Pan Right" disabled>▶</button>
         </div>
-        <button class="dpad-btn" onmousedown="startMove(0,-1)" onmouseup="stopMove()" title="Tilt Down">▼</button>
+        <button class="dpad-btn" data-pan="0" data-tilt="-1" title="Tilt Down" aria-label="Tilt Down" disabled>▼</button>
+        <p id="motion-hint">Waiting for the live connection…</p>
       </div>
 
       <div class="form-group">
-        <label>Zoom <span class="val" id="val-zoom">100%</span></label>
+        <label for="zoom">Zoom <span class="val" id="val-zoom">100%</span></label>
         <input type="range" id="zoom" min="100" max="400" value="100" oninput="updateLabel('val-zoom', this.value+'%')" onchange="sendPtz({zoom: parseInt(this.value)})">
       </div>
 
       <div class="form-group" data-capability="support_roll_adjustment" hidden>
-        <label>Roll Angle <span class="val" id="val-roll">0°</span></label>
+        <label for="roll">Roll Angle <span class="val" id="val-roll">0°</span></label>
         <input type="range" id="roll" min="-1800" max="1800" value="0" oninput="updateLabel('val-roll', (this.value/10)+'°')" onchange="sendPtz({roll: parseInt(this.value)})">
       </div>
 
       <div class="toggle-row">
-        <span>Auto Focus</span>
+        <label for="af-toggle">Auto Focus</label>
         <label class="switch">
           <input type="checkbox" id="af-toggle" onchange="sendPtz({auto_focus: this.checked})">
           <span class="slider"></span>
@@ -107,14 +122,14 @@
       </div>
 
       <div class="form-group">
-        <label>Manual Focus <span class="val" id="val-focus">50</span></label>
+        <label for="focus">Manual Focus <span class="val" id="val-focus">50</span></label>
         <input type="range" id="focus" min="0" max="100" value="50" oninput="updateLabel('val-focus', this.value)" onchange="sendPtz({focus: parseInt(this.value), auto_focus: false})">
       </div>
     </div>
 
     <!-- Video Modes & Presets -->
     <div class="card">
-      <h2>Video Mode & Presets <span>📐</span></h2>
+      <h2>Modes and presets</h2>
       <div class="form-group">
         <label>Active Video Mode</label>
         <div class="btn-row" id="mode-buttons">
@@ -130,20 +145,13 @@
 
       <div class="form-group" style="margin-top: 0.5rem;" data-capability="has_physical_gimbal" data-exclude-model="Link" hidden>
         <label>Preset Positions</label>
-        <div class="presets-grid">
-          <div class="preset-box" id="pbox-0"><span>Slot 0</span><div class="preset-btns"><button onclick="sendPreset('recall', 0)">Recall</button><button onclick="sendPreset('save', 0)">Save</button></div></div>
-          <div class="preset-box" id="pbox-1"><span>Slot 1</span><div class="preset-btns"><button onclick="sendPreset('recall', 1)">Recall</button><button onclick="sendPreset('save', 1)">Save</button></div></div>
-          <div class="preset-box" id="pbox-2"><span>Slot 2</span><div class="preset-btns"><button onclick="sendPreset('recall', 2)">Recall</button><button onclick="sendPreset('save', 2)">Save</button></div></div>
-          <div class="preset-box" id="pbox-3"><span>Slot 3</span><div class="preset-btns"><button onclick="sendPreset('recall', 3)">Recall</button><button onclick="sendPreset('save', 3)">Save</button></div></div>
-          <div class="preset-box" id="pbox-4"><span>Slot 4</span><div class="preset-btns"><button onclick="sendPreset('recall', 4)">Recall</button><button onclick="sendPreset('save', 4)">Save</button></div></div>
-          <div class="preset-box" id="pbox-5"><span>Slot 5</span><div class="preset-btns"><button onclick="sendPreset('recall', 5)">Recall</button><button onclick="sendPreset('save', 5)">Save</button></div></div>
-        </div>
+        <div class="presets-grid"></div>
       </div>
     </div>
 
-    <!-- AI Tracking & Gestures -->
+    <!-- Tracking and gestures -->
     <div class="card">
-      <h2>AI Tracking & Gestures <span>🖐️</span></h2>
+      <h2>Tracking and gestures</h2>
       <div class="form-group" data-capability="support_track_speed" hidden>
         <label>Tracking Speed</label>
         <div class="btn-row">
@@ -163,7 +171,7 @@
       </div>
 
       <div class="toggle-row">
-        <span>Master Gesture Recognition</span>
+        <label for="all-gestures">Master Gesture Recognition</label>
         <label class="switch">
           <input type="checkbox" id="all-gestures" onchange="sendTracking({all_gestures: this.checked})">
           <span class="slider"></span>
@@ -184,9 +192,9 @@
 
     <!-- Image & Exposure -->
     <div class="card">
-      <h2>Image & Color <span>🎨</span></h2>
+      <h2>Image and color</h2>
       <div class="toggle-row">
-        <span>Auto Exposure</span>
+        <label for="ae-toggle">Auto Exposure</label>
         <label class="switch">
           <input type="checkbox" id="ae-toggle" onchange="sendImage({auto_exposure: this.checked})">
           <span class="slider"></span>
@@ -194,17 +202,17 @@
       </div>
 
       <div class="form-group">
-        <label>ISO Sensitivity <span class="val" id="val-iso">100</span></label>
+        <label for="iso">ISO Sensitivity <span class="val" id="val-iso">100</span></label>
         <input type="range" id="iso" min="100" max="3200" step="50" value="100" oninput="updateLabel('val-iso', this.value)" onchange="sendImage({iso: parseInt(this.value), auto_exposure: false})">
       </div>
 
       <div class="form-group">
-        <label>EV Compensation <span class="val" id="val-ev">0.0</span></label>
+        <label for="ev">EV Compensation <span class="val" id="val-ev">0.0</span></label>
         <input type="range" id="ev" min="-30" max="30" value="0" oninput="updateLabel('val-ev', (this.value/10).toFixed(1))" onchange="sendImage({ev_compensation: parseFloat(this.value)/10})">
       </div>
 
       <div class="toggle-row">
-        <span>Auto White Balance</span>
+        <label for="awb-toggle">Auto White Balance</label>
         <label class="switch">
           <input type="checkbox" id="awb-toggle" onchange="sendImage({wb_auto: this.checked})">
           <span class="slider"></span>
@@ -212,22 +220,22 @@
       </div>
 
       <div class="form-group">
-        <label>Color Temp <span class="val" id="val-wb">5000K</span></label>
+        <label for="wb">Color Temp <span class="val" id="val-wb">5000K</span></label>
         <input type="range" id="wb" min="2000" max="10000" step="100" value="5000" oninput="updateLabel('val-wb', this.value+'K')" onchange="sendImage({wb_kelvin: parseInt(this.value), wb_auto: false})">
       </div>
 
       <div class="form-group">
-        <label>Brightness <span class="val" id="val-bright">50</span></label>
+        <label for="bright">Brightness <span class="val" id="val-bright">50</span></label>
         <input type="range" id="bright" min="0" max="100" value="50" oninput="updateLabel('val-bright', this.value)" onchange="sendImage({brightness: parseInt(this.value)})">
       </div>
 
       <div class="form-group">
-        <label>Contrast <span class="val" id="val-contrast">50</span></label>
+        <label for="contrast">Contrast <span class="val" id="val-contrast">50</span></label>
         <input type="range" id="contrast" min="0" max="100" value="50" oninput="updateLabel('val-contrast', this.value)" onchange="sendImage({contrast: parseInt(this.value)})">
       </div>
 
       <div class="form-group" data-hardware-filter hidden>
-        <label>Hardware Color Filter</label>
+        <label for="filter-mode">Hardware Color Filter</label>
         <select id="filter-mode" onchange="sendImage({filter_mode: this.value})">
           <option value="None">None (Natural)</option>
           <option value="Style1">Style 1</option>
@@ -242,11 +250,11 @@
       </div>
     </div>
 
-    <!-- Audio & System -->
+    <!-- Audio and device -->
     <div class="card">
-      <h2>Audio & System <span>⚙️</span></h2>
+      <h2>Audio and device</h2>
       <div class="form-group" data-capability="support_audio_capture_mode" hidden>
-        <label>Microphone Capture Mode</label>
+        <label for="audio-mode">Microphone Capture Mode</label>
         <select id="audio-mode" onchange="sendAudio({audio_mode: this.value})">
           <option value="VoiceFocus">Voice Focus (Directional)</option>
           <option value="VoiceSuppression">Noise Suppression (Wide)</option>
@@ -257,7 +265,7 @@
       </div>
 
       <div class="toggle-row" data-capability="support_ai_denoise" hidden>
-        <span>AI Microphone Denoise</span>
+        <label for="denoise-toggle">AI Microphone Denoise</label>
         <label class="switch">
           <input type="checkbox" id="denoise-toggle" onchange="sendAudio({audio_denoise: this.checked})">
           <span class="slider"></span>
@@ -265,7 +273,7 @@
       </div>
 
       <div class="form-group">
-        <label>Anti-Flicker Power Line Frequency</label>
+        <label for="power-line">Anti-Flicker Power Line Frequency</label>
         <select id="power-line" onchange="sendSystem({power_line_frequency: this.value})">
           <option value="Disabled">Disabled</option>
           <option value="Hz50">50 Hz</option>
@@ -275,7 +283,7 @@
       </div>
 
       <div class="toggle-row" data-capability="support_privacy_mode" hidden>
-        <span>Privacy Sleep Mode</span>
+        <label for="privacy-toggle">Privacy Sleep Mode</label>
         <label class="switch">
           <input type="checkbox" id="privacy-toggle" onchange="sendSystem({privacy_mode: this.checked})">
           <span class="slider"></span>
@@ -283,7 +291,7 @@
       </div>
 
       <div class="toggle-row" data-capability="support_horizontal_correction" hidden>
-        <span>Horizontal Level Correction</span>
+        <label for="horiz-toggle">Horizontal Level Correction</label>
         <label class="switch">
           <input type="checkbox" id="horiz-toggle" onchange="sendSystem({horizontal_correction: this.checked})">
           <span class="slider"></span>
@@ -291,7 +299,7 @@
       </div>
 
       <div style="margin-top: 1rem;">
-        <button class="danger" style="width: 100%;" onclick="if(confirm('Restore camera factory defaults?')) sendSystem({factory_reset: true})">Factory Reset Defaults</button>
+        <button class="danger" style="width: 100%;" onclick="if(confirm('Reset camera settings to their factory defaults? This cannot be undone.')) sendSystem({factory_reset: true})">Restore factory settings</button>
       </div>
     </div>
   </div>
@@ -306,13 +314,15 @@
       ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
+        setMotionAvailable(true);
         document.getElementById('ws-dot').className = 'dot online';
-        document.getElementById('ws-status').textContent = 'Live (WS)';
+        document.getElementById('ws-status').textContent = 'Connected';
       };
 
       ws.onclose = () => {
+        setMotionAvailable(false);
         document.getElementById('ws-dot').className = 'dot';
-        document.getElementById('ws-status').textContent = 'Reconnecting...';
+        document.getElementById('ws-status').textContent = 'Reconnecting…';
         setTimeout(connectWs, 2000);
       };
 
@@ -332,8 +342,8 @@
     }
 
     function renderReply(reply) {
+      showError(reply.error || '');
       if (reply.error) {
-        showError(reply.error);
         renderSnapshot(reply.state);
       } else {
         renderSnapshot(reply);
@@ -374,12 +384,87 @@
       document.getElementById(id).textContent = text;
     }
 
-    function startMove(dirX, dirY) {
-      stopMove();
-      sendPtz({ pan_speed: dirX !== 0 ? 12 : 0, pan_dir: dirX, tilt_speed: dirY !== 0 ? 12 : 0, tilt_dir: dirY });
+    // Keep press and release on the same ordered connection. Independent
+    // HTTP requests could deliver a stop before the movement it belongs to.
+    let held = null;
+    const arrows = document.querySelectorAll('[data-pan]');
+    function setMotionAvailable(available) {
+      if (!available) stopMove();
+      for (const button of arrows) button.disabled = !available;
+      updateLabel('motion-hint', available
+        ? 'Hold an arrow to move. Release to stop.'
+        : 'Movement paused until the remote reconnects.');
+    }
+    function startMove(button, input) {
+      if (held || ws.readyState !== WebSocket.OPEN) return;
+      held = { button, input };
+      button.classList.add('active');
+      const pan = Number(button.dataset.pan);
+      const tilt = Number(button.dataset.tilt);
+      sendPtz({ pan_speed: pan ? 7 : 0, pan_dir: pan, tilt_speed: tilt ? 7 : 0, tilt_dir: tilt });
     }
     function stopMove() {
-      sendPtz({ stop: true });
+      if (!held) return;
+      held.button.classList.remove('active');
+      held = null;
+      if (ws.readyState === WebSocket.OPEN) sendPtz({ stop: true });
+    }
+    for (const button of arrows) {
+      button.addEventListener('pointerdown', event => {
+        if (held || event.button !== 0 || !event.isPrimary) return;
+        button.setPointerCapture(event.pointerId);
+        startMove(button, event.pointerId);
+      });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        button.addEventListener(type, event => {
+          if (held?.input === event.pointerId) stopMove();
+        });
+      }
+      button.addEventListener('keydown', event => {
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        event.preventDefault();
+        if (!event.repeat) startMove(button, event.key);
+      });
+      button.addEventListener('keyup', event => {
+        if (held?.input === event.key) stopMove();
+      });
+      button.addEventListener('blur', () => {
+        if (held?.button === button) stopMove();
+      });
+    }
+    window.addEventListener('blur', stopMove);
+    window.addEventListener('pagehide', stopMove);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopMove(); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') stopMove(); });
+
+    const presets = document.querySelector('.presets-grid');
+    function renderPresets(flags) {
+      const count = Math.min(flags.max_slots || 6, 6);
+      if (presets.children.length !== count) {
+        presets.replaceChildren();
+        for (let index = 0; index < count; index++) {
+          const box = document.createElement('div');
+          box.className = 'preset-box';
+          box.innerHTML = '<span></span><div class="preset-btns"><button>Recall</button><button>Save</button></div>';
+          const [recall, save] = box.querySelectorAll('button');
+          recall.setAttribute('aria-label', `Recall slot ${index}`);
+          save.setAttribute('aria-label', `Save slot ${index}`);
+          recall.onclick = () => sendPreset('recall', index);
+          save.onclick = () => {
+            if (recall.disabled || confirm(`Replace the position in slot ${index}?`)) sendPreset('save', index);
+          };
+          presets.append(box);
+        }
+      }
+      Array.from(presets.children).forEach((box, index) => {
+        const saved = Boolean(flags.slot_mask & (1 << index));
+        const current = saved && flags.current_slot === index;
+        const known = flags.max_slots > 0 || flags.slot_mask !== 0;
+        const status = current ? 'Current' : saved ? 'Saved' : known ? 'Empty' : 'Unknown';
+        box.querySelector('span').textContent = `Slot ${index} · ${status}`;
+        box.classList.toggle('current', current);
+        box.querySelector('button').disabled = known && !saved;
+      });
     }
 
     function toggleGesture(name) {
@@ -389,8 +474,15 @@
       sendTracking({ gesture: [name, !cur] });
     }
 
+    function setPressed(button, pressed) {
+      if (!button) return;
+      button.classList.toggle('active', pressed);
+      button.setAttribute('aria-pressed', pressed);
+    }
+
     function renderSnapshot(s) {
       stateCache = s;
+      document.querySelector('.grid').inert = false;
       const model = typeof s.model === 'string' ? s.model : Object.keys(s.model)[0];
       document.getElementById('cam-model').textContent = model;
       document.querySelectorAll('[data-capability], [data-model], [data-exclude-model], [data-hardware-filter]').forEach(element => {
@@ -438,21 +530,19 @@
       document.getElementById('privacy-toggle').checked = s.privacy_mode;
       document.getElementById('horiz-toggle').checked = s.horizontal_correction;
 
-      // Mode buttons
+      renderPresets(s.preset_flags);
       document.querySelectorAll('[data-mode]').forEach(button => {
-        button.classList.toggle('active', button.dataset.mode === s.video_mode);
+        setPressed(button, button.dataset.mode === s.video_mode);
       });
 
       // Tracking speed
       ['Slow', 'Normal', 'Fast'].forEach(spd => {
-        const el = document.getElementById('spd-' + spd);
-        if (el) el.className = (s.track_speed === spd) ? 'active' : '';
+        setPressed(document.getElementById('spd-' + spd), s.track_speed === spd);
       });
 
       // Composition
       ['Head', 'HalfBody', 'WholeBody'].forEach(c => {
-        const el = document.getElementById('comp-' + c);
-        if (el) el.className = (s.composition_style === c) ? 'active' : '';
+        setPressed(document.getElementById('comp-' + c), s.composition_style === c);
       });
 
       // Gestures
@@ -460,8 +550,7 @@
       document.getElementById('all-gestures').checked = allG ? allG[1] : true;
 
       s.gestures.forEach(([name, en]) => {
-        const btn = document.getElementById('g-' + name);
-        if (btn) btn.className = en ? 'active' : '';
+        setPressed(document.getElementById('g-' + name), en);
       });
     }
 
@@ -469,8 +558,8 @@
     connectWs();
     fetch('/api/state')
       .then(r => r.json())
-      .then(renderSnapshot)
-      .catch(error => showError(`Could not read camera state: ${error.message}`));
+      .then(snapshot => { if (!stateCache) renderSnapshot(snapshot); })
+      .catch(error => { if (!stateCache) showError(`Could not read camera state: ${error.message}`); });
   </script>
 </body>
 </html>

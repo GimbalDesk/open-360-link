@@ -82,7 +82,7 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory dist/pages
 
 Open [localhost:4173](http://127.0.0.1:4173).
 
-To test the staged demo with Node.js 22+ and Google Chrome, run these commands from the project root. The tests use isolated browser profiles and intercept requests locally. They do not need a running server or camera.
+To test the staged demo and the embedded remote with Node.js 22+ and Google Chrome, run these commands from the project root. The tests use isolated browser profiles and intercept requests locally. They do not need a running server or camera.
 
 ```sh
 bash scripts/ci/build-pages.sh
@@ -166,7 +166,11 @@ Start the daemon on `127.0.0.1:9360`, adding `--mock link2` if no physical camer
 cargo run -p open-360-link-server -- --bind 127.0.0.1:9360 --mock link2
 ```
 
-Example REST API requests.
+Open [the remote](http://127.0.0.1:9360/) in a browser on the same computer. Hold an arrow with the mouse, touch, Space or Enter. Release it or press Escape to stop. The arrows require a live WebSocket connection. If that connection drops, the server stops the movement when it detects the disconnect. Other controls can still use HTTP.
+
+Use zoom values from 100 to 400 (1× to 4×) and hardware preset indices from 0 to 5. For relative moves, use direction −1, 0 or 1 and speed 0 to 10 on each axis. A scripted HTTP move needs a separate `{"stop":true}` request to `/api/ptz`.
+
+Example REST API requests follow.
 
 ```bash
 # List discovered cameras

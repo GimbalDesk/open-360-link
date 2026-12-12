@@ -1,4 +1,4 @@
-// Exercise the staged Pages artifact without a web server or a real camera.
+// Exercise the staged demo and the embedded remote without a web server or a real camera.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { after, before, test } = require("node:test");
@@ -8,8 +8,8 @@ let browser;
 before(async () => { browser = await chromium.launch({ channel: "chrome" }); });
 after(async () => { await browser?.close(); });
 
-async function openDemo(t, width = 1366, lang = "en") {
-  const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+async function newPage(t, width) {
+  const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce", hasTouch: true });
   const errors = [];
   t.after(async () => {
     await page.close();
@@ -17,6 +17,11 @@ async function openDemo(t, width = 1366, lang = "en") {
   });
   page.setDefaultTimeout(4000);
   page.on("pageerror", error => errors.push(error.message));
+  return page;
+}
+
+async function openDemo(t, width = 1366, lang = "en") {
+  const page = await newPage(t, width);
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.hostname !== "demo.test") return route.abort();
@@ -25,6 +30,95 @@ async function openDemo(t, width = 1366, lang = "en") {
   await page.goto(`https://demo.test/?lang=${lang}`);
   return page;
 }
+
+async function openRemote(t) {
+  const page = await newPage(t, 320);
+  const snapshot = {
+    model: "Link2", capabilities: { has_physical_gimbal: true }, device_info: {},
+    video_mode: "Normal", zoom: 100, ev_compensation: 0, extend_functions: [], gestures: [],
+    preset_flags: { slot_mask: 1, current_slot: 0, max_slots: 6 },
+  };
+  await page.route("**/*", route => {
+    switch (route.request().url()) {
+      case "https://remote.test/":
+        return route.fulfill({ path: path.join(__dirname, "../../crates/open-360-link-server/src/remote.html") });
+      case "https://remote.test/api/state":
+        return route.fulfill({ json: snapshot });
+      default:
+        return route.abort();
+    }
+  });
+  let connection;
+  await page.routeWebSocket("**/ws", socket => {
+    connection = socket;
+    socket.send(JSON.stringify(snapshot));
+  });
+  await page.addInitScript(() => {
+    window.commands = [];
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (message) {
+      window.commands.push(JSON.parse(message));
+      send.call(this, message);
+    };
+  });
+  await page.goto("https://remote.test/");
+  await page.waitForSelector("#ws-dot.online");
+  await page.waitForSelector(".dpad-container");
+  return { page, connection, snapshot };
+}
+
+test("remote arrows stop after dragging outside, keyboard focus loss and touch release", async t => {
+  const { page, connection } = await openRemote(t);
+  const left = page.locator('[title="Pan Left"]');
+  await left.hover();
+  await page.mouse.down();
+  await page.mouse.move(10, 10);
+  await page.mouse.up();
+  const commands = () => page.evaluate(() => window.commands.splice(0));
+  const movement = { type: "ptz", pan_speed: 7, pan_dir: -1, tilt_speed: 0, tilt_dir: 0 };
+  const stop = { type: "ptz", stop: true };
+  assert.deepEqual(await commands(), [movement, stop]);
+  await left.focus();
+  await page.keyboard.down("Space");
+  await page.keyboard.down("Space");
+  await page.keyboard.press("Tab");
+  await page.keyboard.up("Space");
+  assert.deepEqual(await commands(), [movement, stop]);
+  await left.tap();
+  assert.deepEqual(await commands(), [movement, stop]);
+  await left.focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.press("Escape");
+  await page.keyboard.up("Enter");
+  assert.deepEqual(await commands(), [movement, stop]);
+  await left.hover();
+  await page.mouse.down();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await page.mouse.up();
+  assert.deepEqual(await commands(), [movement, stop]);
+  await connection.close();
+  await page.waitForSelector('[title="Pan Left"]:disabled');
+});
+
+test("the remote fits narrow screens, names controls and only recalls occupied presets", async t => {
+  const { page, connection, snapshot } = await openRemote(t);
+  for (const width of [320, 390, 768, 1366]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  assert.deepEqual(await page.locator("input, select").evaluateAll(fields =>
+    fields.filter(field => !field.labels?.length || !field.labels[0].textContent.trim()).map(field => field.id)
+  ), []);
+  const recall = page.getByRole("button", { name: "Recall slot 1" });
+  assert.ok(await recall.isDisabled());
+  await page.getByRole("button", { name: "Save slot 1" }).click();
+  assert.deepEqual(await page.evaluate(() => window.commands), [{ type: "preset", action: "save", index: 1 }]);
+  connection.send(JSON.stringify({ ...snapshot, preset_flags: { slot_mask: 3, current_slot: 1, max_slots: 6 } }));
+  await recall.click();
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.getByRole("button", { name: "Save slot 1" }).click();
+  assert.deepEqual(await page.evaluate(() => window.commands.at(-1)), { type: "preset", action: "recall", index: 1 });
+});
 
 test("the mode bar and the active shot reflect the selected camera", async t => {
   const page = await openDemo(t);

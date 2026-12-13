@@ -13,7 +13,8 @@ case "${RUNNER_OS:?}" in
       bin=$(mktemp -d "${RUNNER_TEMP:?}/recording-tools.XXXXXX")
       base=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
       while read -r tool checksum; do
-        curl --fail --silent --show-error --location --retry 3 --max-time 120 "$base/$tool-darwin-x64.gz" -o "$bin/$tool.gz"
+        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 10 \
+          --max-time 120 "$base/$tool-darwin-x64.gz" -o "$bin/$tool.gz"
         printf '%s  %s\n' "$checksum" "$bin/$tool.gz" | shasum -a 256 -c -
         gzip -dc "$bin/$tool.gz" > "$bin/$tool"
         chmod +x "$bin/$tool"

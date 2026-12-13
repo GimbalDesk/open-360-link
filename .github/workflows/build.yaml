@@ -205,16 +205,28 @@ jobs:
         if: inputs.full
         run: bash scripts/ci/package-release.sh "$TARGET" "$RELEASE_VERSION"
 
+      # upload-artifact stops on DNS errors. Retry the upload once before discarding the build.
       - name: Upload this platform's release packages
+        id: upload_release
         if: inputs.full
+        continue-on-error: true
         uses: actions/upload-artifact@v7
-        with:
+        with: &release_packages
           name: release-${{ matrix.os }}
           path: dist/open-360-link-v${{ inputs.version }}-*
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
           overwrite: true
+
+      - name: Wait before retrying the release upload
+        if: steps.upload_release.outcome == 'failure'
+        run: sleep 30
+
+      - name: Retry the release upload
+        if: steps.upload_release.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with: *release_packages
 
       - name: Build and verify the preview disk image
         if: inputs.preview && !inputs.full && runner.os == 'macOS'
@@ -225,14 +237,25 @@ jobs:
         run: ln "dist/open-360-link-v$RELEASE_VERSION-$MAC_LABEL.dmg" "dist/open-360-link-$MAC_LABEL.dmg"
 
       - name: Upload the preview download
+        id: upload_preview
         if: inputs.preview && runner.os == 'macOS'
+        continue-on-error: true
         uses: actions/upload-artifact@v7
-        with:
+        with: &preview_download
           name: open-360-link-${{ env.MAC_LABEL }}
           path: dist/open-360-link-${{ env.MAC_LABEL }}.dmg
           if-no-files-found: error
           compression-level: 0
           overwrite: true
+
+      - name: Wait before retrying the preview upload
+        if: steps.upload_preview.outcome == 'failure'
+        run: sleep 30
+
+      - name: Retry the preview upload
+        if: steps.upload_preview.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with: *preview_download
 
   verify:
     name: Verify the full release download set

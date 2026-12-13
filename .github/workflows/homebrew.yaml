@@ -5,16 +5,22 @@ on:
     types:
       - published
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   dispatch:
-    name: Start the Homebrew tap update
+    name: Publish and verify the Homebrew formulas
     if: github.repository == 'GimbalDesk/open-360-link' && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
+    timeout-minutes: 100
     steps:
-      - name: Send the published version to the tap
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Dispatch the tap and wait for publication
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh workflow run macos.yaml --repo GimbalDesk/homebrew-tap --ref master -f "version=${RELEASE_TAG#v}"
+        run: python3 scripts/ci/update-homebrew.py

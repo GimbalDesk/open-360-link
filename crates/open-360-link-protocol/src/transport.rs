@@ -125,6 +125,13 @@ pub fn windows_camera_addresses() -> Vec<(std::ffi::OsString, (u8, u8))> {
 /// Enumerates all connected Insta360 Link family cameras across Linux, Windows, and macOS using `nusb`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError> {
+    Ok(list_camera_connections()?.into_iter().map(|(camera, _)| camera).collect())
+}
+
+/// Keep the OS connection identity alongside each camera for hotplug clients.
+/// The public camera description and CLI output never contain USB serials.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_camera_connections() -> Result<Vec<(DiscoveredCamera, nusb::DeviceInfo)>, TransportError> {
     let devices = nusb::list_devices()
         .wait()
         .map_err(|e| TransportError::Usb(e.to_string()))?;
@@ -164,7 +171,7 @@ pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError>
             }
         }
 
-        out.push(DiscoveredCamera {
+        let camera = DiscoveredCamera {
             vendor_id: vid,
             product_id: pid,
             model,
@@ -174,7 +181,8 @@ pub fn list_connected_cameras() -> Result<Vec<DiscoveredCamera>, TransportError>
             device_address: addr,
             unit_ids,
             capabilities: DeviceCapabilities::for_pid(pid),
-        });
+        };
+        out.push((camera, dev));
     }
     Ok(out)
 }

@@ -22,6 +22,10 @@ tempfile = "3.27.0"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+nusb.workspace = true
+futures-core = "0.3.34"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # eframe's wgpu-free feature set omits winit's Wayland title bar and dynamic loader.
 winit = "0.30.13"

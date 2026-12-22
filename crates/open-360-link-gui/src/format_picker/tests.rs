@@ -619,26 +619,106 @@ fn toolbar_lock_reports_ownership_and_keeps_the_preference_across_pause() {
     view.hover(lock.center(), &["Format unlocked", "when preview starts"]);
 }
 
+// Run real Settings writes and startup loads with an isolated config directory.
+fn in_temporary_profile(test: &str) -> bool {
+    let profile = std::env::var_os("LINK_TEST_PREVIEW_PROFILE");
+    if profile.is_some() && profile == std::env::var_os("XDG_CONFIG_HOME") {
+        return true;
+    }
+    let profile = tempfile::tempdir().unwrap();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg(format!("format_picker::tests::{test}"))
+        .arg("--exact")
+        .env("XDG_CONFIG_HOME", profile.path())
+        .env("LINK_TEST_PREVIEW_PROFILE", profile.path())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(profile.path().join("open-360-link").is_dir());
+    false
+}
+
+fn load_camera(id: &str) -> CameraAppState {
+    let mut state = CameraAppState::load();
+    state.select_preview_camera(Some(id.to_owned()));
+    state
+}
+
+#[test]
+fn cameras_keep_separate_formats_after_switch_and_restart() {
+    if !in_temporary_profile("cameras_keep_separate_formats_after_switch_and_restart") {
+        return;
+    }
+    let legacy = CameraAppState {
+        format_preset: CaptureFormat::new(1920, 1080, 60),
+        #[cfg(target_os = "macos")]
+        lock_video_format: true,
+        ..Default::default()
+    };
+    legacy.to_persisted().save();
+    let mut view = Workspace::new(false);
+    view.app.state = CameraAppState::load();
+    view.app.selected_device =
+        crate::DeviceSelection::Usb(view.app.controller.camera_info().clone());
+    view.app.state.select_preview_camera(None);
+    view.click("1080p 30fps");
+    view.click("4K");
+    view.key(Key::Escape);
+
+    view.app.state = CameraAppState::load();
+    view.app.state.select_preview_camera(Some("first".into()));
+    assert_eq!(view.app.state.format_preset, legacy.format_preset);
+    #[cfg(target_os = "macos")]
+    assert!(view.app.state.lock_video_format);
+    view.app.state = load_camera("second");
+    #[cfg(target_os = "macos")]
+    assert!(!view.app.state.lock_video_format);
+    view.app.state.preview_open = false;
+    view.click("1080p 30fps");
+    view.click("720p");
+    view.key(Key::Escape);
+    view.app.state.select_preview_camera(Some("first".into()));
+    assert_eq!(view.app.state.format_preset, legacy.format_preset);
+    view.app.state.preview_open = true;
+    view.app.state.stream_initialized = true;
+    view.click("1080p 60fps");
+    view.click("9:16");
+    view.key(Key::Escape);
+
+    let first = load_camera("first");
+    let second = load_camera("second");
+    assert_eq!(first.format_preset, CaptureFormat::new(1080, 1920, 60));
+    assert_eq!(second.format_preset, CaptureFormat::new(1280, 720, 30));
+    #[cfg(target_os = "macos")]
+    assert!(first.lock_video_format && !second.lock_video_format);
+    view.app.state.select_preview_camera(None);
+    assert_eq!(view.app.state.format_preset, CaptureFormat::default());
+    #[cfg(target_os = "macos")]
+    assert!(!view.app.state.lock_video_format);
+
+    // A read error must not trigger migration again and erase other cameras.
+    let file = crate::state::PersistedAppSettings::config_path()
+        .with_file_name("camera-formats.json");
+    let truncated = br#"{"first":{"format_preset":"#;
+    std::fs::write(&file, truncated).unwrap();
+    view.app.state = load_camera("second");
+    assert_eq!(std::fs::read(&file).unwrap(), truncated);
+    #[cfg(target_os = "macos")]
+    assert!(!view.app.state.lock_video_format);
+    view.click("1080p 30fps");
+    view.click("720p");
+    assert_eq!(std::fs::read(&file).unwrap(), truncated);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn hiding_the_button_moves_the_lock_to_the_menu_without_unlocking() {
-    // Exercise the real Settings save and startup load without touching the user's preferences.
-    if std::env::var_os("LINK_TEST_TOOLBAR_PROFILE").is_none() {
-        let profile = tempfile::tempdir().unwrap();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("format_picker::tests::hiding_the_button_moves_the_lock_to_the_menu_without_unlocking")
-            .arg("--exact")
-            .env("XDG_CONFIG_HOME", profile.path())
-            .env("LINK_TEST_TOOLBAR_PROFILE", "1")
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(profile.path().join("open-360-link").is_dir());
+    if !in_temporary_profile("hiding_the_button_moves_the_lock_to_the_menu_without_unlocking") {
         return;
     }
 
@@ -647,7 +727,7 @@ fn hiding_the_button_moves_the_lock_to_the_menu_without_unlocking() {
     view.ctx.enable_accesskit();
     view.ctx
         .all_styles_mut(|s| s.interaction.tooltip_delay = 0.);
-    view.app.state = CameraAppState::load();
+    view.app.state = load_camera("link");
     view.app.state.format_preset = CaptureFormat::new(1920, 1080, 60);
     view.app.selected_device =
         crate::DeviceSelection::Usb(view.app.controller.camera_info().clone());
@@ -660,7 +740,7 @@ fn hiding_the_button_moves_the_lock_to_the_menu_without_unlocking() {
     view.app.state.show_preferences = true;
     view.click(setting);
     view.key(Key::Escape);
-    view.app.state = CameraAppState::load();
+    view.app.state = load_camera("link");
     assert!(view.app.state.lock_video_format);
     view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
     view.app.video_engine.report_format_lock_fixture(true);
@@ -679,12 +759,12 @@ fn hiding_the_button_moves_the_lock_to_the_menu_without_unlocking() {
     view.hover(checkbox.center(), &["Format locked"]);
     view.click("Lock video format");
     view.hover(checkbox.center(), &["Format unlocked"]);
-    assert!(!CameraAppState::load().lock_video_format);
+    assert!(!load_camera("link").lock_video_format);
     view.key(Key::Escape);
     view.app.state.show_preferences = true;
     view.click(setting);
     view.key(Key::Escape);
-    view.app.state = CameraAppState::load();
+    view.app.state = load_camera("link");
     view.control("Lock video format");
     view.click("1080p 60fps");
     assert!(view.bounds("Lock video format").is_none());

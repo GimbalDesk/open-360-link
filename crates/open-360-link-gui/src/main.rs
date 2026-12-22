@@ -111,6 +111,7 @@ impl Insta360App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = Self::disconnected(CameraAppState::load());
         app_icon::init_window_chrome(cc);
+        app.startup.watch_usb(&cc.egui_ctx);
         app.begin_discovery(&cc.egui_ctx);
         app
     }
@@ -153,18 +154,9 @@ impl Insta360App {
 
     fn commit_preview_format(&mut self, selected: formats::CaptureFormat) {
         self.state.format_preset = selected;
-        if matches!(self.selected_device, DeviceSelection::Usb(_)) && !self.state.stream_initialized {
-            // While the camera is paused or busy the live-settings save loop
-            // hasn't started. Persist only this explicit edit on the last snapshot.
-            let mut saved = self.state.last_saved_settings.clone()
-                .unwrap_or_else(|| self.state.to_persisted());
-            saved.format_preset = selected;
-            #[cfg(target_os = "macos")]
-            {
-                saved.lock_video_format = self.state.lock_video_format;
-            }
-            saved.save();
-            self.state.last_saved_settings = Some(saved);
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.selected_device, DeviceSelection::Usb(_)) {
+            self.state.save_preview_choice();
         }
     }
 
@@ -847,6 +839,8 @@ impl eframe::App for Insta360App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_discovery(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_usb(ctx);
         // Keep capture resolution and frame rate synced with selected format preset
         #[cfg(target_os = "macos")]
         self.video_engine.set_format_lock(self.state.lock_video_format);
@@ -900,6 +894,7 @@ impl eframe::App for Insta360App {
 
             // 1b. Persist app settings when modified
             if self.state.stream_initialized {
+                self.state.save_preview_choice();
                 let cur_persisted = self.state.to_persisted();
                 if self.state.last_saved_settings.as_ref() != Some(&cur_persisted) {
                     cur_persisted.save();

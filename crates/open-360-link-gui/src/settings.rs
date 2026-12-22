@@ -754,6 +754,86 @@ fn section(
     false
 }
 
+#[derive(Clone, Copy)]
+struct ScrollPosition {
+    offset: f32,
+    max: f32,
+}
+
+fn take_vertical_scroll(input: &mut egui::InputState) -> f32 {
+    use egui::{
+        Event,
+        MouseWheelSource::{Momentum, Trackpad},
+        MouseWheelUnit, TouchPhase,
+    };
+
+    // Keep egui's interpolation for wheel notches. Trackpad deltas already
+    // include OS acceleration and momentum, even when a Start event is missing.
+    let smooth = std::mem::take(&mut input.smooth_scroll_delta.y);
+    let mut precise = matches!(input.scroll_source(), Some(Trackpad | Momentum));
+    let mut points = 0.;
+    for event in &input.events {
+        match event {
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                source: Trackpad | Momentum,
+                delta,
+                modifiers,
+                phase,
+            } if !modifiers.any() && input.zoom_delta() == 1. => {
+                precise = true;
+                if *phase != TouchPhase::Cancel {
+                    points += delta.y;
+                }
+            }
+            Event::MouseWheel { .. } => return smooth,
+            _ => {}
+        }
+    }
+    // Ignore any leftover smoothing on frames without new trackpad input.
+    if precise {
+        points
+    } else {
+        smooth
+    }
+}
+
+fn scroll_settings(ui: &mut Ui, tab: PreferenceTab, contents: impl FnOnce(&mut Ui)) {
+    let salt = ("settings-content", tab as u8);
+    let id = ui.make_persistent_id(salt);
+    let mut area = ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink([false, false])
+        .animated(tab != PreferenceTab::Hotkeys);
+
+    // ScrollArea normally consumes wheel input after laying out its children.
+    // Apply it once before layout so the text and thumb move on the same frame.
+    if ui.rect_contains_pointer(ui.max_rect()) && !egui::Popup::is_any_open(ui.ctx()) {
+        if let Some(last) = ui.data(|data| data.get_temp::<ScrollPosition>(id)) {
+            let delta = ui.input_mut(take_vertical_scroll);
+            if delta != 0. {
+                area = area.vertical_scroll_offset((last.offset - delta).clamp(0., last.max));
+            }
+        }
+    }
+    let output = area.show_viewport(ui, |ui, viewport| {
+        contents(ui);
+        viewport.top()
+    });
+    // The thumb's travel depends on the current content height. Only a pointer
+    // drag needs another pass to align the content with the new thumb position.
+    if ui.input(|input| input.pointer.primary_down())
+        && (output.inner - output.state.unclamped_offset().y).abs() >= 0.5
+    {
+        ui.ctx().request_discard("Follow the settings scrollbar");
+    }
+    let position = ScrollPosition {
+        offset: output.state.clamped_offset().y,
+        max: (output.content_size.y - output.inner_rect.height()).max(0.),
+    };
+    ui.data_mut(|data| data.insert_temp(id, position));
+}
+
 /// Returns true only for the explicit camera log action.
 pub fn show(
     ctx: &Context,
@@ -900,23 +980,18 @@ pub fn show(
                 foreground_color: true,
                 ..egui::style::ScrollStyle::solid()
             };
-            ScrollArea::vertical()
-                .id_salt(("settings-content", state.preference_tab as u8))
-                .auto_shrink([false, false])
-                // Bring keyboard focus and the active shortcut editor into view immediately.
-                .animated(state.preference_tab != PreferenceTab::Hotkeys)
-                .show(&mut content, |ui| {
-                    Frame::NONE
-                        .inner_margin(egui::Margin {
-                            left: 2,
-                            right: 4,
-                            top: 2,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            logs = section(ui, state, connected, theme, recording_options);
-                        });
-                });
+            scroll_settings(&mut content, state.preference_tab, |ui| {
+                Frame::NONE
+                    .inner_margin(egui::Margin {
+                        left: 2,
+                        right: 4,
+                        top: 2,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| {
+                        logs = section(ui, state, connected, theme, recording_options);
+                    });
+            });
         });
     if close {
         state.show_preferences = false;
@@ -1204,6 +1279,112 @@ mod tests {
             }
         }
         assert!(visited.len() >= TABS.len() + 1);
+    }
+
+    #[test]
+    fn settings_scroll_follows_each_trackpad_update_and_scrollbar_drag() {
+        use egui::{
+            MouseWheelSource::{Momentum, Trackpad, Wheel},
+            MouseWheelUnit::{Line, Point},
+            TouchPhase::{End, Move, Start},
+        };
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut state = CameraAppState {
+            show_preferences: true,
+            ..Default::default()
+        };
+        let mut frame = |events: Vec<Event>| {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 560.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let theme = state.appearance.palette(ui.ctx());
+                    show(ui.ctx(), &mut state, false, &theme, || {
+                        (RecordingAvailability::Checking, None)
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let mut label = None;
+            let mut thumb = None;
+            for entry in &out.shapes {
+                match &entry.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Capture folders" => {
+                        label = Some(t.visual_bounding_rect().center().y);
+                    }
+                    // The handle is painted on top of the full-height track.
+                    egui::Shape::Rect(r) if r.rect.width() == 6. && r.rect.height() > 10. => {
+                        thumb = Some(r.rect.center());
+                    }
+                    _ => {}
+                }
+            }
+            (label, thumb, out.platform_output.num_completed_passes)
+        };
+        let wheel = |source, phase, dy| Event::MouseWheel {
+            unit: if source == Wheel { Line } else { Point },
+            delta: vec2(0., dy),
+            source,
+            phase,
+            modifiers: Modifiers::NONE,
+        };
+        let pan = |dy| wheel(Trackpad, Move, dy);
+        let content = pos2(640., 300.);
+        frame(vec![Event::PointerMoved(content)]);
+        let top = frame(vec![]).0.unwrap();
+
+        // Start mid-gesture, reverse direction, pause, then follow OS momentum.
+        // Multiple events may arrive together, including the final move and end.
+        for (events, offset) in [
+            (vec![pan(-12.)], 12.),
+            (vec![pan(-30.), pan(-24.)], 66.),
+            (vec![pan(14.)], 52.),
+            (vec![], 52.),
+            (vec![wheel(Trackpad, End, 0.)], 52.),
+            (vec![wheel(Trackpad, Start, 2.), pan(8.)], 42.),
+            (vec![pan(6.), wheel(Trackpad, End, 0.)], 36.),
+            (vec![wheel(Momentum, Start, 8.)], 28.),
+            (vec![wheel(Momentum, Move, 4.)], 24.),
+            (vec![wheel(Momentum, End, 0.)], 24.),
+            (vec![wheel(Trackpad, Start, 0.), pan(500.)], 0.),
+            (vec![wheel(Trackpad, End, 0.)], 0.),
+            (vec![Event::PointerMoved(pos2(220., 220.)), pan(-5.)], 0.),
+            (vec![], 0.),
+        ] {
+            let (y, _, passes) = frame(events);
+            let actual = top - y.unwrap();
+            assert!(
+                (actual - offset).abs() <= 1.,
+                "expected {offset} points, got {actual}"
+            );
+            assert_eq!(passes, 1, "scrolling should not rerun the workspace");
+        }
+
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let pos = frame(vec![]).1.unwrap();
+        frame(vec![Event::PointerMoved(pos), button(pos, true)]);
+        let drag = pos + vec2(0., 20.);
+        let (y, thumb, _) = frame(vec![Event::PointerMoved(drag)]);
+        assert!((thumb.unwrap().y - drag.y).abs() <= 1.);
+        assert!(
+            y.unwrap() < top - 15.,
+            "content lagged behind its scrollbar"
+        );
+        assert_eq!(frame(vec![button(drag, false)]).0, y);
+
+        // Physical wheel notches should still be interpolated.
+        let notch = frame(vec![Event::PointerMoved(content), wheel(Wheel, Move, -1.)]);
+        assert!(notch.0.unwrap() < y.unwrap());
+        assert!(frame(vec![]).0.unwrap() < notch.0.unwrap());
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub(crate) fn nudge_gimbal<T: UvcControlTransport>(
     {
         return;
     }
-    state.ptz_presets.cancel_recall();
+    state.cancel_framing_restore();
     let stop_at = now + Duration::from_millis(120);
     // A timed-out write may still have reached the camera.
     state.nudge_stop_at = Some(stop_at);
@@ -53,7 +53,7 @@ pub(crate) fn reset_view<T: UvcControlTransport>(
     camera: &Insta360CameraController<T>,
 ) {
     if camera.capabilities().has_physical_gimbal {
-        state.ptz_presets.cancel_recall();
+        state.cancel_framing_restore();
         match camera.reset_gimbal() {
             Ok(()) => {
                 state.pan_deg = 0.0;
@@ -259,7 +259,7 @@ pub fn handle_drag<T: UvcControlTransport>(
         });
     }
     if response.drag_started_by(primary) {
-        state.ptz_presets.cancel_recall();
+        state.cancel_framing_restore();
         state.preview_drag = None;
         if let Some(press) = response.ctx.input(|i| i.pointer.press_origin()) {
             let start = || {

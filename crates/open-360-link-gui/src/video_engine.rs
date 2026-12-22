@@ -684,6 +684,15 @@ impl VideoPreviewEngine {
         matches!(self.capture_status(), CaptureStatus::Live { .. })
     }
 
+    // The Link can already be pointing at zero while the last landscape
+    // buffer is still displayed. Do not assign those readings to that frame.
+    pub(super) fn fresh_orientation(&self, now: Instant) -> Option<bool> {
+        let state = self.stream.state.lock().unwrap();
+        let frame = state.frame.as_ref()?;
+        (now.saturating_duration_since(frame.captured_at) <= Duration::from_millis(150))
+            .then_some(frame.mode.height > frame.mode.width)
+    }
+
     pub(super) fn discover_capture_devices() -> Result<Vec<CaptureDevice>, String> {
         #[cfg(target_os = "macos")]
         let mut devices = macos::devices();

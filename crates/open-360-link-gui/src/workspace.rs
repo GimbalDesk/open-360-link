@@ -536,7 +536,10 @@ impl Insta360App {
         } else {
             self.state.preparing_recording = false;
             #[cfg(not(target_arch = "wasm32"))]
-            self.video_engine.stop_physical_capture();
+            {
+                self.state.rotation = Default::default();
+                self.video_engine.stop_physical_capture();
+            }
         }
     }
 

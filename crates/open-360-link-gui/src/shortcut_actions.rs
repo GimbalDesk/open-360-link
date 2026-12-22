@@ -244,7 +244,7 @@ impl Insta360App {
     }
 
     fn reset_shortcut_view(&mut self) {
-        self.state.ptz_presets.cancel_recall();
+        self.state.cancel_framing_restore();
         let result = match self.state.video_mode {
             VideoMode::AutoTracking | VideoMode::AutoFraming => {
                 self.controller.reset_composition_bias()

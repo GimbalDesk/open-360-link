@@ -6,6 +6,8 @@ mod device_state;
 mod format_picker;
 mod formats;
 mod framing;
+#[cfg(not(target_arch = "wasm32"))]
+mod rotation;
 mod global_hotkeys;
 mod image_adjustments;
 mod image_profiles;
@@ -233,7 +235,7 @@ impl Insta360App {
         self.state.ready_auto_track = false;
         self.state.last_track_poll = None;
         self.state.tracked_targets.clear();
-        self.state.ptz_presets.cancel_recall();
+        self.state.cancel_framing_restore();
         self.state.show_factory_reset_pop = false;
         self.state.show_deskview_pitch_pop = false;
         self.state.show_pause_track_overlay = false;
@@ -256,12 +258,16 @@ impl Insta360App {
 
     fn sync_recalled_preset(&mut self, ctx: &egui::Context) {
         if !self.state.can_recall_position() {
-            self.state.ptz_presets.cancel_recall();
+            self.state.cancel_framing_restore();
             return;
         }
         let now = Instant::now();
         match self.state.ptz_presets.poll_recall(&self.controller, now) {
             Ok(Some((pan, tilt, zoom))) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.state.rotation = Default::default();
+                }
                 self.state.pan_deg = (pan as f32 / 3600.0).clamp(-130.0, 130.0);
                 self.state.tilt_deg = (tilt as f32 / 3600.0).clamp(-90.0, 90.0);
                 self.state.zoom_x = (zoom as f32 / 100.0).clamp(1.0, 4.0);
@@ -293,8 +299,52 @@ impl Insta360App {
         self.state.preview_open
     }
 
+    fn sync_camera_position(&mut self, now: Instant) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let orientation = self.observe_rotation(now);
+
+        if !self.state.stream_initialized
+            || self.state.last_ptz_cmd != (0, 0, 0, 0)
+            || self.state.pending_ptz_restore.is_some()
+            || self.state.last_hw_sync.is_some_and(|last| {
+                now.saturating_duration_since(last) < Duration::from_millis(500)
+            })
+        {
+            return;
+        }
+        self.state.last_hw_sync = Some(now);
+        // Never poll pan/tilt during tracking, including tracking started via a gesture.
+        if self.state.ready_auto_track {
+            return;
+        }
+        let Ok((mode, _)) = self.controller.get_video_mode() else {
+            return;
+        };
+        if mode != self.state.video_mode {
+            self.state.video_mode = mode;
+            if mode == VideoMode::Normal {
+                self.state.tracked_targets.clear();
+            }
+        }
+        if mode != VideoMode::Normal {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.state.rotation = Default::default();
+            }
+            return;
+        }
+        if let Ok((pan, tilt)) = self.controller.get_pantilt_absolute() {
+            self.state.pan_deg = (pan as f32 / 3600.).clamp(-130., 130.);
+            self.state.tilt_deg = (tilt as f32 / 3600.).clamp(-90., 90.);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(portrait) = orientation {
+                self.sync_rotation(now, portrait, pan, tilt);
+            }
+        }
+    }
+
     fn set_video_mode(&mut self, target_mode: VideoMode) {
-        self.state.ptz_presets.cancel_recall();
+        self.state.cancel_framing_restore();
         let prev_mode = self.state.video_mode;
         let mode_to_set = if self.state.video_mode == target_mode {
             VideoMode::Normal
@@ -984,40 +1034,7 @@ impl eframe::App for Insta360App {
             self.sync_recalled_preset(ctx);
         }
 
-        // 4. Periodic hardware sync (`onGetVideoModeTimeOut` every 500ms)
-        // IMPORTANT: Do NOT poll `GetTrackObjLists` (`XU1 0x14`) or `GetPanTiltAbsoluteValue` (`XU1 0x1a`)
-        // while `AutoTracking` is locked and active (`19_40_33.log` lines 412-419)!
-        if self.state.stream_initialized
-            && self.state.last_ptz_cmd == (0, 0, 0, 0)
-            && self.state.pending_ptz_restore.is_none()
-        {
-            let should_sync = self
-                .state
-                .last_hw_sync
-                .map(|t| t.elapsed().as_millis() >= 500)
-                .unwrap_or(true);
-            if should_sync {
-                self.state.last_hw_sync = Some(Instant::now());
-                if !self.state.ready_auto_track {
-                    if let Ok((hw_mode, _)) = self.controller.get_video_mode() {
-                        if hw_mode != self.state.video_mode {
-                            self.state.video_mode = hw_mode;
-                            if hw_mode == VideoMode::Normal {
-                                self.state.tracked_targets.clear();
-                            }
-                        }
-                    }
-                }
-                if self.state.video_mode == VideoMode::Normal && !self.state.ready_auto_track {
-                    if let Ok((pan_arc, tilt_arc)) = self.controller.get_pantilt_absolute() {
-                        self.state.pan_deg =
-                            (pan_arc as f32 / 3600.0_f32).clamp(-130.0_f32, 130.0_f32);
-                        self.state.tilt_deg =
-                            (tilt_arc as f32 / 3600.0_f32).clamp(-90.0_f32, 90.0_f32);
-                    }
-                }
-            }
-        }
+        self.sync_camera_position(Instant::now());
         self.update_background_shortcuts(ctx);
     }
 

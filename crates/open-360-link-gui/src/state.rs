@@ -112,6 +112,8 @@ pub struct CameraAppState {
     pub host_ptz_x: f32,    // 0.0 .. 1.0 normalized center X (Link 2C)
     pub host_ptz_y: f32,    // 0.0 .. 1.0 normalized center Y (Link 2C)
     pub ptz_presets: crate::presets::PtzPresets,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rotation: crate::rotation::RotationRestore,
 
     // Video Mode & Tracking state
     pub video_mode: VideoMode,
@@ -337,6 +339,8 @@ impl Default for CameraAppState {
             pan_deg: 0.0,
             tilt_deg: 0.0,
             zoom_x: 1.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            rotation: Default::default(),
             roll_deg: 0.0,
             deskview_pitch: 0,
             host_ptz_x: 0.5,
@@ -454,10 +458,18 @@ impl CameraAppState {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
     }
 
+    pub fn cancel_framing_restore(&mut self) {
+        self.ptz_presets.cancel_recall();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.rotation = Default::default();
+        }
+    }
+
     pub fn set_manual_zoom<T: UvcControlTransport>(
         &mut self, ctrl: &Insta360CameraController<T>, zoom: f32,
     ) {
-        self.ptz_presets.cancel_recall();
+        self.cancel_framing_restore();
         let percent = (zoom.clamp(1.0, 4.0) * 100.0).round() as u16;
         match ctrl.set_zoom(percent) {
             Ok(()) => self.zoom_x = percent as f32 / 100.0,

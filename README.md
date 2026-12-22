@@ -32,6 +32,8 @@ On macOS, the preview follows format changes made by another app. If the live fo
 
 To keep a meeting app from rotating the Link, select a format and enable **Lock video format** in the macOS picker. Wait for **Format locked** before opening the meeting preview. The preference is saved and starts off disabled. The lock lasts only while preview runs, including in compact mode. Turning it off, pausing, switching cameras, losing the stream or quitting releases it. Open 360 Link tries again when preview starts. **Lock unavailable** means the app follows the shared feed. Turn the lock off if another app has trouble opening the camera.
 
+On the original Link, returning to the previous orientation in **Manual** restores pan, tilt and zoom if rotation reset them. Moving the camera, recalling a position, enabling tracking or pausing preview cancels the restore. The original Link supports native 4K in landscape only. Its padded portrait formats appear under **9:16** with their exact pixel dimensions.
+
 If live video stops, Open 360 Link tries to reconnect automatically. If the camera remains busy, stop video in the other app and click **Retry preview**.
 
 On supported cameras, the buttons below the preview also let you follow a person with **Tracking**, keep them in frame with **Auto frame**, show a whiteboard, or switch to **Desk view** or **Overhead** for a tabletop shot.

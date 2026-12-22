@@ -5,6 +5,16 @@
 typedef void (*ListCallback)(void *, const char *, uint16_t, uint16_t, uint8_t);
 typedef bool (*StopCallback)(void *);
 typedef void (*FrameCallback)(void *, const uint8_t *, size_t, size_t, size_t, uint32_t);
+typedef bool (*LockRequest)(void *);
+typedef void (*LockReport)(void *, bool);
+
+// Confined to the session worker. Never unlock another client's configuration.
+typedef struct {
+    LockRequest requested;
+    LockReport report;
+    int width, height, fps;
+    bool attempted, held;
+} FormatLock;
 
 static NSNumber *numberProperty(io_service_t device, CFStringRef name) {
     id value = CFBridgingRelease(IORegistryEntryCreateCFProperty(device, name, NULL, 0));
@@ -50,7 +60,8 @@ void link_av_list(void *context, ListCallback found) {
     FrameCallback frame;
     atomic_uint_fast64_t frames;
     CMVideoDimensions size;
-    uint32_t fps;
+    CMVideoDimensions pendingSize;
+    _Atomic(uint32_t) fps;
     id firstPixels;
 }
 - (void)deliverPixels:(CVPixelBufferRef)pixels;
@@ -63,19 +74,32 @@ void link_av_list(void *context, ListCallback found) {
 }
 
 - (void)deliverPixels:(CVPixelBufferRef)pixels {
-    if (!pixels || CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA ||
-        CVPixelBufferGetWidth(pixels) != (size_t)size.width ||
-        CVPixelBufferGetHeight(pixels) != (size_t)size.height)
+    if (!pixels || CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA)
         return;
+    size_t width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels);
+    if (!width || !height || width > 8192 || height > 8192) return;
+    uint32_t rate = atomic_load(&fps);
+    if (width != (size_t)size.width || height != (size_t)size.height) {
+        if (!rate) return;
+        // A single old buffer can arrive after negotiation. Two consecutive
+        // buffers of the same new size confirm a live change, even if the
+        // shared camera's activeFormat differs from our output dimensions.
+        if (width != (size_t)pendingSize.width || height != (size_t)pendingSize.height) {
+            pendingSize = (CMVideoDimensions){(int32_t)width, (int32_t)height};
+            return;
+        }
+        size = pendingSize;
+    }
+    pendingSize = (CMVideoDimensions){0, 0};
     // startRunning can deliver a frame before returning the negotiated rate.
-    if (!fps) {
+    if (!rate) {
         if (!firstPixels) firstPixels = (__bridge id)pixels;
         return;
     }
     if (CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
         return;
-    frame(context, CVPixelBufferGetBaseAddress(pixels), CVPixelBufferGetWidth(pixels),
-          CVPixelBufferGetHeight(pixels), CVPixelBufferGetBytesPerRow(pixels), fps);
+    frame(context, CVPixelBufferGetBaseAddress(pixels), width, height,
+          CVPixelBufferGetBytesPerRow(pixels), rate);
     atomic_fetch_add(&frames, 1);
     CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
 }
@@ -138,22 +162,45 @@ static void applyFormat(AVCaptureDevice *device, AVCaptureDeviceFormat *format, 
     device.activeVideoMaxFrameDuration = duration;
 }
 
+static uint32_t nominalFPS(AVCaptureDevice *device) {
+    double rate = 1.0 / CMTimeGetSeconds(device.activeVideoMinFrameDuration);
+    return isfinite(rate) && rate >= 1 && rate <= UINT32_MAX ? (uint32_t)llround(rate) : 0;
+}
+
+static bool matchesRequest(AVCaptureDevice *device, FormatLock *lock) {
+    CMVideoDimensions size = formatSize(device.activeFormat);
+    return size.width == lock->width && size.height == lock->height &&
+           nominalFPS(device) == (uint32_t)lock->fps &&
+           CMTimeCompare(device.activeVideoMinFrameDuration, device.activeVideoMaxFrameDuration) == 0;
+}
+
+static void releaseFormat(AVCaptureDevice *device, FormatLock *lock) {
+    if (lock->held) {
+        lock->held = false;
+        [device unlockForConfiguration];
+    }
+}
+
 static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device,
                               AVCaptureDeviceFormat *format, CMTime duration,
                               AVCaptureVideoDataOutput *output, LinkFrameDelegate *delegate,
-                              dispatch_queue_t queue, StopCallback stop) {
+                              dispatch_queue_t queue, StopCallback stop, FormatLock *lock) {
     if (stop(delegate->context)) return nil;
     CMVideoDimensions target = formatSize(format);
     NSError *error = nil;
-    if (![device lockForConfiguration:&error])
+    BOOL locked = [device lockForConfiguration:&error];
+    if (!locked && (![error.domain isEqualToString:AVFoundationErrorDomain] ||
+                    error.code != AVErrorDeviceLockedForConfigurationByAnotherProcess))
         return error.localizedDescription ?: @"Could not select the video format.";
 
     CMVideoDimensions actual;
     uint32_t fps;
     BOOL corrected;
     @try {
-        applyFormat(device, format, duration);
-        delegate->size = target;
+        // A configuration lock held by another client still permits reading
+        // its stream. Never write properties or unlock on the other app's behalf.
+        if (locked) applyFormat(device, format, duration);
+        delegate->size = locked ? target : formatSize(device.activeFormat);
         [output setSampleBufferDelegate:delegate queue:queue];
         if (stop(delegate->context)) return nil;
         // Hold the lock through start so macOS doesn't open the original Link in
@@ -162,31 +209,30 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
         if (stop(delegate->context)) return nil;
         if (!session.running) return @"The Link capture session could not start.";
         actual = formatSize(device.activeFormat);
-        corrected = actual.width != target.width || actual.height != target.height ||
-                    CMTimeCompare(device.activeVideoMinFrameDuration, duration) != 0 ||
-                    CMTimeCompare(device.activeVideoMaxFrameDuration, duration) != 0;
+        corrected = locked && (actual.width != target.width || actual.height != target.height ||
+                               CMTimeCompare(device.activeVideoMinFrameDuration, duration) != 0 ||
+                               CMTimeCompare(device.activeVideoMaxFrameDuration, duration) != 0);
         if (corrected) {
             applyFormat(device, format, duration);
             actual = formatSize(device.activeFormat);
         }
-        if (actual.width <= 0 || actual.height <= 0 ||
-            (actual.width < actual.height) != (target.width < target.height))
-            return @"The Link could not start in the selected orientation.";
-        // As before, report the negotiated nominal rate even if the device
-        // permits a range of durations. The recorder needs one stable rate.
-        double rate = 1.0 / CMTimeGetSeconds(device.activeVideoMinFrameDuration);
-        if (!isfinite(rate) || rate < 1 || rate > UINT32_MAX)
-            return @"The Link did not report a usable frame duration.";
-        fps = (uint32_t)llround(rate);
+        // Another client can keep the camera in its own orientation even
+        // after a restart. Show that stream without changing the saved choice.
+        if (actual.width <= 0 || actual.height <= 0)
+            return @"The Link did not report a usable video format.";
+        fps = nominalFPS(device);
+        if (!fps) return @"The Link did not report a usable frame duration.";
+        lock->attempted = lock->requested(delegate->context);
+        lock->held = locked && lock->attempted && matchesRequest(device, lock);
     } @finally {
-        [device unlockForConfiguration];
+        if (locked && !lock->held) [device unlockForConfiguration];
     }
 
     // The delegate owns these fields on its serial queue after attachment.
     // A buffer from a superseded format must never be the first live frame.
     dispatch_sync(queue, ^{
         delegate->size = actual;
-        delegate->fps = fps;
+        atomic_store(&delegate->fps, fps);
         if (!corrected && delegate->firstPixels && !stop(delegate->context))
             [delegate deliverPixels:(__bridge CVPixelBufferRef)delegate->firstPixels];
         delegate->firstPixels = nil;
@@ -194,13 +240,98 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
     return nil;
 }
 
-static NSString *capture(NSString *uid, int width, int height, int requestedFPS, void *context,
-                         StopCallback stop, FrameCallback frame) {
+static NSString *monitorCapture(AVCaptureDevice *device, LinkFrameDelegate *delegate,
+                                StopCallback stop, bool *retryable, FormatLock *lock) {
+    uint64_t last = 0;
+    double changedAt = NSProcessInfo.processInfo.systemUptime;
+    double settlingUntil = 0;
+    CMVideoDimensions active = formatSize(device.activeFormat);
+    while (!stop(delegate->context)) {
+        @autoreleasepool {
+            if (!device.connected) return @"The selected Link was disconnected.";
+            if (device.suspended) return @"The selected Link is suspended.";
+            // A live toggle gets one attempt. On refusal, continue displaying
+            // the shared feed without repeatedly fighting another client.
+            bool wanted = lock->requested(delegate->context);
+            if (wanted && !lock->attempted) {
+                NSError *error = nil;
+                lock->held = [device lockForConfiguration:&error];
+                if (lock->held && !matchesRequest(device, lock)) {
+                    CMTime duration = kCMTimeInvalid;
+                    AVCaptureDeviceFormat *format = bestFormat(device, lock->width, lock->height,
+                                                               lock->fps, &duration);
+                    if (format && formatSize(format).width == lock->width &&
+                        formatSize(format).height == lock->height &&
+                        llround(1.0 / CMTimeGetSeconds(duration)) == lock->fps)
+                        applyFormat(device, format, duration);
+                }
+            }
+            lock->attempted = wanted;
+            if (lock->held && (!wanted || !matchesRequest(device, lock)))
+                releaseFormat(device, lock);
+            lock->report(delegate->context, lock->held);
+            // Read the nominal rate off the sample queue. A shared client can
+            // change only the frame duration, with no change in dimensions.
+            uint32_t fps = nominalFPS(device);
+            if (fps) atomic_store(&delegate->fps, fps);
+            uint64_t count = atomic_load(&delegate->frames);
+            double now = NSProcessInfo.processInfo.systemUptime;
+            CMVideoDimensions current = formatSize(device.activeFormat);
+            if (current.width != active.width || current.height != active.height) {
+                // The original Link reports the new format before rotating.
+                // Returning to landscape can take over 2.5s without a buffer.
+                settlingUntil = now + 4.0;
+                active = current;
+            }
+            if (count != last) {
+                last = count;
+                changedAt = now;
+            }
+            // A session can stop and resume automatically during interruption.
+            // Keep the cold-start timeout as a ceiling even if formats flap.
+            double elapsed = now - changedAt;
+            if (elapsed >= 6.0 || (count && now >= settlingUntil &&
+                                   elapsed >= (fps == 1 ? 2.0 : 1.0))) {
+                *retryable = true;
+                return @"The selected Link stopped delivering frames.";
+            }
+            [NSThread sleepForTimeInterval:0.05];
+        }
+    }
+    return nil;
+}
+
+static NSString *runSession(AVCaptureSession *session, AVCaptureDevice *device,
+                            AVCaptureDeviceFormat *format, CMTime duration,
+                            AVCaptureVideoDataOutput *output, LinkFrameDelegate *delegate,
+                            dispatch_queue_t queue, StopCallback stop, bool *retryable,
+                            FormatLock *lock) {
+    @try {
+        NSString *failure = startCapture(session, device, format, duration, output, delegate,
+                                         queue, stop, lock);
+        if (failure) {
+            *retryable = device.connected && !device.suspended;
+            return failure;
+        }
+        return monitorCapture(device, delegate, stop, retryable, lock);
+    } @finally {
+        releaseFormat(device, lock);
+        lock->report(delegate->context, false);
+        [output setSampleBufferDelegate:nil queue:NULL];
+        [session stopRunning];
+        // All callbacks must end before the Rust context goes out of scope.
+        dispatch_sync(queue, ^{});
+    }
+}
+
+static NSString *capture(NSString *uid, void *context, StopCallback stop, FrameCallback frame,
+                         bool *retryable, FormatLock *lock) {
     if (stop(context))
         return nil;
     AVCaptureDevice *device = [AVCaptureDevice deviceWithUniqueID:uid];
     if (!device || !device.connected)
         return @"The selected Link was disconnected.";
+    if (device.suspended) return @"The selected Link is suspended.";
     AVAuthorizationStatus authorization =
         [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
     if (authorization == AVAuthorizationStatusDenied || authorization == AVAuthorizationStatusRestricted)
@@ -219,7 +350,11 @@ static NSString *capture(NSString *uid, int width, int height, int requestedFPS,
 
     NSError *error = nil;
     AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
-    if (!input) return error.localizedDescription ?: @"Could not open the selected Link.";
+    if (!input) {
+        *retryable = device.connected && !device.suspended &&
+                     error.code != AVErrorApplicationIsNotAuthorizedToUseDevice;
+        return error.localizedDescription ?: @"Could not open the selected Link.";
+    }
     AVCaptureSession *session = [[AVCaptureSession alloc] init];
     AVCaptureVideoDataOutput *output = [[AVCaptureVideoDataOutput alloc] init];
     output.alwaysDiscardsLateVideoFrames = YES;
@@ -228,10 +363,14 @@ static NSString *capture(NSString *uid, int width, int height, int requestedFPS,
     delegate->context = context;
     delegate->frame = frame;
     atomic_init(&delegate->frames, 0);
+    atomic_init(&delegate->fps, 0);
     dispatch_queue_t queue = dispatch_queue_create("org.gimbaldesk.link.video", DISPATCH_QUEUE_SERIAL);
     [session beginConfiguration];
     @try {
-        if (![session canAddInput:input]) return @"The selected Link is busy.";
+        if (![session canAddInput:input]) {
+            *retryable = true;
+            return @"The selected Link is busy.";
+        }
         [session addInput:input];
         if (![session canAddOutput:output]) return @"The Link cannot deliver video frames.";
         [session addOutput:output];
@@ -239,47 +378,26 @@ static NSString *capture(NSString *uid, int width, int height, int requestedFPS,
         [session commitConfiguration];
     }
     CMTime duration = kCMTimeInvalid;
-    AVCaptureDeviceFormat *format = bestFormat(device, width, height, requestedFPS, &duration);
+    AVCaptureDeviceFormat *format = bestFormat(device, lock->width, lock->height, lock->fps, &duration);
     if (!format) return @"The selected Link does not offer a video format in this orientation.";
-    NSString *failure = nil;
-    @try {
-        failure = startCapture(session, device, format, duration, output, delegate, queue, stop);
-        if (failure || stop(context)) return failure;
-        uint64_t last = 0;
-        double changedAt = NSProcessInfo.processInfo.systemUptime;
-        while (!stop(context)) {
-            uint64_t count = atomic_load(&delegate->frames);
-            double now = NSProcessInfo.processInfo.systemUptime;
-            if (count != last) {
-                last = count;
-                changedAt = now;
-            }
-            if (!device.connected || !session.running || now - changedAt > 6.0) {
-                failure = device.connected ? @"The selected Link stopped delivering frames."
-                                           : @"The selected Link was disconnected.";
-                break;
-            }
-            [NSThread sleepForTimeInterval:0.05];
-        }
-    } @finally {
-        [output setSampleBufferDelegate:nil queue:NULL];
-        [session stopRunning];
-        // All callbacks must end before the Rust context goes out of scope.
-        dispatch_sync(queue, ^{});
-    }
-    return failure;
+    return runSession(session, device, format, duration, output, delegate, queue, stop, retryable, lock);
 }
 
-void link_av_capture(const char *uid, int width, int height, int fps, void *context,
-                     StopCallback stop, FrameCallback frame, char *error, size_t capacity) {
+bool link_av_capture(const char *uid, int width, int height, int fps, void *context,
+                     StopCallback stop, FrameCallback frame, LockRequest requested,
+                     LockReport report, char *error, size_t capacity) {
     @autoreleasepool {
         NSString *failure;
+        bool retryable = false;
         @try {
-            failure = capture([NSString stringWithUTF8String:uid], width, height, fps,
-                              context, stop, frame);
+            FormatLock lock = {requested, report, width, height, fps, false, false};
+            failure = capture([NSString stringWithUTF8String:uid], context, stop, frame,
+                              &retryable, &lock);
         } @catch (NSException *exception) {
+            retryable = false;
             failure = exception.reason ?: @"Could not start Link video.";
         }
         snprintf(error, capacity, "%s", failure ? failure.UTF8String : "");
+        return retryable && !stop(context);
     }
 }

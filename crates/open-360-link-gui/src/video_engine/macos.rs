@@ -1,6 +1,6 @@
 use super::{
     advertised::{collect, RangeCallback},
-    CaptureDevice, Format, Stream,
+    CaptureDevice, CaptureFailure, Format, FormatLock, Stream,
 };
 use crate::formats::CaptureFormat;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -19,9 +19,11 @@ extern "C" {
         ctx: *mut c_void,
         stop: extern "C" fn(*mut c_void) -> bool,
         frame: extern "C" fn(*mut c_void, *const u8, usize, usize, usize, u32),
+        requested: extern "C" fn(*mut c_void) -> bool,
+        report: extern "C" fn(*mut c_void, bool),
         error: *mut c_char,
         capacity: usize,
-    );
+    ) -> bool;
 }
 
 pub(super) fn devices() -> Vec<CaptureDevice> {
@@ -50,9 +52,20 @@ pub(super) fn formats(device: &CaptureDevice) -> Vec<CaptureFormat> {
     collect(|ctx, found| unsafe { link_av_formats(uid.as_ptr(), ctx, found) })
 }
 
-pub(super) fn run(device: &CaptureDevice, mode: Format, stream: &Stream) -> Result<(), String> {
+pub(super) fn run(
+    device: &CaptureDevice,
+    mode: Format,
+    stream: &Stream,
+) -> Result<(), CaptureFailure> {
     extern "C" fn stop(ctx: *mut c_void) -> bool {
         unsafe { &*ctx.cast::<Stream>() }.stopped()
+    }
+    extern "C" fn requested(ctx: *mut c_void) -> bool {
+        let stream = unsafe { &*ctx.cast::<Stream>() };
+        stream.state.lock().unwrap().format_lock != FormatLock::Off
+    }
+    extern "C" fn report(ctx: *mut c_void, held: bool) {
+        unsafe { &*ctx.cast::<Stream>() }.report_format_lock(held);
     }
     extern "C" fn frame(
         ctx: *mut c_void,
@@ -88,11 +101,12 @@ pub(super) fn run(device: &CaptureDevice, mode: Format, stream: &Stream) -> Resu
             super::Pixels::Bgra(pixels),
         );
     }
-    let uid = CString::new(device.input.as_str()).map_err(|e| e.to_string())?;
+    let uid =
+        CString::new(device.input.as_str()).map_err(|e| CaptureFailure::Fatal(e.to_string()))?;
     let mut error = [0i8; 512];
-    // The delegate queue drains before link_av_capture returns. Both callbacks
+    // The delegate queue drains before link_av_capture returns. All callbacks
     // borrow the Stream for at most the duration of this call.
-    unsafe {
+    let interrupted = unsafe {
         link_av_capture(
             uid.as_ptr(),
             mode.width as i32,
@@ -101,14 +115,21 @@ pub(super) fn run(device: &CaptureDevice, mode: Format, stream: &Stream) -> Resu
             (stream as *const Stream).cast_mut().cast(),
             stop,
             frame,
+            requested,
+            report,
             error.as_mut_ptr(),
             error.len(),
-        );
-    }
+        )
+    };
     let error = unsafe { CStr::from_ptr(error.as_ptr()) };
     if error.to_bytes().is_empty() {
         Ok(())
     } else {
-        Err(error.to_string_lossy().into_owned())
+        let message = error.to_string_lossy().into_owned();
+        Err(if interrupted {
+            CaptureFailure::Interrupted(message)
+        } else {
+            CaptureFailure::Fatal(message)
+        })
     }
 }

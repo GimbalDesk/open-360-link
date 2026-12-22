@@ -172,6 +172,10 @@ jobs:
         if: env.TARGET == steps.host.outputs.target
         run: cargo test --locked --release --target "$TARGET" -p open-360-link-gui refreshing_during_recording_keeps_a_decodable_video -- --ignored --nocapture
 
+      - name: Verify preview recovery and recording across format changes
+        if: env.TARGET == steps.host.outputs.target
+        run: cargo test --locked --release --target "$TARGET" -p open-360-link-gui -- --ignored --nocapture preview_recovers_when_ffmpeg_stays_alive_but_stops_writing_frames recording_survives_a_reconnect_and_finishes_on_a_live_format_change
+
       - name: Verify FFmpeg accepts exact DirectShow frame intervals
         if: runner.os == 'Windows'
         run: cargo test --locked --release --target "$TARGET" -p open-360-link-gui ffmpeg_accepts_exact_directshow_frame_intervals -- --ignored --nocapture

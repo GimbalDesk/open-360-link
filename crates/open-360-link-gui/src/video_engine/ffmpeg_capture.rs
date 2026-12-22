@@ -1,11 +1,7 @@
-use super::CaptureDevice;
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use super::{ffmpeg_command, Format, Pixels, Stream};
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+use super::{ffmpeg_command, CaptureDevice, CaptureFailure, Format, Pixels, Stream};
 use std::{
     io::{BufRead, BufReader, Read},
-    process::Stdio,
+    process::{Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -35,15 +31,25 @@ type CaptureInput = std::fs::File;
 type CaptureInput = CaptureDevice;
 
 #[cfg(target_os = "linux")]
-fn open_node(device: &CaptureDevice, writable: bool) -> Result<CaptureInput, String> {
+fn open_node(device: &CaptureDevice, writable: bool) -> Result<CaptureInput, CaptureFailure> {
     let node = std::fs::OpenOptions::new()
         .read(true)
         .write(writable)
         .open(&device.input)
-        .map_err(|e| format!("Cannot open the selected Link: {e}"))?;
+        .map_err(|e| {
+            let message = format!("Cannot open the selected Link: {e}");
+            match e.kind() {
+                std::io::ErrorKind::ResourceBusy | std::io::ErrorKind::WouldBlock => {
+                    CaptureFailure::Interrupted(message)
+                }
+                _ => CaptureFailure::Fatal(message),
+            }
+        })?;
     // Pin the node before verifying its USB identity, including through FFmpeg startup.
     if !devices().contains(device) {
-        return Err("The selected Link was disconnected.".into());
+        return Err(CaptureFailure::Fatal(
+            "The selected Link was disconnected.".into(),
+        ));
     }
     Ok(node)
 }
@@ -192,7 +198,6 @@ pub(super) fn devices() -> Result<Vec<CaptureDevice>, String> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn frame_header(reader: &mut impl BufRead) -> Result<(usize, usize), String> {
     let mut lines = (0..3).map(|_| {
         let mut line = String::new();
@@ -265,15 +270,28 @@ fn fallback_modes(
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-pub(super) fn run(
+pub(super) fn capture() -> impl FnMut(&CaptureDevice, Format, &Stream) -> Result<(), CaptureFailure>
+{
+    let mut negotiated = None;
+    move |device, requested, stream| run(device, requested, stream, &mut negotiated)
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn run(
     device: &CaptureDevice,
     requested: Format,
     stream: &Stream,
-) -> Result<(), String> {
+    negotiated: &mut Option<(Format, Option<String>, String)>,
+) -> Result<(), CaptureFailure> {
     #[cfg(target_os = "linux")]
     let input = &open_node(device, true)?;
     #[cfg(target_os = "windows")]
     let input = device;
+    // On recovery, reopen just the working combination, including its exact
+    // native frame interval. Don't restart fallback negotiation on every retry.
+    if let Some((mode, pixel, rate)) = negotiated {
+        return attempt(input, *mode, stream, pixel.as_deref(), rate);
+    }
     let modes = std::iter::once(requested).chain(
         std::iter::once_with(|| {
             if stream.stopped() {
@@ -293,21 +311,24 @@ pub(super) fn run(
             if stream.stopped() {
                 return Ok(());
             }
-            *stream.state.lock().unwrap() = (super::CaptureStatus::Starting, None);
             match attempt(input, mode, stream, pixel.as_deref(), &rate) {
-                Ok(()) => return Ok(()),
-                Err(message) => {
-                    // A recording ends at a gap; a retry may negotiate a different format.
-                    stream.recording.lock().unwrap().take();
+                Err(CaptureFailure::Interrupted(message)) => {
+                    // Fallback modes are for negotiation failures. After live
+                    // video, reopen the same Link with a fresh device handle.
+                    if stream.state.lock().unwrap().frame.is_some() {
+                        *negotiated = Some((mode, pixel, rate));
+                        return Err(CaptureFailure::Interrupted(message));
+                    }
                     error = message;
                 }
+                other => return other,
             }
         }
     }
     if stream.stopped() {
         Ok(())
     } else {
-        Err(error)
+        Err(CaptureFailure::Fatal(error))
     }
 }
 
@@ -318,13 +339,20 @@ fn attempt(
     stream: &Stream,
     pixel: Option<&str>,
     rate: &str,
-) -> Result<(), String> {
+) -> Result<(), CaptureFailure> {
+    if stream.stopped() {
+        return Ok(());
+    }
     let mut cmd = ffmpeg_command();
     cmd.args(["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]);
     #[cfg(target_os = "linux")]
     {
-        cmd.stdin(input.try_clone().map_err(|e| e.to_string())?)
-            .args(["-f", "v4l2"]);
+        cmd.stdin(
+            input
+                .try_clone()
+                .map_err(|e| CaptureFailure::Fatal(e.to_string()))?,
+        )
+        .args(["-f", "v4l2"]);
     }
     #[cfg(target_os = "windows")]
     cmd.stdin(Stdio::null()).args(["-f", "dshow"]);
@@ -341,9 +369,12 @@ fn attempt(
     let input = format!("video={}", input.input);
     #[cfg(target_os = "linux")]
     let input = "/proc/self/fd/0".to_owned();
+    cmd.args(["-i", &input]);
+    capture_pipe(cmd, mode, stream)
+}
+
+fn capture_pipe(mut cmd: Command, mode: Format, stream: &Stream) -> Result<(), CaptureFailure> {
     cmd.args([
-        "-i",
-        &input,
         "-an",
         "-fps_mode",
         "passthrough",
@@ -357,17 +388,19 @@ fn attempt(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Could not start FFmpeg for the selected Link: {e}"))?;
+        .map_err(|e| {
+            CaptureFailure::Fatal(format!("Could not start FFmpeg for the selected Link: {e}"))
+        })?;
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let stderr = child.stderr.take().unwrap();
     let child = Mutex::new(child);
-    let progress = Mutex::new(Some(Instant::now()));
+    let progress = Mutex::new(Some((Instant::now(), Duration::from_secs(6))));
     let fps = std::sync::atomic::AtomicU32::new(mode.fps);
     std::thread::scope(|scope| {
         let watchdog = scope.spawn(|| loop {
             let since = *progress.lock().unwrap();
-            let Some(since) = since else { break };
-            if stream.stopped() || since.elapsed() >= Duration::from_secs(6) {
+            let Some((since, timeout)) = since else { break };
+            if stream.stopped() || since.elapsed() >= timeout {
                 let _ = child.lock().unwrap().kill();
                 break;
             }
@@ -396,12 +429,16 @@ fn attempt(
             if reader.read_exact(&mut pixels).is_err() {
                 break Err("Incomplete video frame.".into());
             }
-            *progress.lock().unwrap() = Some(Instant::now());
+            // Opening a camera can take several seconds. Once live, a stalled
+            // pipe should begin recovery promptly, even if FFmpeg stays alive.
+            let fps = fps.load(std::sync::atomic::Ordering::Relaxed);
+            let timeout = Duration::from_secs(if fps <= 1 { 2 } else { 1 });
+            *progress.lock().unwrap() = Some((Instant::now(), timeout));
             stream.publish(
                 Format {
                     width: w,
                     height: h,
-                    fps: fps.load(std::sync::atomic::Ordering::Relaxed),
+                    fps,
                 },
                 Pixels::Rgb(pixels),
             );
@@ -418,9 +455,9 @@ fn attempt(
         }
         result
     })
+    .map_err(CaptureFailure::Interrupted)
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn stream_fps(line: &str) -> Option<u32> {
     if !line.contains("Stream #") || !line.contains("Video:") {
         return None;
@@ -435,8 +472,50 @@ fn stream_fps(line: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::video_engine::VideoPreviewEngine;
+    use crate::video_engine::{CaptureStatus, VideoPreviewEngine};
     use open_360_link_protocol::{CameraModel, MockCameraTransport, UvcControlTransport};
+
+    #[test]
+    #[ignore = "requires FFmpeg with lavfi"]
+    fn preview_recovers_when_ffmpeg_stays_alive_but_stops_writing_frames() {
+        let camera = MockCameraTransport::new(CameraModel::Link);
+        let (mut engine, devices) = VideoPreviewEngine::live_fixture(camera.camera_info());
+        let mut opens = 0;
+        engine.start_capture_with(&devices[0].input, move |_, mode, stream| {
+            opens += 1;
+            assert!(opens <= 2);
+            let mut cmd = ffmpeg_command();
+            cmd.args(["-nostdin", "-nostats", "-re", "-f", "lavfi", "-i"]);
+            if opens == 1 {
+                // Emit a frame and keep the process alive with its pipe open.
+                cmd.args(["testsrc=size=16x8:rate=30", "-vf", "select=not(n)"]);
+            } else {
+                cmd.arg("testsrc=size=8x16:rate=30");
+            }
+            capture_pipe(cmd, mode, stream)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = engine.capture_status();
+            if matches!(
+                status,
+                CaptureStatus::Live {
+                    width: 8,
+                    height: 16,
+                    ..
+                }
+            ) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "preview did not recover: {status:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        engine.stop_physical_capture();
+        engine.worker.take().unwrap().join().unwrap();
+    }
 
     #[test]
     fn preview_binds_to_the_selected_camera_and_refuses_ambiguous_devices() {

@@ -18,6 +18,8 @@ mod format_lookup;
 mod microphone;
 mod microphone_setup;
 mod recording;
+#[cfg(test)]
+mod recovery_tests;
 mod save;
 #[cfg(target_os = "windows")]
 mod windows_device;
@@ -392,22 +394,57 @@ struct Frame {
     captured_at: Instant,
 }
 
+enum CaptureFailure {
+    Interrupted(String),
+    Fatal(String),
+}
+
 struct Stream {
     stop: AtomicBool,
-    state: Mutex<(CaptureStatus, Option<Arc<Frame>>)>,
-    recording: Mutex<Option<RecordingInput>>,
+    state: Mutex<StreamState>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormatLock {
+    Off,
+    Pending,
+    Held,
+    Unavailable,
+}
+
+struct StreamState {
+    status: CaptureStatus,
+    #[cfg(target_os = "macos")]
+    format_lock: FormatLock,
+    frame: Option<Arc<Frame>>,
+    live_since: Instant,
+    recording: Option<(Format, RecordingInput)>,
 }
 
 impl Stream {
     fn new(status: CaptureStatus) -> Self {
         Self {
             stop: false.into(),
-            state: Mutex::new((status, None)),
-            recording: Mutex::new(None),
+            state: Mutex::new(StreamState {
+                status,
+                #[cfg(target_os = "macos")]
+                format_lock: FormatLock::Off,
+                frame: None,
+                live_since: Instant::now(),
+                recording: None,
+            }),
         }
     }
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
+    }
+    #[cfg(target_os = "macos")]
+    fn report_format_lock(&self, held: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.format_lock != FormatLock::Off {
+            state.format_lock = if held { FormatLock::Held } else { FormatLock::Unavailable };
+        }
     }
     fn publish(&self, mode: Format, pixels: Pixels) {
         self.publish_at(mode, pixels, Instant::now());
@@ -421,17 +458,24 @@ impl Stream {
             pixels,
             captured_at,
         });
-        if let Some(recording) = self.recording.lock().unwrap().as_ref() {
-            recording.publish(&frame);
+        let mut state = self.state.lock().unwrap();
+        if state.frame.is_none() {
+            state.live_since = captured_at;
         }
-        *self.state.lock().unwrap() = (
-            CaptureStatus::Live {
-                width: mode.width,
-                height: mode.height,
-                fps: mode.fps,
-            },
-            Some(frame),
-        );
+        if let Some((recorded_mode, input)) = &state.recording {
+            if *recorded_mode == mode {
+                input.publish(&frame);
+            } else {
+                // Finalize the current clip before any new-format pixels reach FFmpeg.
+                state.recording.take();
+            }
+        }
+        state.status = CaptureStatus::Live {
+            width: mode.width,
+            height: mode.height,
+            fps: mode.fps,
+        };
+        state.frame = Some(frame);
     }
 }
 
@@ -502,8 +546,22 @@ impl VideoPreviewEngine {
         let mut engine = Self::idle();
         engine.active_device = Some(device.input.clone());
         engine.devices = vec![device.clone()];
-        engine.stream.publish(Format { width: 16, height: 8, fps: 30 }, Pixels::Rgb(vec![100; 16 * 8 * 3]));
+        engine.publish_fixture_frame(16, 8, 30);
         (engine, vec![device])
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_fixture_frame(&self, width: usize, height: usize, fps: u32) {
+        self.publish_fixture_frame_at(width, height, fps, Instant::now());
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_fixture_frame_at(&self, width: usize, height: usize, fps: u32, at: Instant) {
+        self.stream.publish_at(
+            Format { width, height, fps },
+            Pixels::Rgb(vec![100; width * height * 3]),
+            at,
+        );
     }
 
     #[cfg(test)]
@@ -535,7 +593,7 @@ impl VideoPreviewEngine {
     #[cfg(test)]
     pub(super) fn set_h264_probe_fixture(&mut self) {
         let stream = self.stream.state.lock().unwrap();
-        let mode = stream.1.as_ref().unwrap().mode;
+        let mode = stream.frame.as_ref().unwrap().mode;
         self.encoder_probes[RecordingCodec::H264 as usize] =
             Some((mode, EncoderProbe::Finished(Ok(RecordingEncoder::X264))));
     }
@@ -587,14 +645,38 @@ impl VideoPreviewEngine {
     }
 
     pub fn capture_fps(&self) -> u32 {
-        self.requested.fps
+        match self.capture_status() {
+            CaptureStatus::Live { fps, .. } => fps,
+            _ => self.requested.fps,
+        }
     }
     pub fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
     pub fn capture_status(&self) -> CaptureStatus {
-        self.stream.state.lock().unwrap().0.clone()
+        self.stream.state.lock().unwrap().status.clone()
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn format_lock(&self) -> FormatLock {
+        self.stream.state.lock().unwrap().format_lock
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn report_format_lock_fixture(&self, held: bool) {
+        self.stream.report_format_lock(held);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_format_lock(&self, enable: bool) {
+        let mut state = self.stream.state.lock().unwrap();
+        if !enable {
+            state.format_lock = FormatLock::Off;
+        } else if state.format_lock == FormatLock::Off {
+            state.format_lock = FormatLock::Pending;
+        }
+    }
+
     pub fn active_capture_device(&self) -> Option<&str> {
         self.active_device.as_deref()
     }
@@ -665,12 +747,29 @@ impl VideoPreviewEngine {
     }
 
     pub fn start_physical_capture(&mut self, source: &str) {
+        #[cfg(target_os = "macos")]
+        self.start_capture_with(source, macos::run);
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        self.start_capture_with(source, ffmpeg_capture::capture());
+    }
+
+    fn start_capture_with(
+        &mut self,
+        source: &str,
+        mut capture: impl FnMut(&CaptureDevice, Format, &Stream) -> Result<(), CaptureFailure>
+            + Send
+            + 'static,
+    ) {
+        #[cfg(target_os = "macos")]
+        let lock_requested = self.format_lock() != FormatLock::Off;
         self.stop_physical_capture();
         let Some(device) = self.devices.iter().find(|dev| dev.input == source).cloned() else {
             return;
         };
         self.active_device = Some(device.input.clone());
         self.stream = Arc::new(Stream::new(CaptureStatus::Starting));
+        #[cfg(target_os = "macos")]
+        self.set_format_lock(lock_requested);
         let stream = Arc::clone(&self.stream);
         let mode = self.requested;
         // AVFoundation and DirectShow cannot reliably open the new format until
@@ -680,23 +779,39 @@ impl VideoPreviewEngine {
             if let Some(old) = previous {
                 let _ = old.join();
             }
-            if stream.stopped() {
-                return;
-            }
-            #[cfg(target_os = "macos")]
-            let result = macos::run(&device, mode, &stream);
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
-            let result = ffmpeg_capture::run(&device, mode, &stream);
-            if !stream.stopped() {
-                stream.recording.lock().unwrap().take();
-                *stream.state.lock().unwrap() = (
-                    CaptureStatus::Failed(
-                        result
-                            .err()
-                            .unwrap_or_else(|| "Video capture ended.".into()),
-                    ),
-                    None,
-                );
+            let mut retries = None;
+            while !stream.stopped() {
+                let result = capture(&device, mode, &stream);
+                if stream.stopped() {
+                    return;
+                }
+                let mut state = stream.state.lock().unwrap();
+                if let Some(last) = state.frame.take() {
+                    // The initial open must deliver video to enable retries.
+                    // Require sustained video before resetting the budget.
+                    let live_for = last.captured_at.saturating_duration_since(state.live_since);
+                    if retries.is_none() || live_for >= Duration::from_secs(5) {
+                        retries = Some([200, 500, 1000].into_iter());
+                    }
+                }
+                let (message, delay_ms) = match result {
+                    Err(CaptureFailure::Interrupted(error)) => {
+                        (error, retries.as_mut().and_then(Iterator::next))
+                    }
+                    Err(CaptureFailure::Fatal(error)) => (error, None),
+                    Ok(()) => ("Video capture ended.".into(), None),
+                };
+                let Some(delay_ms) = delay_ms else {
+                    state.recording.take();
+                    state.status = CaptureStatus::Failed(message);
+                    return;
+                };
+                // Keep the same input and recorder. The writer fills a short
+                // gap if the format survives, and publish ends the clip otherwise.
+                state.status = CaptureStatus::Starting;
+                drop(state);
+                tracing::info!(delay_ms, "Preview interrupted, reopening the selected Link");
+                std::thread::park_timeout(Duration::from_millis(delay_ms));
             }
         }));
     }
@@ -711,6 +826,9 @@ impl VideoPreviewEngine {
         self.cancel_recording_microphone();
         self.microphone_setup.clear_preview();
         self.stream.stop.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
         if self.recording.is_some() {
             let _ = self.queue_recording_save(None);
         }
@@ -749,7 +867,7 @@ impl VideoPreviewEngine {
     }
 
     pub fn render_frame(&mut self, ctx: &Context, state: &CameraAppState) -> Option<TextureHandle> {
-        let frame = self.stream.state.lock().unwrap().1.clone()?;
+        let frame = self.stream.state.lock().unwrap().frame.clone()?;
         let effects = self.preview_effects(state);
         if self.rendered_image(&frame, effects).is_some() {
             return self.texture_handle.clone();
@@ -800,7 +918,7 @@ impl VideoPreviewEngine {
             .state
             .lock()
             .unwrap()
-            .1
+            .frame
             .clone()
             .ok_or("Wait for a live Link frame before taking a photo.")?;
         let effects = self.preview_effects(state);
@@ -906,7 +1024,7 @@ impl VideoPreviewEngine {
             .state
             .lock()
             .unwrap()
-            .1
+            .frame
             .clone()
             .ok_or("Wait for a live Link frame before recording.")?;
         let mode = first.mode;
@@ -929,7 +1047,10 @@ impl VideoPreviewEngine {
             self.microphone_setup.take_capture(),
             self.recording_ffmpeg,
         )?;
-        *self.stream.recording.lock().unwrap() = Some(input);
+        let mut state = self.stream.state.lock().unwrap();
+        if state.frame.as_ref().is_some_and(|frame| frame.mode == mode) {
+            state.recording = Some((mode, input));
+        }
         self.recording = Some(recording);
         Ok(path)
     }
@@ -985,9 +1106,7 @@ impl VideoPreviewEngine {
             .as_mut()
             .is_some_and(Recording::encoder_exited);
         if self.recording.is_some()
-            && (encoder_exited
-                || self.stream.recording.lock().unwrap().is_none()
-                || matches!(self.capture_status(), CaptureStatus::Failed(_)))
+            && (encoder_exited || self.stream.state.lock().unwrap().recording.is_none())
         {
             let _ = self.queue_recording_save(None);
         }
@@ -999,7 +1118,7 @@ impl VideoPreviewEngine {
             .recording
             .take()
             .ok_or("No active recording to stop.")?;
-        self.stream.recording.lock().unwrap().take();
+        self.stream.state.lock().unwrap().recording.take();
         recording.stop_microphone();
         self.saving_recording = Some(PendingSave::start(ctx, move || recording.finish()));
         Ok(())

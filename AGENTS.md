@@ -30,6 +30,8 @@ Run the real application code in automated tests. Substitute external dependenci
 
 Apple Silicon builds and runs its tests on a native ARM64 Mac. If GitHub cannot allocate one, **Re-run failed jobs** retries on ARM64. For a sustained capacity outage, run **Stage draft release** on `master` for the same version and enable the Intel fallback. This rebuilds the packages and cross-compiles the Apple Silicon app and tests on Intel.
 
+For a CI-only retry during the same outage, a maintainer can push an empty commit to `master` with the Git trailer `Intel-Fallback-For: <cancelled ARM job ID>`. The planner checks that GitHub could not allocate a runner for the previous commit and that application sources are unchanged. Run the tests on an ARM Mac separately. The cross-built downloads are excluded from automatic release reuse. Subsequent commits default to native ARM again.
+
 ### Set up the Homebrew release secret
 
 1. Open the [fine-grained token form](https://github.com/settings/personal-access-tokens/new?name=GimbalDesk%20Homebrew%20releases&target_name=GimbalDesk&actions=write). Check that the **Resource owner** is **GimbalDesk** and choose an expiration.

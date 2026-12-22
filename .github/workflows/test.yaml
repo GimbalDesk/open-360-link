@@ -30,8 +30,13 @@ jobs:
   plan:
     name: Select platforms and check packaging scripts
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     outputs:
       full: ${{ steps.plan.outputs.full }}
+      intel_fallback: ${{ steps.plan.outputs.intel_fallback }}
       version: ${{ steps.plan.outputs.version }}
       python_version: ${{ steps.python.outputs.python-version }}
     steps:
@@ -44,7 +49,12 @@ jobs:
         with:
           python-version-file: .python-version
       - id: plan
+        env:
+          PREVIOUS_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: bash scripts/ci/plan-workspace-ci.sh
+      - name: Check that only a confirmed runner outage permits an Intel retry
+        run: bash scripts/ci/test-workspace-plan.sh
       - name: Check committed release version
         env:
           RELEASE_VERSION: ${{ steps.plan.outputs.version }}
@@ -63,4 +73,5 @@ jobs:
       python_version: ${{ needs.plan.outputs.python_version }}
       version: ${{ needs.plan.outputs.version }}
       full: ${{ needs.plan.outputs.full == 'true' }}
+      intel_fallback: ${{ needs.plan.outputs.intel_fallback == 'true' }}
       preview: true

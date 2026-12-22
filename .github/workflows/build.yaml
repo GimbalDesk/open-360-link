@@ -78,7 +78,7 @@ jobs:
           if-no-files-found: error
 
   build:
-    name: Build on ${{ matrix.os }}
+    name: ${{ matrix.target == 'aarch64-apple-darwin' && inputs.intel_fallback && 'Cross-build Apple Silicon on Intel' || format('Build on {0}', matrix.os) }}
     needs: prepare
     timeout-minutes: 60
     strategy:
@@ -87,12 +87,11 @@ jobs:
         os:
           - ubuntu-24.04
           - ubuntu-24.04-arm
-          # Keep native Apple Silicon tests running while macOS 26 ARM hosts are scarce.
-          - macos-15
+          - macos-26
           - macos-26-intel
           - windows-2025
         include:
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
             label: macos-arm64
           - os: macos-26-intel
@@ -304,7 +303,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v7
         with:
-          name: verified-release-v1-${{ inputs.ref }}
+          # Only native master builds are eligible for automatic release reuse.
+          name: ${{ inputs.intel_fallback && 'cross-built' || 'verified' }}-release-v1-${{ inputs.ref }}
           path: release-assets/*
           if-no-files-found: error
           compression-level: 0

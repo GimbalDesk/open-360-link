@@ -394,6 +394,8 @@ struct Frame {
     captured_at: Instant,
 }
 
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(6);
+
 enum CaptureFailure {
     Interrupted(String),
     Fatal(String),
@@ -930,7 +932,7 @@ impl VideoPreviewEngine {
                     return;
                 }
                 let mut state = stream.state.lock().unwrap();
-                let timed_out = state.frame.is_none() && opened_at.elapsed() >= Duration::from_secs(6);
+                let timed_out = state.frame.is_none() && opened_at.elapsed() >= FIRST_FRAME_TIMEOUT;
                 if let Some(last) = state.frame.take() {
                     // A single stray frame should never create an endless loop.
                     let live_for = last.captured_at.saturating_duration_since(state.live_since);

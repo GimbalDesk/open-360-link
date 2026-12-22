@@ -1,10 +1,14 @@
-use super::{ffmpeg_command, CaptureDevice, CaptureFailure, Format, Pixels, Stream};
+use super::{
+    ffmpeg_command, CaptureDevice, CaptureFailure, Format, Pixels, Stream, FIRST_FRAME_TIMEOUT,
+};
 use std::{
     io::{BufRead, BufReader, Read},
     process::{Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
 };
+
+type InputOption = (Format, Option<String>, String);
 
 #[cfg(target_os = "windows")]
 mod directshow_formats;
@@ -287,13 +291,8 @@ fn run(
     input: &CaptureInput,
     requested: Format,
     stream: &Stream,
-    negotiated: &mut Option<(Format, Option<String>, String)>,
+    negotiated: &mut Option<InputOption>,
 ) -> Result<(), CaptureFailure> {
-    // On recovery, reopen just the working combination, including its exact
-    // native frame interval. Don't restart fallback negotiation on every retry.
-    if let Some((mode, pixel, rate)) = negotiated {
-        return attempt(input, *mode, stream, pixel.as_deref(), rate);
-    }
     let modes = std::iter::once(requested).chain(
         std::iter::once_with(|| {
             if stream.stopped() {
@@ -307,29 +306,57 @@ fn run(
         })
         .flatten(),
     );
+    let options = modes.flat_map(|mode| {
+        capture_options(input, mode).map(move |(pixel, rate)| (mode, pixel, rate))
+    });
+    negotiate(
+        stream,
+        negotiated,
+        options,
+        |mode, pixel, rate, deadline| attempt(input, mode, stream, pixel, rate, deadline),
+    )
+}
+
+fn negotiate(
+    stream: &Stream,
+    negotiated: &mut Option<InputOption>,
+    options: impl IntoIterator<Item = InputOption>,
+    mut open: impl FnMut(Format, Option<&str>, &str, Instant) -> Result<(), CaptureFailure>,
+) -> Result<(), CaptureFailure> {
+    // All pixel formats and fallback rates share a single startup budget.
+    // Once live, reopen only the known working mode on subsequent recovery.
+    let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+    if let Some((mode, pixel, rate)) = negotiated {
+        return open(*mode, pixel.as_deref(), rate, deadline);
+    }
+    let timed_out = || CaptureFailure::Fatal("Timed out waiting for the first Link frame.".into());
     let mut error = "No supported capture mode was available.".to_owned();
-    for mode in modes {
-        for (pixel, rate) in capture_options(input, mode) {
-            if stream.stopped() {
-                return Ok(());
-            }
-            match attempt(input, mode, stream, pixel.as_deref(), &rate) {
-                Err(CaptureFailure::Interrupted(message)) => {
-                    // Fallback modes are for negotiation failures. After live
-                    // video, reopen the same Link with a fresh device handle.
-                    if stream.state.lock().unwrap().frame.is_some() {
-                        *negotiated = Some((mode, pixel, rate));
-                        return Err(CaptureFailure::Interrupted(message));
-                    }
-                    // Trying other pixel formats cannot free a busy device.
-                    // Let the preview worker back off before opening it again.
-                    if device_busy(&message) {
-                        return Err(CaptureFailure::Interrupted(message));
-                    }
-                    error = message;
+    for (mode, pixel, rate) in options {
+        if stream.stopped() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(timed_out());
+        }
+        match open(mode, pixel.as_deref(), &rate, deadline) {
+            Err(CaptureFailure::Interrupted(message)) => {
+                // Fallback modes are for negotiation failures. After live
+                // video, reopen the same Link with a fresh device handle.
+                if stream.state.lock().unwrap().frame.is_some() {
+                    *negotiated = Some((mode, pixel, rate));
+                    return Err(CaptureFailure::Interrupted(message));
                 }
-                other => return other,
+                if Instant::now() >= deadline {
+                    return Err(timed_out());
+                }
+                // Trying other pixel formats cannot free a busy device.
+                // Let the preview worker back off before opening it again.
+                if device_busy(&message) {
+                    return Err(CaptureFailure::Interrupted(message));
+                }
+                error = message;
             }
+            other => return other,
         }
     }
     if stream.stopped() {
@@ -346,6 +373,7 @@ fn attempt(
     stream: &Stream,
     pixel: Option<&str>,
     rate: &str,
+    deadline: Instant,
 ) -> Result<(), CaptureFailure> {
     if stream.stopped() {
         return Ok(());
@@ -378,7 +406,7 @@ fn attempt(
     #[cfg(target_os = "linux")]
     let input = "/proc/self/fd/0".to_owned();
     cmd.args(["-i", &input]);
-    capture_pipe(cmd, mode, stream)
+    capture_pipe(cmd, mode, stream, deadline)
 }
 
 fn device_busy(message: &str) -> bool {
@@ -388,7 +416,12 @@ fn device_busy(message: &str) -> bool {
         || message.contains("already in use")
 }
 
-fn capture_pipe(mut cmd: Command, mode: Format, stream: &Stream) -> Result<(), CaptureFailure> {
+fn capture_pipe(
+    mut cmd: Command,
+    mode: Format,
+    stream: &Stream,
+    deadline: Instant,
+) -> Result<(), CaptureFailure> {
     cmd.args([
         "-an",
         "-fps_mode",
@@ -409,13 +442,14 @@ fn capture_pipe(mut cmd: Command, mode: Format, stream: &Stream) -> Result<(), C
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let stderr = child.stderr.take().unwrap();
     let child = Mutex::new(child);
-    let progress = Mutex::new(Some((Instant::now(), Duration::from_secs(6))));
+    let progress = Mutex::new(Some(deadline));
     let fps = std::sync::atomic::AtomicU32::new(mode.fps);
     std::thread::scope(|scope| {
         let watchdog = scope.spawn(|| loop {
-            let since = *progress.lock().unwrap();
-            let Some((since, timeout)) = since else { break };
-            if stream.stopped() || since.elapsed() >= timeout {
+            let Some(deadline) = *progress.lock().unwrap() else {
+                break;
+            };
+            if stream.stopped() || Instant::now() >= deadline {
                 let _ = child.lock().unwrap().kill();
                 break;
             }
@@ -450,7 +484,7 @@ fn capture_pipe(mut cmd: Command, mode: Format, stream: &Stream) -> Result<(), C
             // pipe should begin recovery promptly, even if FFmpeg stays alive.
             let fps = fps.load(std::sync::atomic::Ordering::Relaxed);
             let timeout = Duration::from_secs(if fps <= 1 { 2 } else { 1 });
-            *progress.lock().unwrap() = Some((Instant::now(), timeout));
+            *progress.lock().unwrap() = Some(Instant::now() + timeout);
             stream.publish(
                 Format {
                     width: w,
@@ -560,6 +594,42 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg with lavfi"]
+    fn silent_ffmpeg_does_not_restart_the_timeout_for_each_fallback() {
+        let camera = MockCameraTransport::new(CameraModel::Link);
+        let (mut engine, devices) = VideoPreviewEngine::live_fixture(camera.camera_info());
+        engine.set_requested_fps_fixture(60);
+        let started = Instant::now();
+        engine.start_capture_with(&devices[0].input, move |_, mode, stream| {
+            let options = [60, 30].map(|fps| (Format { fps, ..mode }, None, fps.to_string()));
+            negotiate(stream, &mut None, options, |mode, _, _, deadline| {
+                assert_eq!(
+                    mode.fps, 60,
+                    "started a fallback after the startup deadline"
+                );
+                let mut cmd = ffmpeg_command();
+                cmd.args([
+                    "-nostdin",
+                    "-nostats",
+                    "-re",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=16x8:rate=30",
+                    "-vf",
+                    "select=0",
+                ]);
+                capture_pipe(cmd, mode, stream, deadline)
+            })
+        });
+        engine.worker.take().unwrap().join().unwrap();
+        assert!(
+            matches!(engine.capture_status(), CaptureStatus::Failed(s) if s.contains("Timed out"))
+        );
+        assert!(started.elapsed() < Duration::from_secs(9));
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg with lavfi"]
     fn preview_recovers_when_ffmpeg_stays_alive_but_stops_writing_frames() {
         let camera = MockCameraTransport::new(CameraModel::Link);
         let (mut engine, devices) = VideoPreviewEngine::live_fixture(camera.camera_info());
@@ -575,7 +645,7 @@ mod tests {
             } else {
                 cmd.arg("testsrc=size=8x16:rate=30");
             }
-            capture_pipe(cmd, mode, stream)
+            capture_pipe(cmd, mode, stream, Instant::now() + FIRST_FRAME_TIMEOUT)
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

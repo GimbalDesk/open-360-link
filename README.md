@@ -40,6 +40,8 @@ On the original Link, returning to the previous orientation in **Manual** restor
 
 If the camera is briefly busy or live video stops, Open 360 Link retries automatically. If the camera remains busy, stop video in the other app and click **Retry preview**. After a USB disconnect, the app reconnects when it recognizes the same camera. A paused preview stays paused. If the app can't tell which camera returned, choose one from the list.
 
+Open **Settings → Camera logs** to check the incoming frame rate, automatic retries and frames skipped by the preview. On macOS you can also check whether the format lock is active. Viewing these details leaves the camera running.
+
 On supported cameras, the buttons below the preview also let you follow a person with **Tracking**, keep them in frame with **Auto frame**, show a whiteboard, or switch to **Desk view** or **Overhead** for a tabletop shot.
 
 ### Save a position

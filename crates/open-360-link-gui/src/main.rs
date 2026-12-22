@@ -680,8 +680,12 @@ impl Insta360App {
         if self.state.show_preferences {
             let connected = self.has_camera_controls() && matches!(self.selected_device, DeviceSelection::Usb(_));
             #[cfg(not(target_arch = "wasm32"))]
-            if settings::take_encoder_retry(ctx) {
-                self.video_engine.retry_failed_encoder(video_engine::RecordingCodec::Hevc);
+            {
+                self.state.preview_diagnostics = matches!(self.selected_device, DeviceSelection::Usb(_))
+                    .then(|| self.video_engine.preview_diagnostics());
+                if settings::take_encoder_retry(ctx) {
+                    self.video_engine.retry_failed_encoder(video_engine::RecordingCodec::Hevc);
+                }
             }
             let recording_options = || {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -850,6 +854,7 @@ impl eframe::App for Insta360App {
             .set_capture_format(target_w as usize, target_h as usize, target_fps);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.video_engine.watch_preview(ctx, &self.state);
             self.video_engine.update_preview_microphone(
                 self.state.recording_microphone,
                 &self.state.microphone_source,
@@ -870,19 +875,6 @@ impl eframe::App for Insta360App {
             self.poll_recording_preparation(ctx);
             if self.video_engine.is_saving_recording() || self.video_engine.is_saving_screenshot() {
                 ctx.request_repaint_after(Duration::from_millis(100));
-            }
-
-            // Discovery wakes the UI itself. Only the capture worker needs frame polling.
-            if self.state.preview_open && matches!(
-                self.video_engine.capture_status(),
-                video_engine::CaptureStatus::Starting | video_engine::CaptureStatus::Live { .. }
-            ) {
-                let repaint_ms = if self.video_engine.capture_fps() >= 50 {
-                    16
-                } else {
-                    33
-                };
-                ctx.request_repaint_after(Duration::from_millis(repaint_ms));
             }
 
             // 1. One-time hardware initialization once the physical video stream is open and delivering frames

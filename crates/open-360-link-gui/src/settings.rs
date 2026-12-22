@@ -426,10 +426,15 @@ fn appearance_settings(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn next_section(ui: &mut Ui, title: &str, theme: &InsTheme) {
+fn section_divider(ui: &mut Ui) {
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(6.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn next_section(ui: &mut Ui, title: &str, theme: &InsTheme) {
+    section_divider(ui);
     heading(ui, title, theme);
 }
 
@@ -686,6 +691,50 @@ fn save_shortcuts(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn preview_diagnostics(ui: &mut Ui, state: &CameraAppState, theme: &InsTheme) {
+    use crate::video_engine::CaptureStatus;
+    let Some(info) = &state.preview_diagnostics else { return };
+    let format = match info.status {
+        _ if !state.preview_open => tr("Preview paused").to_owned(),
+        CaptureStatus::Idle | CaptureStatus::Failed(_) => tr("Preview unavailable").to_owned(),
+        CaptureStatus::Starting => tr("Connecting").to_owned(),
+        CaptureStatus::Live { width, height, fps } => tr_format!(
+            "{width} × {height} · {fps} fps",
+            "{width} × {height} · {fps} кадр/с"
+        ),
+    };
+    let incoming = match info.incoming_fps {
+        _ if !state.preview_open => "—".to_owned(),
+        Some(rate) => tr_format!("{rate:.1} fps", "{rate:.1} кадр/с"),
+        None if matches!(info.status, CaptureStatus::Live { .. }) => tr("Measuring…").to_owned(),
+        None => "—".to_owned(),
+    };
+    heading(ui, tr("Preview diagnostics"), theme);
+    egui::Grid::new("preview-diagnostics")
+        .spacing(vec2(24., 4.))
+        .show(ui, |ui| {
+            let mut row = |label: &str, value: &str| {
+                let title = ui.label(RichText::new(label).color(theme.text02));
+                let value = ui.label(value);
+                ui.end_row();
+                title.union(value)
+            };
+            row(tr("Nominal format"), &format);
+            row(tr("Incoming frame rate"), &incoming);
+            row(tr("Automatic retries"), &info.retries.to_string())
+                .on_hover_text(tr("Automatic attempts to reopen the camera since preview started."));
+            row(tr("Frames skipped by preview"), &info.skipped.to_string())
+                .on_hover_text(tr("Frames replaced by a newer frame between preview draws."));
+            #[cfg(target_os = "macos")]
+            row(
+                tr("Format lock"),
+                crate::format_picker::LockStatus::from_capture(state, &info.status, info.lock).label(),
+            );
+        });
+    section_divider(ui);
+}
+
 fn section(
     ui: &mut Ui,
     state: &mut CameraAppState,
@@ -699,6 +748,8 @@ fn section(
         }
         PreferenceTab::Hotkeys => controls::show(ui, state, theme),
         PreferenceTab::GetLog => {
+            #[cfg(not(target_arch = "wasm32"))]
+            preview_diagnostics(ui, state, theme);
             heading(ui, tr("Camera logs"), theme);
             ui.label(tr("The camera restarts as a read-only USB drive. Copy the Log folder from the drive, then reconnect the camera to resume video."));
             ui.add_space(8.0);

@@ -700,6 +700,7 @@ mod tests {
         assert!(!commands
             .iter()
             .any(|command| matches!(command, ViewportCommand::WindowLevel(_))));
+        compact.drop_without_applying_deltas();
 
         let full = ctx.run_pass(RawInput::default(), |ctx| app.leave_compact_mode(ctx));
         assert_eq!(app.state.ui_mode, UiMode::MainWindow);
@@ -707,6 +708,78 @@ mod tests {
             .commands
             .iter()
             .any(|command| matches!(command, ViewportCommand::WindowLevel(_))));
+        full.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn preview_wakes_once_for_the_latest_frame_and_idle_toolbar_skips_video() {
+        use eframe::App;
+        use std::sync::mpsc;
+
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut app = Insta360App::disconnected(CameraAppState::default());
+        app.state.recording_microphone = false;
+        app.video_engine = VideoPreviewEngine::live_fixture(app.controller.camera_info()).0;
+        let (wake, requests) = mpsc::channel();
+        ctx.set_repaint_observer(move |request| {
+            if request.delay < Duration::from_millis(1) {
+                wake.send(()).unwrap();
+            }
+        });
+        let draw = |app: &mut Insta360App| {
+            let mut frame = eframe::Frame::_new_kittest();
+            let output = ctx.run_ui(RawInput::default(), |ui| {
+                app.logic(ui.ctx(), &mut frame);
+                app.ui(ui, &mut frame);
+            });
+            let delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+            let uploads: Vec<_> = output
+                .textures_delta
+                .set
+                .iter()
+                .filter(|(id, _)| **id != egui::TextureId::default())
+                .flat_map(|(_, changes)| changes.iter().map(|delta| delta.image.resolution()))
+                .collect();
+            output.drop_without_applying_deltas();
+            // Count only wakes from the camera between passes.
+            requests.try_iter().for_each(drop);
+            (delay, uploads)
+        };
+        for _ in 0..5 {
+            draw(&mut app);
+        }
+        app.video_engine.publish_fixture_frame(16, 8, 30);
+        app.video_engine.publish_fixture_frame(32, 16, 60);
+        assert_eq!(requests.try_iter().count(), 1);
+        let (delay, uploads) = draw(&mut app);
+        assert_eq!(uploads, [[32, 16]]);
+        assert!(
+            delay >= Duration::from_millis(100),
+            "redundant redraw: {delay:?}"
+        );
+
+        app.enter_compact_mode(&ctx);
+        for _ in 0..5 {
+            draw(&mut app);
+        }
+        let (delay, _) = draw(&mut app);
+        assert!((Duration::from_millis(200)..=Duration::from_millis(500)).contains(&delay));
+        for _ in 0..60 {
+            app.video_engine.publish_fixture_frame(32, 16, 60);
+        }
+        assert_eq!(requests.try_iter().count(), 0);
+        app.video_engine.publish_fixture_frame(16, 32, 30);
+        assert_eq!(requests.try_iter().count(), 1, "missed rotation");
+        app.state.nudge_stop_at = Some(Instant::now() + Duration::from_millis(120));
+        let (delay, uploads) = draw(&mut app);
+        assert!(uploads.is_empty());
+        assert!(delay <= Duration::from_millis(120), "delayed gimbal stop");
+        app.state.nudge_stop_at = None;
+        app.leave_compact_mode(&ctx);
+        assert_eq!(draw(&mut app).1, [[16, 32]]);
+        app.video_engine.publish_fixture_frame(16, 32, 30);
+        assert_eq!(requests.try_iter().count(), 1);
     }
 
     #[test]

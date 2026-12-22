@@ -10,7 +10,7 @@ use crate::Insta360App;
 
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LockStatus {
+pub(super) enum LockStatus {
     Off,
     Inactive,
     Pending,
@@ -20,7 +20,36 @@ enum LockStatus {
 
 #[cfg(target_os = "macos")]
 impl LockStatus {
-    fn label(self) -> &'static str {
+    pub(super) fn from_capture(
+        state: &crate::state::CameraAppState,
+        status: &CaptureStatus,
+        lock: crate::video_engine::FormatLock,
+    ) -> Self {
+        use crate::video_engine::FormatLock;
+        if !state.lock_video_format {
+            return LockStatus::Off;
+        }
+        if !state.preview_open {
+            return LockStatus::Inactive;
+        }
+        match status {
+            CaptureStatus::Idle | CaptureStatus::Failed(_) => LockStatus::Inactive,
+            CaptureStatus::Starting => LockStatus::Pending,
+            CaptureStatus::Live { width, height, fps } => match lock {
+                FormatLock::Unavailable => LockStatus::Unavailable,
+                FormatLock::Held
+                    if state.format_preset
+                        == CaptureFormat::new(*width as u32, *height as u32, *fps) =>
+                {
+                    LockStatus::Locked
+                }
+                // During rotation the lock can precede the first matching frame.
+                _ => LockStatus::Pending,
+            },
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
         tr(match self {
             Self::Off => "Format unlocked",
             Self::Inactive => "Lock inactive",
@@ -99,28 +128,7 @@ fn format_description(format: CaptureFormat) -> String {
 impl Insta360App {
     #[cfg(target_os = "macos")]
     fn format_lock_status(&self, status: &CaptureStatus) -> LockStatus {
-        use crate::video_engine::FormatLock;
-        if !self.state.lock_video_format {
-            return LockStatus::Off;
-        }
-        if !self.state.preview_open {
-            return LockStatus::Inactive;
-        }
-        match status {
-            CaptureStatus::Idle | CaptureStatus::Failed(_) => LockStatus::Inactive,
-            CaptureStatus::Starting => LockStatus::Pending,
-            CaptureStatus::Live { width, height, fps } => match self.video_engine.format_lock() {
-                FormatLock::Unavailable => LockStatus::Unavailable,
-                FormatLock::Held
-                    if self.state.format_preset
-                        == CaptureFormat::new(*width as u32, *height as u32, *fps) =>
-                {
-                    LockStatus::Locked
-                }
-                // During rotation the lock can precede the first matching frame.
-                _ => LockStatus::Pending,
-            },
-        }
+        LockStatus::from_capture(&self.state, status, self.video_engine.format_lock())
     }
 
     #[cfg(target_os = "macos")]

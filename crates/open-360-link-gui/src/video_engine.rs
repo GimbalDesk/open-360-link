@@ -413,8 +413,53 @@ pub(crate) enum FormatLock {
     Unavailable,
 }
 
+pub(crate) struct PreviewDiagnostics {
+    pub status: CaptureStatus,
+    pub incoming_fps: Option<f64>,
+    pub retries: u32,
+    pub skipped: u64,
+    #[cfg(target_os = "macos")]
+    pub lock: FormatLock,
+}
+
+#[derive(Default)]
+struct PreviewStats {
+    sample_start: Option<Instant>,
+    intervals: u32,
+    incoming_fps: Option<f64>,
+    retries: u32,
+    frames_since_draw: Option<u64>,
+    skipped: u64,
+}
+
+impl PreviewStats {
+    fn received(&mut self, now: Instant, changed: bool) {
+        if let Some(frames) = &mut self.frames_since_draw {
+            *frames += 1;
+        }
+        // Measure intervals at capture, independent of UI speed. A new format
+        // or a reopened stream needs its own sample without the gap in between.
+        if changed {
+            self.sample_start = Some(now);
+            self.intervals = 0;
+            self.incoming_fps = None;
+            return;
+        }
+        self.intervals += 1;
+        let elapsed = now.saturating_duration_since(*self.sample_start.get_or_insert(now));
+        if elapsed >= Duration::from_secs(1) {
+            self.incoming_fps = Some(f64::from(self.intervals) / elapsed.as_secs_f64());
+            self.sample_start = Some(now);
+            self.intervals = 0;
+        }
+    }
+}
+
 struct StreamState {
     status: CaptureStatus,
+    stats: PreviewStats,
+    repaint: Option<Context>,
+    repaint_on_frame: bool,
     #[cfg(target_os = "macos")]
     format_lock: FormatLock,
     frame: Option<Arc<Frame>>,
@@ -428,6 +473,9 @@ impl Stream {
             stop: false.into(),
             state: Mutex::new(StreamState {
                 status,
+                stats: PreviewStats::default(),
+                repaint: None,
+                repaint_on_frame: false,
                 #[cfg(target_os = "macos")]
                 format_lock: FormatLock::Off,
                 frame: None,
@@ -439,11 +487,29 @@ impl Stream {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
+
+    // Take the subscription once per UI pass. A burst only replaces the latest
+    // frame, and the capture mutex is never held while calling into egui.
+    fn wake_ui(mut state: std::sync::MutexGuard<'_, StreamState>) {
+        let repaint = state.repaint.take();
+        drop(state);
+        if let Some(ctx) = repaint {
+            // egui schedules two passes for a zero delay. A video frame needs one.
+            ctx.request_repaint_after_for(Duration::from_nanos(1), egui::ViewportId::ROOT);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn report_format_lock(&self, held: bool) {
         let mut state = self.state.lock().unwrap();
-        if state.format_lock != FormatLock::Off {
-            state.format_lock = if held { FormatLock::Held } else { FormatLock::Unavailable };
+        let next = if held {
+            FormatLock::Held
+        } else {
+            FormatLock::Unavailable
+        };
+        if state.format_lock != FormatLock::Off && state.format_lock != next {
+            state.format_lock = next;
+            Self::wake_ui(state);
         }
     }
     fn publish(&self, mode: Format, pixels: Pixels) {
@@ -470,12 +536,18 @@ impl Stream {
                 state.recording.take();
             }
         }
-        state.status = CaptureStatus::Live {
+        let live = CaptureStatus::Live {
             width: mode.width,
             height: mode.height,
             fps: mode.fps,
         };
+        let changed = state.status != live;
+        state.stats.received(captured_at, changed);
+        state.status = live;
         state.frame = Some(frame);
+        if changed || state.repaint_on_frame {
+            Self::wake_ui(state);
+        }
     }
 }
 
@@ -644,6 +716,37 @@ impl VideoPreviewEngine {
         }
     }
 
+    pub(super) fn watch_preview(&self, ctx: &Context, app: &CameraAppState) {
+        let visible = app.ui_mode == crate::state::UiMode::MainWindow
+            && ctx.input(|i| i.viewport().visible() != Some(false));
+        let mut state = self.stream.state.lock().unwrap();
+        if !visible || !app.preview_open {
+            state.stats.frames_since_draw = None;
+        }
+        if !app.preview_open
+            || !matches!(
+                state.status,
+                CaptureStatus::Starting | CaptureStatus::Live { .. }
+            )
+        {
+            return;
+        }
+        state.repaint = Some(ctx.clone());
+        // render_frame opts in when the preview is actually drawn. The compact
+        // toolbar only needs frame-rate updates for the recording level meter.
+        state.repaint_on_frame = app.recording_busy();
+        drop(state);
+
+        // Keep hardware sync running even if the stream stalls or the preview
+        // is hidden. Nudge, tracking and input deadlines can still wake us sooner.
+        let fallback_ms = if app.recording_busy() && self.capture_fps() < 30 {
+            33
+        } else {
+            250
+        };
+        ctx.request_repaint_after(Duration::from_millis(fallback_ms));
+    }
+
     pub fn capture_fps(&self) -> u32 {
         match self.capture_status() {
             CaptureStatus::Live { fps, .. } => fps,
@@ -655,6 +758,24 @@ impl VideoPreviewEngine {
     }
     pub fn capture_status(&self) -> CaptureStatus {
         self.stream.state.lock().unwrap().status.clone()
+    }
+
+    pub(super) fn preview_diagnostics(&self) -> PreviewDiagnostics {
+        let state = self.stream.state.lock().unwrap();
+        PreviewDiagnostics {
+            status: state.status.clone(),
+            incoming_fps: state.frame.as_ref().and_then(|frame| {
+                if frame.captured_at.elapsed() >= Duration::from_secs(1) {
+                    Some(0.0)
+                } else {
+                    state.stats.incoming_fps
+                }
+            }),
+            retries: state.stats.retries,
+            skipped: state.stats.skipped,
+            #[cfg(target_os = "macos")]
+            lock: state.format_lock,
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -792,7 +913,12 @@ impl VideoPreviewEngine {
             // first attempt. Share one bounded retry budget with live stalls.
             const DELAYS_MS: [u64; 3] = [200, 500, 1000];
             let mut retries = DELAYS_MS.into_iter();
+            let mut first = true;
             while !stream.stopped() {
+                if !first {
+                    stream.state.lock().unwrap().stats.retries += 1;
+                }
+                first = false;
                 let opened_at = Instant::now();
                 let result = capture(&device, mode, &stream);
                 if stream.stopped() {
@@ -818,12 +944,14 @@ impl VideoPreviewEngine {
                 let Some(delay_ms) = delay_ms else {
                     state.recording.take();
                     state.status = CaptureStatus::Failed(message);
+                    Stream::wake_ui(state);
                     return;
                 };
                 // Keep the same input and recorder. The writer fills a short
                 // gap if the format survives, and publish ends the clip otherwise.
+                state.stats.frames_since_draw = None;
                 state.status = CaptureStatus::Starting;
-                drop(state);
+                Stream::wake_ui(state);
                 tracing::info!(delay_ms, "Preview interrupted, reopening the selected Link");
                 std::thread::park_timeout(Duration::from_millis(delay_ms));
             }
@@ -881,7 +1009,16 @@ impl VideoPreviewEngine {
     }
 
     pub fn render_frame(&mut self, ctx: &Context, state: &CameraAppState) -> Option<TextureHandle> {
-        let frame = self.stream.state.lock().unwrap().frame.clone()?;
+        let frame = {
+            let mut stream = self.stream.state.lock().unwrap();
+            stream.repaint_on_frame = true;
+            let frame = stream.frame.clone()?;
+            // Only count frames replaced between visible preview draws.
+            if let Some(received) = stream.stats.frames_since_draw.replace(0) {
+                stream.stats.skipped += received.saturating_sub(1);
+            }
+            frame
+        };
         let effects = self.preview_effects(state);
         if self.rendered_image(&frame, effects).is_some() {
             return self.texture_handle.clone();
@@ -1200,6 +1337,96 @@ fn apply_filter(p: &mut RgbFloat, mode: FilterMode) {
 mod preview_tests {
     use super::*;
     use open_360_link_protocol::CameraModel;
+
+    #[test]
+    fn camera_logs_distinguish_incoming_rate_from_nominal_and_preview_skips() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut app = crate::Insta360App::disconnected(CameraAppState {
+            show_preferences: true,
+            preference_tab: crate::state::PreferenceTab::GetLog,
+            format_preset: crate::formats::CaptureFormat::new(16, 8, 60),
+            #[cfg(target_os = "macos")]
+            lock_video_format: true,
+            ..Default::default()
+        });
+        let camera = app.controller.camera_info().clone();
+        let (_, devices) = VideoPreviewEngine::live_fixture(&camera);
+        app.selected_device = crate::DeviceSelection::Usb(camera);
+        app.video_engine.set_capture_devices(Ok(devices.clone()));
+        app.video_engine.set_capture_format(16, 8, 60);
+        #[cfg(target_os = "macos")]
+        app.video_engine.set_format_lock(true);
+
+        let (ready, live) = mpsc::channel();
+        let (finish, done) = mpsc::channel();
+        let mut first = true;
+        app.video_engine.start_capture_with(&devices[0].input, move |_, mode, stream| {
+            if std::mem::take(&mut first) {
+                return Err(CaptureFailure::Interrupted("busy".into()));
+            }
+            #[cfg(target_os = "macos")]
+            stream.report_format_lock(true);
+            let start = Instant::now() - Duration::from_secs(1);
+            for i in 0..=25 {
+                let at = start + Duration::from_millis(i * 40);
+                stream.publish_at(mode, Pixels::Rgb(vec![0; 16 * 8 * 3]), at);
+            }
+            ready.send(()).unwrap();
+            let _ = done.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        });
+        live.recv_timeout(Duration::from_secs(5)).unwrap();
+        let paint = |app: &mut crate::Insta360App| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(760., 500.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_pass(input, |ctx| {
+                assert!(app.video_engine.render_frame(ctx, &app.state).is_some());
+                app.render_modals(ctx, &crate::theme::InsTheme::new(false));
+            });
+            let mut labels = Vec::new();
+            for entry in &output.shapes {
+                if let egui::Shape::Text(text) = &entry.shape {
+                    labels.push(text.galley.text().to_owned());
+                }
+            }
+            output.drop_without_applying_deltas();
+            labels
+        };
+        paint(&mut app);
+        for _ in 0..3 {
+            app.video_engine.publish_fixture_frame(16, 8, 60);
+        }
+        let labels = paint(&mut app);
+        for pair in [
+            ["Nominal format", "16 × 8 · 60 fps"],
+            ["Incoming frame rate", "25.0 fps"],
+            ["Automatic retries", "1"],
+            ["Frames skipped by preview", "2"],
+            #[cfg(target_os = "macos")]
+            ["Format lock", "Format locked"],
+        ] {
+            assert!(labels.windows(2).any(|w| w == pair), "{pair:?} in {labels:?}");
+        }
+        // A hidden preview does not attempt to draw these frames.
+        app.state.ui_mode = crate::state::UiMode::Toolbar;
+        app.video_engine.watch_preview(&ctx, &app.state);
+        for _ in 0..3 {
+            app.video_engine.publish_fixture_frame(8, 16, 30);
+        }
+        app.state.ui_mode = crate::state::UiMode::MainWindow;
+        let labels = paint(&mut app);
+        assert!(labels.windows(2).any(|w| w == ["Frames skipped by preview", "2"]));
+        assert!(labels.iter().any(|label| label == "Measuring…"));
+        assert!(!labels.iter().any(|label| label == "Format locked"));
+        finish.send(()).unwrap();
+        app.video_engine.stop_physical_capture();
+    }
 
     fn wait_for_photo(engine: &mut VideoPreviewEngine) -> Result<PathBuf, String> {
         let deadline = Instant::now() + Duration::from_secs(5);

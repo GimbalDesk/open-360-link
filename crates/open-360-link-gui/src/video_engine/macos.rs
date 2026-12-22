@@ -19,7 +19,7 @@ extern "C" {
         ctx: *mut c_void,
         stop: extern "C" fn(*mut c_void) -> bool,
         frame: extern "C" fn(*mut c_void, *const u8, usize, usize, usize, u32),
-        requested: extern "C" fn(*mut c_void) -> bool,
+        requested: extern "C" fn(*mut c_void, bool) -> bool,
         report: extern "C" fn(*mut c_void, bool),
         error: *mut c_char,
         capacity: usize,
@@ -60,9 +60,12 @@ pub(super) fn run(
     extern "C" fn stop(ctx: *mut c_void) -> bool {
         unsafe { &*ctx.cast::<Stream>() }.stopped()
     }
-    extern "C" fn requested(ctx: *mut c_void) -> bool {
+    extern "C" fn requested(ctx: *mut c_void, changing_format: bool) -> bool {
         let stream = unsafe { &*ctx.cast::<Stream>() };
-        stream.state.lock().unwrap().format_lock != FormatLock::Off
+        let state = stream.state.lock().unwrap();
+        !stream.stopped()
+            && state.format_lock != FormatLock::Off
+            && (!changing_format || state.recording.is_none())
     }
     extern "C" fn report(ctx: *mut c_void, held: bool) {
         unsafe { &*ctx.cast::<Stream>() }.report_format_lock(held);

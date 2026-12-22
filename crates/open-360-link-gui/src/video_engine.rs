@@ -788,24 +788,29 @@ impl VideoPreviewEngine {
             if let Some(old) = previous {
                 let _ = old.join();
             }
-            let mut retries = None;
+            // A meeting client may still be opening the camera on our very
+            // first attempt. Share one bounded retry budget with live stalls.
+            const DELAYS_MS: [u64; 3] = [200, 500, 1000];
+            let mut retries = DELAYS_MS.into_iter();
             while !stream.stopped() {
+                let opened_at = Instant::now();
                 let result = capture(&device, mode, &stream);
                 if stream.stopped() {
                     return;
                 }
                 let mut state = stream.state.lock().unwrap();
+                let timed_out = state.frame.is_none() && opened_at.elapsed() >= Duration::from_secs(6);
                 if let Some(last) = state.frame.take() {
-                    // The initial open must deliver video to enable retries.
-                    // Require sustained video before resetting the budget.
+                    // A single stray frame should never create an endless loop.
                     let live_for = last.captured_at.saturating_duration_since(state.live_since);
-                    if retries.is_none() || live_for >= Duration::from_secs(5) {
-                        retries = Some([200, 500, 1000].into_iter());
+                    if live_for >= Duration::from_secs(5) {
+                        retries = DELAYS_MS.into_iter();
                     }
                 }
                 let (message, delay_ms) = match result {
                     Err(CaptureFailure::Interrupted(error)) => {
-                        (error, retries.as_mut().and_then(Iterator::next))
+                        // Don't multiply a full first-frame watchdog timeout.
+                        (error, if timed_out { None } else { retries.next() })
                     }
                     Err(CaptureFailure::Fatal(error)) => (error, None),
                     Ok(()) => ("Video capture ended.".into(), None),

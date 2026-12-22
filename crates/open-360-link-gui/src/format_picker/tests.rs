@@ -379,6 +379,7 @@ fn stale_catalog_cannot_commit_and_fallback_shows_what_is_live() {
     assert!(view.bounds("Live · 16 × 8 at 30 fps").is_some());
     assert!(view.bounds("Requested · 1080p 30fps").is_none());
     assert!(view.bounds("1920 × 1080 · 30 fps").is_some());
+    assert!(view.bounds("Restore 1920 × 1080 at 30 fps").is_none());
     assert!(view
         .bounds("Standard choices · camera format list unavailable")
         .is_some());
@@ -406,12 +407,53 @@ fn shared_preview_shows_portrait_dimensions_and_keeps_the_landscape_request() {
             .bounds(&format!("Live · {width} × {height} at {fps} fps"))
             .is_some());
         assert!(view.bounds("Requested · 1080p 60fps").is_none());
-        assert!(view.bounds("1920 × 1080 · 60 fps").is_some());
+        assert!(view.bounds("Restore 1920 × 1080 at 60 fps").is_some());
         view.key(Key::Escape);
         view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
         assert!(view.bounds("1080p 60fps").is_some());
         assert_eq!(view.app.state.format_preset, requested);
     }
+}
+
+#[test]
+fn restore_reopens_a_supported_saved_format_only_while_the_live_feed_differs() {
+    let mut view = Workspace::new(false);
+    let saved = CaptureFormat::default();
+    view.app.state.format_preset = saved;
+    let (mut preview, _) =
+        crate::video_engine::VideoPreviewEngine::live_fixture(view.app.controller.camera_info());
+    preview.with_format_catalog_fixture(FormatCatalog::new(vec![saved]));
+    preview.publish_fixture_frame(1920, 1080, 30);
+    view.app.video_engine = preview;
+
+    let action = "Restore 1920 × 1080 at 30 fps";
+    view.click("1080p 30fps");
+    assert!(view.bounds(action).is_none());
+    view.app.video_engine.publish_fixture_frame(1920, 1080, 25);
+    view.tab_to(action);
+    view.app.state.preparing_recording = true;
+    view.key(Key::Enter);
+    assert!(view.bounds(action).is_none());
+    assert!(view.app.video_engine.has_live_physical_frame());
+    view.app.state.preparing_recording = false;
+
+    view.app
+        .video_engine
+        .with_format_catalog_fixture(FormatCatalog::new(vec![CaptureFormat::new(1920, 1080, 25)]));
+    view.click("1080p 25fps");
+    assert!(view.bounds(action).is_none());
+    view.key(Key::Escape);
+
+    view.app
+        .video_engine
+        .with_format_catalog_fixture(FormatCatalog::new(vec![saved]));
+    view.click("1080p 25fps");
+    view.click(action);
+    // The fixture uses a non-openable camera ID. A real reopen drops the old frame.
+    assert!(!view.app.video_engine.has_live_physical_frame());
+    assert!(view.bounds("Frame rate").is_none());
+    assert_eq!(view.app.state.format_preset, saved);
+    assert_eq!(view.changes, 0);
 }
 
 #[cfg(target_os = "macos")]

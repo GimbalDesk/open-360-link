@@ -28,6 +28,11 @@ static void (^onTick)(void);
 @end
 
 @implementation TestFormat
+// A single 30 fps mode for the lock retry's real format chooser.
+- (NSArray *)videoSupportedFrameRateRanges { return @[self]; }
+- (double)minFrameRate { return 30; }
+- (double)maxFrameRate { return 30; }
+- (CMTime)minFrameDuration { return CMTimeMake(1, 30); }
 - (instancetype)initWithWidth:(int)width height:(int)height {
     if ((self = [super init])) {
         OSStatus result = CMVideoFormatDescriptionCreate(NULL, kCVPixelFormatType_32BGRA, width,
@@ -44,6 +49,7 @@ static void (^onTick)(void);
 // The device, session and output exchange a handful of Objective-C messages.
 // Sharing one double lets startRunning observe all three at the moment the stream opens.
 @interface TestCapture : NSObject
+@property(nonatomic, copy) NSArray<TestFormat *> *formats;
 @property(nonatomic, strong) TestFormat *activeFormat;
 @property(nonatomic) CMTime activeVideoMinFrameDuration;
 @property(nonatomic) CMTime activeVideoMaxFrameDuration;
@@ -141,8 +147,11 @@ static bool keepRunning(void *context) {
     return false;
 }
 
-static bool wantLock, reportedLock, stopRequested;
-static bool requested(void *context) { (void)context; return wantLock; }
+static bool wantLock, reportedLock, stopRequested, recording;
+static bool requested(void *context, bool changingFormat) {
+    (void)context;
+    return wantLock && !(changingFormat && recording);
+}
 static void report(void *context, bool held) { (void)context; reportedLock = held; }
 static bool stopping(void *context) { (void)context; return stopRequested; }
 
@@ -192,7 +201,7 @@ static void checkStartup(int width, int height, CMTime duration, Negotiation neg
     };
 
     dispatch_queue_t queue = dispatch_queue_create("test.capture", DISPATCH_QUEUE_SERIAL);
-    FormatLock lock = {requested, report, width, height, (int)nominalFPS, false, false};
+    FormatLock lock = {requested, report, width, height, (int)nominalFPS, 0, false, 0};
     NSString *error = startCapture((id)camera, (id)camera, (id)wanted, duration,
                                    (id)camera, delegate, queue, keepRunning, &lock);
     assert(camera.running && !camera.locked);
@@ -263,7 +272,7 @@ static void checkStartup(int width, int height, CMTime duration, Negotiation neg
         bool retryable = false;
         error = monitorCapture((id)camera, delegate, keepRunning, &retryable, &lock);
         onTick = nil;
-        assert(error && !retryable && ticks == 54 && camera.formatWrites == 1);
+        assert(error && retryable && ticks == 54 && camera.formatWrites == 1);
         camera.suspended = NO;
         // With no further transitions, real silence should trigger fast recovery.
         double stalledAt = uptime;
@@ -295,7 +304,7 @@ static void checkFormatLock(Negotiation negotiation) {
     dispatch_queue_t queue = dispatch_queue_create("test.lock", DISPATCH_QUEUE_SERIAL);
     wantLock = true;
     reportedLock = stopRequested = false;
-    FormatLock lock = {requested, report, 32, 18, 30, false, false};
+    FormatLock lock = {requested, report, 32, 18, 30, 0, false, 0};
     __block int ticks = 0;
     onTick = ^{
         ++ticks;
@@ -322,7 +331,72 @@ static void checkFormatLock(Negotiation negotiation) {
     assert(camera.lockAttempts == (negotiation == SelectedFormat ? 2 : 1));
     assert(camera.formatWrites == (negotiation == AlreadyLocked ? 0 : negotiation == OnlyLowerRate ? 2 : 1));
     assert((error == nil) == (negotiation == SelectedFormat));
-    assert(retryable == (negotiation == TransientPortrait));
+    assert(retryable == (negotiation != SelectedFormat));
+}
+
+typedef enum {
+    ReleasedAfterStartup,
+    ReleasedAfterToggle,
+    PersistentContention,
+    DisabledWhileWaiting,
+    RecordingWhileWaiting,
+} LockScenario;
+
+static void checkContendedLock(LockScenario scenario) {
+    TestFormat *wanted = [[TestFormat alloc] initWithWidth:32 height:18];
+    TestFormat *portrait = [[TestFormat alloc] initWithWidth:18 height:32];
+    TestCapture *camera = [TestCapture new];
+    camera.formats = @[wanted, portrait];
+    camera.connected = YES;
+    camera.lockedByOtherClient = YES;
+    [camera overrideFormat:portrait];
+    __weak TestCapture *weakCamera = camera;
+    camera.whenStarting = ^{ deliverSample(weakCamera, portrait); };
+
+    Delivered delivered = {0};
+    Delivered *live = &delivered;
+    LinkFrameDelegate *delegate = [LinkFrameDelegate new];
+    delegate->context = live;
+    delegate->frame = record;
+    atomic_init(&delegate->frames, 0);
+    atomic_init(&delegate->fps, 0);
+    dispatch_queue_t queue = dispatch_queue_create("test.contention", DISPATCH_QUEUE_SERIAL);
+    wantLock = scenario != ReleasedAfterToggle;
+    recording = reportedLock = stopRequested = false;
+    FormatLock lock = {requested, report, 32, 18, 30, 0, false, 0};
+    __block int ticks = 0;
+    onTick = ^{
+        ++ticks;
+        assert(camera.running && reportedLock == camera.locked);
+        deliverSample(camera, camera.activeFormat);
+        if (ticks == 1) {
+            assert(live->width == 18 && live->fps == 25 && !reportedLock);
+            wantLock = scenario != DisabledWhileWaiting;
+            recording = scenario == RecordingWhileWaiting;
+        }
+        if (ticks == 4) {
+            // No busy loop while the other client is configuring its preview.
+            assert(camera.lockAttempts == (scenario == ReleasedAfterToggle ? 2 : 1));
+        }
+        if (ticks == 12 && scenario != PersistentContention) camera.lockedByOtherClient = NO;
+        if (ticks == 100) {
+            if (scenario == ReleasedAfterStartup || scenario == ReleasedAfterToggle) {
+                assert(reportedLock && live->width == 32 && live->fps == 30);
+                assert(camera.formatWrites == 1);
+            } else {
+                assert(!reportedLock && live->width == 18 && live->fps == 25);
+                assert(!camera.formatWrites);
+                assert(camera.lockAttempts == (scenario == PersistentContention ? 4 : 1));
+            }
+            stopRequested = true;
+        }
+    };
+    bool retryable = false;
+    NSString *error = runSession((id)camera, (id)camera, (id)wanted, CMTimeMake(1, 30),
+                                 (id)camera, delegate, queue, stopping, &retryable, &lock);
+    onTick = nil;
+    assert(!error && !retryable && !reportedLock && !camera.locked && !camera.running);
+    assert(delivered.count >= 100);
 }
 
 int main(void) {
@@ -339,6 +413,11 @@ int main(void) {
         checkFormatLock(AlreadyLocked);
         checkFormatLock(OnlyLowerRate);
         checkFormatLock(TransientPortrait);
+        checkContendedLock(ReleasedAfterStartup);
+        checkContendedLock(ReleasedAfterToggle);
+        checkContendedLock(PersistentContention);
+        checkContendedLock(DisabledWhileWaiting);
+        checkContendedLock(RecordingWhileWaiting);
     }
     return 0;
 }

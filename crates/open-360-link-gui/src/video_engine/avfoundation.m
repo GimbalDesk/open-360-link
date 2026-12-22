@@ -5,7 +5,7 @@
 typedef void (*ListCallback)(void *, const char *, uint16_t, uint16_t, uint8_t);
 typedef bool (*StopCallback)(void *);
 typedef void (*FrameCallback)(void *, const uint8_t *, size_t, size_t, size_t, uint32_t);
-typedef bool (*LockRequest)(void *);
+typedef bool (*LockRequest)(void *, bool changingFormat);
 typedef void (*LockReport)(void *, bool);
 
 // Confined to the session worker. Never unlock another client's configuration.
@@ -13,7 +13,9 @@ typedef struct {
     LockRequest requested;
     LockReport report;
     int width, height, fps;
-    bool attempted, held;
+    unsigned attempts;
+    bool held;
+    double retryAt;
 } FormatLock;
 
 static NSNumber *numberProperty(io_service_t device, CFStringRef name) {
@@ -181,6 +183,20 @@ static void releaseFormat(AVCaptureDevice *device, FormatLock *lock) {
     }
 }
 
+static bool contended(NSError *error) {
+    return [error.domain isEqualToString:AVFoundationErrorDomain] &&
+           error.code == AVErrorDeviceLockedForConfigurationByAnotherProcess;
+}
+
+// Retry only a short-lived denial of configuration access. Never repeat a
+// format write that the device rejected, or stop the shared stream to retry.
+static void recordAttempt(FormatLock *lock, bool busy) {
+    static const double delays[] = {0.25, 0.75, 2.0};
+    unsigned index = lock->attempts++;
+    lock->retryAt = busy && index < sizeof(delays) / sizeof(delays[0])
+        ? NSProcessInfo.processInfo.systemUptime + delays[index] : 0;
+}
+
 static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device,
                               AVCaptureDeviceFormat *format, CMTime duration,
                               AVCaptureVideoDataOutput *output, LinkFrameDelegate *delegate,
@@ -189,8 +205,7 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
     CMVideoDimensions target = formatSize(format);
     NSError *error = nil;
     BOOL locked = [device lockForConfiguration:&error];
-    if (!locked && (![error.domain isEqualToString:AVFoundationErrorDomain] ||
-                    error.code != AVErrorDeviceLockedForConfigurationByAnotherProcess))
+    if (!locked && !contended(error))
         return error.localizedDescription ?: @"Could not select the video format.";
 
     CMVideoDimensions actual;
@@ -222,8 +237,10 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
             return @"The Link did not report a usable video format.";
         fps = nominalFPS(device);
         if (!fps) return @"The Link did not report a usable frame duration.";
-        lock->attempted = lock->requested(delegate->context);
-        lock->held = locked && lock->attempted && matchesRequest(device, lock);
+        if (lock->requested(delegate->context, false)) {
+            recordAttempt(lock, !locked);
+            lock->held = locked && matchesRequest(device, lock);
+        }
     } @finally {
         if (locked && !lock->held) [device unlockForConfiguration];
     }
@@ -240,6 +257,39 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
     return nil;
 }
 
+static void tryFormatLock(AVCaptureDevice *device, void *context, FormatLock *lock) {
+    lock->retryAt = 0;
+    if (!lock->requested(context, true)) return;
+    NSError *error = nil;
+    lock->held = [device lockForConfiguration:&error];
+    recordAttempt(lock, !lock->held && contended(error));
+    if (!lock->held || matchesRequest(device, lock)) return;
+
+    CMTime duration = kCMTimeInvalid;
+    AVCaptureDeviceFormat *format = bestFormat(device, lock->width, lock->height,
+                                               lock->fps, &duration);
+    // Recording may have started while waiting for configuration access.
+    if (format && formatSize(format).width == lock->width &&
+        formatSize(format).height == lock->height &&
+        llround(1.0 / CMTimeGetSeconds(duration)) == lock->fps &&
+        lock->requested(context, true))
+        applyFormat(device, format, duration);
+}
+
+static void updateFormatLock(AVCaptureDevice *device, void *context, FormatLock *lock) {
+    bool wanted = lock->requested(context, false);
+    if (!wanted) {
+        lock->attempts = 0;
+        lock->retryAt = 0;
+    } else if (!lock->attempts ||
+               (lock->retryAt && NSProcessInfo.processInfo.systemUptime >= lock->retryAt)) {
+        tryFormatLock(device, context, lock);
+    }
+    if (lock->held && (!wanted || !matchesRequest(device, lock)))
+        releaseFormat(device, lock);
+    lock->report(context, lock->held);
+}
+
 static NSString *monitorCapture(AVCaptureDevice *device, LinkFrameDelegate *delegate,
                                 StopCallback stop, bool *retryable, FormatLock *lock) {
     uint64_t last = 0;
@@ -249,27 +299,11 @@ static NSString *monitorCapture(AVCaptureDevice *device, LinkFrameDelegate *dele
     while (!stop(delegate->context)) {
         @autoreleasepool {
             if (!device.connected) return @"The selected Link was disconnected.";
-            if (device.suspended) return @"The selected Link is suspended.";
-            // A live toggle gets one attempt. On refusal, continue displaying
-            // the shared feed without repeatedly fighting another client.
-            bool wanted = lock->requested(delegate->context);
-            if (wanted && !lock->attempted) {
-                NSError *error = nil;
-                lock->held = [device lockForConfiguration:&error];
-                if (lock->held && !matchesRequest(device, lock)) {
-                    CMTime duration = kCMTimeInvalid;
-                    AVCaptureDeviceFormat *format = bestFormat(device, lock->width, lock->height,
-                                                               lock->fps, &duration);
-                    if (format && formatSize(format).width == lock->width &&
-                        formatSize(format).height == lock->height &&
-                        llround(1.0 / CMTimeGetSeconds(duration)) == lock->fps)
-                        applyFormat(device, format, duration);
-                }
+            if (device.suspended) {
+                *retryable = true;
+                return @"The selected Link is suspended.";
             }
-            lock->attempted = wanted;
-            if (lock->held && (!wanted || !matchesRequest(device, lock)))
-                releaseFormat(device, lock);
-            lock->report(delegate->context, lock->held);
+            updateFormatLock(device, delegate->context, lock);
             // Read the nominal rate off the sample queue. A shared client can
             // change only the frame duration, with no change in dimensions.
             uint32_t fps = nominalFPS(device);
@@ -310,7 +344,7 @@ static NSString *runSession(AVCaptureSession *session, AVCaptureDevice *device,
         NSString *failure = startCapture(session, device, format, duration, output, delegate,
                                          queue, stop, lock);
         if (failure) {
-            *retryable = device.connected && !device.suspended;
+            *retryable = device.connected;
             return failure;
         }
         return monitorCapture(device, delegate, stop, retryable, lock);
@@ -331,7 +365,10 @@ static NSString *capture(NSString *uid, void *context, StopCallback stop, FrameC
     AVCaptureDevice *device = [AVCaptureDevice deviceWithUniqueID:uid];
     if (!device || !device.connected)
         return @"The selected Link was disconnected.";
-    if (device.suspended) return @"The selected Link is suspended.";
+    if (device.suspended) {
+        *retryable = true;
+        return @"The selected Link is suspended.";
+    }
     AVAuthorizationStatus authorization =
         [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
     if (authorization == AVAuthorizationStatusDenied || authorization == AVAuthorizationStatusRestricted)
@@ -351,7 +388,7 @@ static NSString *capture(NSString *uid, void *context, StopCallback stop, FrameC
     NSError *error = nil;
     AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
     if (!input) {
-        *retryable = device.connected && !device.suspended &&
+        *retryable = device.connected &&
                      error.code != AVErrorApplicationIsNotAuthorizedToUseDevice;
         return error.localizedDescription ?: @"Could not open the selected Link.";
     }
@@ -390,7 +427,7 @@ bool link_av_capture(const char *uid, int width, int height, int fps, void *cont
         NSString *failure;
         bool retryable = false;
         @try {
-            FormatLock lock = {requested, report, width, height, fps, false, false};
+            FormatLock lock = {requested, report, width, height, fps, 0, false, 0};
             failure = capture([NSString stringWithUTF8String:uid], context, stop, frame,
                               &retryable, &lock);
         } @catch (NSException *exception) {

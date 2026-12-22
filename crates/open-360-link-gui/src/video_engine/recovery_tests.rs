@@ -84,7 +84,7 @@ fn preview_recovers_on_the_same_input_and_pause_cancels_the_next_retry() {
 fn preview_reports_failed_opens_and_limits_retries_even_if_a_frame_slips_through() {
     let mut engine = preview();
     for (was_live, permanent, expected_opens) in
-        [(false, false, 1), (true, true, 1), (true, false, 4)]
+        [(false, true, 1), (false, false, 4), (true, true, 1), (true, false, 4)]
     {
         let mut opens = 0;
         engine.start_capture_with(INPUT, move |_, mode, stream| {

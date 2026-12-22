@@ -273,20 +273,22 @@ fn fallback_modes(
 pub(super) fn capture() -> impl FnMut(&CaptureDevice, Format, &Stream) -> Result<(), CaptureFailure>
 {
     let mut negotiated = None;
-    move |device, requested, stream| run(device, requested, stream, &mut negotiated)
+    move |device, requested, stream| {
+        #[cfg(target_os = "linux")]
+        let input = &open_node(device, true)?;
+        #[cfg(target_os = "windows")]
+        let input = device;
+        run(input, requested, stream, &mut negotiated)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn run(
-    device: &CaptureDevice,
+    input: &CaptureInput,
     requested: Format,
     stream: &Stream,
     negotiated: &mut Option<(Format, Option<String>, String)>,
 ) -> Result<(), CaptureFailure> {
-    #[cfg(target_os = "linux")]
-    let input = &open_node(device, true)?;
-    #[cfg(target_os = "windows")]
-    let input = device;
     // On recovery, reopen just the working combination, including its exact
     // native frame interval. Don't restart fallback negotiation on every retry.
     if let Some((mode, pixel, rate)) = negotiated {
@@ -319,6 +321,11 @@ fn run(
                         *negotiated = Some((mode, pixel, rate));
                         return Err(CaptureFailure::Interrupted(message));
                     }
+                    // Trying other pixel formats cannot free a busy device.
+                    // Let the preview worker back off before opening it again.
+                    if device_busy(&message) {
+                        return Err(CaptureFailure::Interrupted(message));
+                    }
                     error = message;
                 }
                 other => return other,
@@ -344,7 +351,8 @@ fn attempt(
         return Ok(());
     }
     let mut cmd = ffmpeg_command();
-    cmd.args(["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]);
+    cmd.env("LC_ALL", "C")
+        .args(["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]);
     #[cfg(target_os = "linux")]
     {
         cmd.stdin(
@@ -371,6 +379,13 @@ fn attempt(
     let input = "/proc/self/fd/0".to_owned();
     cmd.args(["-i", &input]);
     capture_pipe(cmd, mode, stream)
+}
+
+fn device_busy(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("device or resource busy")
+        || message.contains("device is busy")
+        || message.contains("already in use")
 }
 
 fn capture_pipe(mut cmd: Command, mode: Format, stream: &Stream) -> Result<(), CaptureFailure> {
@@ -411,7 +426,9 @@ fn capture_pipe(mut cmd: Command, mode: Format, stream: &Stream) -> Result<(), C
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 if let Some(actual) = stream_fps(&line) {
                     fps.store(actual, std::sync::atomic::Ordering::Relaxed);
-                } else if line.to_ascii_lowercase().contains("error") {
+                } else if device_busy(&line)
+                    || (line.to_ascii_lowercase().contains("error") && !device_busy(&last_error))
+                {
                     last_error = line;
                 }
             }
@@ -474,6 +491,72 @@ mod tests {
     use super::*;
     use crate::video_engine::{CaptureStatus, VideoPreviewEngine};
     use open_360_link_protocol::{CameraModel, MockCameraTransport, UvcControlTransport};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires FFmpeg and the Linux vivid test driver on /dev/video0"]
+    fn preview_recovers_when_another_v4l2_client_releases_the_camera() {
+        use std::{fs, io::Read, sync::mpsc};
+        // Never open a real webcam in this scenario.
+        let name = fs::read_to_string("/sys/class/video4linux/video0/name").unwrap();
+        assert!(name.starts_with("vivid-"));
+        let mut owner = ffmpeg_command()
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "v4l2",
+                "-video_size",
+                "640x360",
+                "-i",
+                "/dev/video0",
+                "-f",
+                "rawvideo",
+                "-",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        owner.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+        let camera = MockCameraTransport::new(CameraModel::Link);
+        let (mut engine, devices) = VideoPreviewEngine::live_fixture(camera.camera_info());
+        engine.requested = Format {
+            width: 1280,
+            height: 720,
+            fps: 30,
+        };
+        let (failed, wait) = mpsc::channel();
+        let mut negotiated = None;
+        engine.start_capture_with(&devices[0].input, move |_, mode, stream| {
+            let input = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/video0")
+                .unwrap();
+            let result = run(&input, mode, stream, &mut negotiated);
+            let _ = failed.send(());
+            result
+        });
+        let first = wait.recv_timeout(Duration::from_secs(5));
+        let _ = owner.kill();
+        owner.wait().unwrap();
+        first.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.capture_status() == CaptureStatus::Starting && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            engine.capture_status(),
+            CaptureStatus::Live {
+                width: 1280,
+                height: 720,
+                fps: 30
+            }
+        );
+        engine.stop_physical_capture();
+        engine.worker.take().unwrap().join().unwrap();
+    }
 
     #[test]
     #[ignore = "requires FFmpeg with lavfi"]

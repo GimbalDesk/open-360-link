@@ -349,8 +349,17 @@ impl Insta360App {
         if !hidden_click && self.state.lock_video_format != lock_format {
             self.set_format_lock(ui.ctx(), lock_format);
         }
-        if let Some(selected) = selected.filter(|format| *format != requested && !hidden_click) {
-            self.commit_preview_format(selected);
+        if let Some(action) = selected.filter(|_| !hidden_click) {
+            match action {
+                PickerAction::Select(format) => self.commit_preview_format(format),
+                #[cfg(not(target_arch = "wasm32"))]
+                PickerAction::Restore => {
+                    // Reopen the current input without changing the saved format or lock.
+                    self.video_engine.retry_capture();
+                    Popup::close_id(ui.ctx(), id);
+                    button.request_focus();
+                }
+            }
             ui.ctx().request_repaint();
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -411,6 +420,12 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
     response
 }
 
+enum PickerAction {
+    Select(CaptureFormat),
+    #[cfg(not(target_arch = "wasm32"))]
+    Restore,
+}
+
 fn show_choices(
     ui: &mut Ui,
     advertised: Option<&FormatCatalog>,
@@ -418,7 +433,7 @@ fn show_choices(
     live: Option<CaptureFormat>,
     height: f32,
     session: &mut PickerSession,
-) -> Option<CaptureFormat> {
+) -> Option<PickerAction> {
     use std::borrow::Cow;
     let catalog = advertised.map_or_else(
         || Cow::Owned(FormatCatalog::fallback(requested)),
@@ -433,7 +448,8 @@ fn show_choices(
         ui.label(tr("No formats available for the current camera settings."));
         return None;
     };
-    if let Some(actual) = live.filter(|actual| *actual != requested) {
+    let mismatch = live.filter(|actual| *actual != requested);
+    if let Some(actual) = mismatch {
         ui.label(
             RichText::new(tr_format!(
                 "Live · {} × {} at {} fps",
@@ -458,6 +474,16 @@ fn show_choices(
         ui.label(RichText::new(tr("HDR limits resolution and frame rate.")).small());
     }
     ui.separator();
+    // The fallback catalog always includes the preference, even if the
+    // connected camera cannot use it. Only offer a verified, exact mode.
+    #[cfg(not(target_arch = "wasm32"))]
+    if mismatch.is_some() && advertised.is_some() && current == requested && selected.is_none() {
+        let label = tr_format!("Restore {}", "Вернуть {}", format_description(requested));
+        return ui
+            .add_sized(vec2(ui.available_width(), 27.), egui::Button::new(label))
+            .clicked()
+            .then_some(PickerAction::Restore);
+    }
     let format = selected.unwrap_or(requested);
     ui.label(tr_format!(
         "{} × {} · {} fps",
@@ -466,7 +492,7 @@ fn show_choices(
         format.height,
         format.fps
     ));
-    selected
+    selected.map(PickerAction::Select)
 }
 
 fn columns(

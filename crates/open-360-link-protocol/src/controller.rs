@@ -819,6 +819,17 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
     }
 
     pub fn set_video_mode(&self, mode: VideoMode, aux: &VideoModeAuxData) -> Result<(), TransportError> {
+        self.set_video_mode_with_wait(mode, aux, std::thread::sleep)
+    }
+
+    /// Keep the camera available for safety stops during tracking discovery.
+    /// The caller supplies the wait between firmware polls.
+    pub fn set_video_mode_with_wait(
+        &self,
+        mode: VideoMode,
+        aux: &VideoModeAuxData,
+        mut wait: impl FnMut(std::time::Duration),
+    ) -> Result<(), TransportError> {
         if self.is_hardware() && mode == VideoMode::AutoTracking {
             // `Webcam::CameraInsta::autoTrackClicked` (`0x10006c400`) -> `onHandleVideoModeChangeEvent` (`0x10005a4cc`):
             // First ensure the camera is in `VideoMode::Normal` (`0`) so `GetTrackObjLists` (`XU1 0x14`)
@@ -827,7 +838,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
             if let Ok((cur_mode, _)) = self.get_video_mode() {
                 if cur_mode != VideoMode::Normal && cur_mode != VideoMode::AutoTracking {
                     let _ = self.set_video_mode_raw(VideoMode::Normal, &VideoModeAuxData::default());
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    wait(std::time::Duration::from_millis(200));
                 }
             }
             for _ in 0..30 {
@@ -846,7 +857,7 @@ impl<T: UvcControlTransport> Insta360CameraController<T> {
                         }
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                wait(std::time::Duration::from_millis(200));
             }
         }
         self.set_video_mode_raw(mode, aux)

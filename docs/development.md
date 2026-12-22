@@ -190,7 +190,9 @@ curl -X POST http://127.0.0.1:9360/api/mode \
   -d '{"mode": "DeskView"}'
 ```
 
-Connect to `ws://127.0.0.1:9360/ws` for an initial camera snapshot and one reply per command. Send `{"type":"get_state"}` to refresh after a change made elsewhere. Failed commands return `status`, `error`, and the current `state` over REST and WebSocket.
+Connect to `ws://127.0.0.1:9360/ws` for an initial camera snapshot and one reply per command. Send `{"type":"get_state"}` to refresh after a change made elsewhere. Failed camera commands return `status`, `error`, and the current `state` over REST and WebSocket.
+
+Send a standalone `{"type":"ptz","stop":true}` on release. The worker prioritizes stops between snapshot reads and while waiting for tracking. A USB transfer already in progress must finish first. A queued move canceled by a stop returns status `409`. When the queue is full, HTTP requests can receive `503` without a snapshot and WebSocket clients can be disconnected. Reconnect and use the fresh snapshot before sending new commands.
 
 ### Running the Desktop GUI from Source
 

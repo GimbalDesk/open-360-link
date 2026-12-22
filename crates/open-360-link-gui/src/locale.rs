@@ -295,6 +295,7 @@ pub(crate) fn tr(label: &str) -> &str {
         "Saved locally for this camera." => "Сохранено на этом устройстве для выбранной камеры.",
         "Saved positions" => "Сохранённые позиции",
         "Saving recording…" => "Сохранение записи…",
+        "Saving screenshot…" => "Сохранение снимка…",
         "Screenshots" => "Снимки",
         "Scroll over the preview" => "Прокрутить над предпросмотром",
         "Select Manual mode to move the gimbal" => "Выберите ручной режим для управления подвесом",

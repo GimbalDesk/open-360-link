@@ -840,13 +840,19 @@ impl eframe::App for Insta360App {
                 ctx,
             );
 
+            if let Some(result) = self.video_engine.poll_saved_screenshot() {
+                match result {
+                    Ok(path) => self.state.show_toast(format!("Saved {}", path.display()), false),
+                    Err(message) => self.state.show_toast(message, true),
+                }
+            }
             self.poll_saved_recording();
             if self.state.is_recording && !self.video_engine.is_recording() {
                 self.state.is_recording = false;
                 self.state.recording_started = None;
             }
             self.poll_recording_preparation(ctx);
-            if self.video_engine.is_saving_recording() {
+            if self.video_engine.is_saving_recording() || self.video_engine.is_saving_screenshot() {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
 

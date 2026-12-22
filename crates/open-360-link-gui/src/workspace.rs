@@ -786,19 +786,18 @@ impl Insta360App {
                 self.toggle_recording(ui.ctx());
             }
         });
-        right.add_enabled_ui(live, |ui| {
+        let saving_screenshot = self.video_engine.is_saving_screenshot();
+        right.add_enabled_ui(live && !saving_screenshot, |ui| {
             if icon_button(ui, Icon::Shutter, tr("Save a screenshot"))
-                .on_disabled_hover_text(tr("Start a live preview to take a screenshot."))
+                .on_disabled_hover_text(if saving_screenshot {
+                    tr("Saving screenshot…")
+                } else {
+                    tr("Start a live preview to take a screenshot.")
+                })
                 .clicked()
             {
-                match self
-                    .video_engine
-                    .save_screenshot(&self.state.screenshot_dir, &self.state)
-                {
-                    Ok(path) => self
-                        .state
-                        .show_toast(format!("Saved {}", path.display()), false),
-                    Err(message) => self.state.show_toast(message, true),
+                if let Err(message) = self.video_engine.save_screenshot(ui.ctx(), &self.state) {
+                    self.state.show_toast(message, true);
                 }
             }
         });
@@ -950,6 +949,61 @@ mod tests {
     use super::*;
     use crate::state::CameraAppState;
     use open_360_link_protocol::{Insta360CameraController, MockCameraTransport};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn closing_after_clicking_the_shutter_finishes_the_photo() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = Insta360App::disconnected(CameraAppState {
+            screenshot_dir: directory.path().to_owned(),
+            ..Default::default()
+        });
+        app.video_engine = crate::VideoPreviewEngine::live_fixture(app.controller.camera_info()).0;
+        let mut draw = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.horizontal(|ui| app.capture_buttons(ui, true));
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let tree = draw(Vec::new()).platform_output.accesskit_update.unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Save a screenshot"))
+            .expect("shutter button")
+            .1
+            .bounds()
+            .unwrap();
+        let pos = egui::pos2(
+            (bounds.x0 + bounds.x1) as f32 / 2.,
+            (bounds.y0 + bounds.y1) as f32 / 2.,
+        );
+        for pressed in [true, false] {
+            draw(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert!(app.state.toast_message.is_none(), "premature save notification");
+        drop(app);
+        let mut files = directory.path().read_dir().unwrap();
+        let path = files.next().expect("saved screenshot").unwrap().path();
+        let photo = image::open(path).unwrap().to_rgb8();
+        assert_eq!(photo.get_pixel(0, 0).0, [100; 3]);
+        assert!(files.next().is_none());
+    }
 
     #[test]
     fn compact_workspace_fits_localized_sidebar_tabs_and_actions() {

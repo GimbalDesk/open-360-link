@@ -18,13 +18,15 @@ mod format_lookup;
 mod microphone;
 mod microphone_setup;
 mod recording;
+mod save;
 #[cfg(target_os = "windows")]
 mod windows_device;
 
 pub use microphone::{MicrophoneDevice, MicrophoneStatus};
 use microphone_setup::MicrophoneSetup;
 pub use recording::SavedRecording;
-use recording::{Recording, RecordingInput, RecordingSave};
+use recording::{Recording, RecordingInput};
+use save::PendingSave;
 
 fn ffmpeg_command() -> Command {
     #[cfg(target_os = "macos")]
@@ -442,7 +444,8 @@ pub struct VideoPreviewEngine {
     stream: Arc<Stream>,
     worker: Option<std::thread::JoinHandle<()>>,
     recording: Option<Recording>,
-    saving_recording: Option<RecordingSave>,
+    saving_recording: Option<PendingSave<SavedRecording>>,
+    saving_screenshot: Option<PendingSave<PathBuf>>,
     microphone_setup: MicrophoneSetup,
     encoder_probes: [Option<(Format, EncoderProbe)>; 2],
     recording_ffmpeg: fn() -> Command,
@@ -455,6 +458,9 @@ impl Drop for VideoPreviewEngine {
     fn drop(&mut self) {
         self.stop_physical_capture();
         if let Some(save) = self.saving_recording.take() {
+            save.finish_on_exit();
+        }
+        if let Some(save) = self.saving_screenshot.take() {
             save.finish_on_exit();
         }
     }
@@ -475,6 +481,7 @@ impl VideoPreviewEngine {
             worker: None,
             recording: None,
             saving_recording: None,
+            saving_screenshot: None,
             microphone_setup: MicrophoneSetup::default(),
             encoder_probes: [None, None],
             recording_ffmpeg: ffmpeg_command,
@@ -734,15 +741,17 @@ impl VideoPreviewEngine {
         }
     }
 
+    fn rendered_image(&self, frame: &Arc<Frame>, effects: PreviewEffects) -> Option<&Arc<ColorImage>> {
+        self.rendered
+            .as_ref()
+            .filter(|(prev, _)| Arc::ptr_eq(prev, frame) && effects == self.last_effects)
+            .map(|(_, image)| image)
+    }
+
     pub fn render_frame(&mut self, ctx: &Context, state: &CameraAppState) -> Option<TextureHandle> {
         let frame = self.stream.state.lock().unwrap().1.clone()?;
         let effects = self.preview_effects(state);
-        if self
-            .rendered
-            .as_ref()
-            .is_some_and(|(prev, _)| Arc::ptr_eq(prev, &frame))
-            && effects == self.last_effects
-        {
+        if self.rendered_image(&frame, effects).is_some() {
             return self.texture_handle.clone();
         }
         let image = Arc::new(frame.pixels.color_image(frame.mode, effects));
@@ -770,11 +779,22 @@ impl VideoPreviewEngine {
         Some(ColorImage::new([w, h], pixels))
     }
 
+    pub fn is_saving_screenshot(&self) -> bool {
+        self.saving_screenshot.is_some()
+    }
+
+    pub fn poll_saved_screenshot(&mut self) -> Option<Result<PathBuf, String>> {
+        PendingSave::poll(&mut self.saving_screenshot)
+    }
+
     pub fn save_screenshot(
-        &self,
-        save_dir: &Path,
+        &mut self,
+        ctx: &Context,
         state: &CameraAppState,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<(), String> {
+        if self.is_saving_screenshot() {
+            return Err("A screenshot is already being saved.".into());
+        }
         let frame = self
             .stream
             .state
@@ -783,28 +803,42 @@ impl VideoPreviewEngine {
             .1
             .clone()
             .ok_or("Wait for a live Link frame before taking a photo.")?;
-        let image = frame.pixels.color_image(frame.mode, self.preview_effects(state));
-        let rgb: Vec<_> = image
-            .pixels()
-            .iter()
-            .flat_map(|p| [p.r(), p.g(), p.b()])
-            .collect();
-        std::fs::create_dir_all(save_dir).map_err(|e| e.to_string())?;
+        let effects = self.preview_effects(state);
+        let rendered = self.rendered_image(&frame, effects).cloned();
+        let save_dir = state.screenshot_dir.clone();
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let path = save_dir.join(format!("insta360_screenshot_{ts}.png"));
-        image::save_buffer(
-            &path,
-            &rgb,
-            frame.mode.width as u32,
-            frame.mode.height as u32,
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(path)
+        self.saving_screenshot = Some(PendingSave::start(Some(ctx.clone()), move || {
+            std::fs::create_dir_all(&save_dir).map_err(|e| e.to_string())?;
+            let path = save_dir.join(format!("insta360_screenshot_{ts}.png"));
+            let mut buffer = Vec::new();
+            let rgb = if effects == PreviewEffects::default() {
+                frame.pixels.rgb(&mut buffer)
+            } else {
+                let image = rendered
+                    .unwrap_or_else(|| Arc::new(frame.pixels.color_image(frame.mode, effects)));
+                buffer = image
+                    .pixels()
+                    .iter()
+                    .flat_map(|p| [p.r(), p.g(), p.b()])
+                    .collect();
+                &buffer
+            };
+            image::save_buffer(
+                &path,
+                rgb,
+                frame.mode.width as u32,
+                frame.mode.height as u32,
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(path)
+        }));
+        Ok(())
     }
+
     /// Probe the selected codec at the actual capture size before starting the microphone.
     pub fn encoder_availability(
         &mut self,
@@ -957,9 +991,7 @@ impl VideoPreviewEngine {
         {
             let _ = self.queue_recording_save(None);
         }
-        let result = self.saving_recording.as_ref()?.poll()?;
-        self.saving_recording = None;
-        Some(result)
+        PendingSave::poll(&mut self.saving_recording)
     }
 
     fn queue_recording_save(&mut self, ctx: Option<Context>) -> Result<(), String> {
@@ -969,7 +1001,7 @@ impl VideoPreviewEngine {
             .ok_or("No active recording to stop.")?;
         self.stream.recording.lock().unwrap().take();
         recording.stop_microphone();
-        self.saving_recording = Some(RecordingSave::start(recording, ctx));
+        self.saving_recording = Some(PendingSave::start(ctx, move || recording.finish()));
         Ok(())
     }
 }
@@ -1036,12 +1068,24 @@ mod preview_tests {
     use super::*;
     use open_360_link_protocol::CameraModel;
 
+    fn wait_for_photo(engine: &mut VideoPreviewEngine) -> Result<PathBuf, String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = engine.poll_saved_screenshot() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "screenshot did not finish");
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn preview_and_photos_retouch_skin_and_only_filter_the_original_link() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Context::default();
         let mut state = CameraAppState {
             makeup_enabled: true,
+            screenshot_dir: dir.path().to_owned(),
             ..Default::default()
         };
         let mut engine = VideoPreviewEngine::idle();
@@ -1079,7 +1123,8 @@ mod preview_tests {
                     })
                     .drop_without_applying_deltas();
                     let thumbnail = engine.latest_thumbnail().unwrap();
-                    let path = engine.save_screenshot(dir.path(), &state).unwrap();
+                    engine.save_screenshot(&ctx, &state).unwrap();
+                    let path = wait_for_photo(&mut engine).unwrap();
                     let photo = image::open(path).unwrap().to_rgb8();
                     for (x, rgb) in expected.into_iter().enumerate() {
                         let color = thumbnail.pixels()[x * thumbnail.resolution()[0] / 2];
@@ -1089,6 +1134,40 @@ mod preview_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn screenshot_keeps_the_clicked_frame_and_allows_retry_after_a_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut state = CameraAppState {
+            screenshot_dir: dir.path().join("blocked"),
+            ..Default::default()
+        };
+        std::fs::write(&state.screenshot_dir, b"file in place of directory").unwrap();
+        let mut engine = VideoPreviewEngine::idle();
+        let mode = Format { width: 1, height: 1, fps: 30 };
+        engine.stream.publish(mode, Pixels::Rgb(vec![10, 20, 30]));
+        engine.save_screenshot(&ctx, &state).unwrap();
+        assert!(wait_for_photo(&mut engine).is_err());
+
+        state.screenshot_dir = dir.path().join("photos");
+        ctx.run_pass(Default::default(), |ctx| {
+            assert!(engine.render_frame(ctx, &state).is_some());
+        })
+        .drop_without_applying_deltas();
+        // The camera delivered a newer frame after the last paint and before the click.
+        engine.stream.publish(mode, Pixels::Rgb(vec![180, 140, 110]));
+        state.makeup_enabled = true;
+        state.makeup_intensity = 40;
+        engine.save_screenshot(&ctx, &state).unwrap();
+        assert!(engine.save_screenshot(&ctx, &state).is_err());
+        engine.stop_physical_capture();
+        let path = wait_for_photo(&mut engine).unwrap();
+        assert_eq!(path.parent(), Some(state.screenshot_dir.as_path()));
+        let photo = image::open(path).unwrap().to_rgb8();
+        assert_eq!(photo.get_pixel(0, 0).0, [185, 144, 114]);
+        assert_eq!(std::fs::read_dir(state.screenshot_dir).unwrap().count(), 1);
     }
 
     #[test]

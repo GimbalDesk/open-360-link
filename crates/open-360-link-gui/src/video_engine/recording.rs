@@ -2,7 +2,6 @@ use super::{
     microphone::{MicrophoneCapture, MicrophoneTrack, SAMPLE_RATE},
     recording_command, wait_for_process, Frame, MicrophoneStatus, RecordingCodec, RecordingEncoder,
 };
-use egui::Context;
 use std::{
     fs,
     io::{self, Read, Write},
@@ -162,7 +161,7 @@ impl Recording {
         self.started_at
     }
 
-    fn finish(mut self) -> Result<SavedRecording, String> {
+    pub(super) fn finish(mut self) -> Result<SavedRecording, String> {
         let microphone = self.microphone.take().map(MicrophoneCapture::stop);
         let status = wait_for_process(&mut self.process, Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
@@ -274,36 +273,4 @@ fn mux_microphone(
         return Err(String::from_utf8_lossy(&result.stderr).trim().to_owned());
     }
     Ok(())
-}
-
-pub(super) struct RecordingSave {
-    result: mpsc::Receiver<Result<SavedRecording, String>>,
-    worker: JoinHandle<()>,
-}
-
-impl RecordingSave {
-    pub(super) fn start(recording: Recording, ctx: Option<Context>) -> Self {
-        let (send, result) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            let _ = send.send(recording.finish());
-            if let Some(ctx) = ctx {
-                ctx.request_repaint();
-            }
-        });
-        Self { result, worker }
-    }
-
-    pub(super) fn poll(&self) -> Option<Result<SavedRecording, String>> {
-        match self.result.try_recv() {
-            Ok(result) => Some(result),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Err("Recording save stopped unexpectedly.".into()))
-            }
-        }
-    }
-
-    pub(super) fn finish_on_exit(self) {
-        let _ = self.worker.join();
-    }
 }

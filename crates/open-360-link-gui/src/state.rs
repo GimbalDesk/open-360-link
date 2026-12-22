@@ -67,6 +67,8 @@ pub const SHUTTER_DENOM_LIST: [u32; 20] = [
 pub struct CameraAppState {
     // Theme & window mode
     pub appearance: crate::settings::Appearance,
+    #[cfg(target_os = "macos")]
+    pub(crate) format_lock_placement: crate::settings::FormatLockPlacement,
     #[cfg(not(target_arch = "wasm32"))]
     pub app_icon: crate::app_icon::AppIcon,
     pub ui_mode: UiMode,
@@ -296,6 +298,8 @@ impl Default for CameraAppState {
 
         Self {
             appearance: Default::default(),
+            #[cfg(target_os = "macos")]
+            format_lock_placement: Default::default(),
             ui_mode: UiMode::MainWindow,
             #[cfg(not(target_arch = "wasm32"))]
             app_icon: Default::default(),
@@ -485,6 +489,8 @@ impl CameraAppState {
 
     pub fn load() -> Self {
         let mut state = Self {
+            #[cfg(target_os = "macos")]
+            format_lock_placement: crate::settings::FormatLockPlacement::load(),
             shortcut_bindings: crate::shortcuts::ShortcutBindings::load(),
             ..Self::default()
         };

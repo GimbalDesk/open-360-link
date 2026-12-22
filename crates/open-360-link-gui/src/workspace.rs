@@ -358,17 +358,6 @@ impl Insta360App {
                         }
                         #[cfg(not(target_arch = "wasm32"))]
                         self.render_microphone_status(ui, theme);
-                        #[cfg(target_os = "macos")]
-                        if self.state.lock_video_format
-                            && matches!(self.selected_device, DeviceSelection::Usb(_))
-                        {
-                            ui.label(
-                                RichText::new(self.format_lock_label(&status))
-                                    .size(12.)
-                                    .color(theme.text02),
-                            );
-                            return;
-                        }
                         if matches!(status, CaptureStatus::Live { .. })
                             && self.has_camera_controls()
                             && self.controller.capabilities().support_ptz_drag
@@ -689,7 +678,7 @@ impl Insta360App {
                 .id_salt("preview.formats")
                 .max_rect(Rect::from_min_max(
                     bar.min,
-                    egui::pos2(bar.left() + 170., bar.bottom()),
+                    egui::pos2(bar.left() + 216., bar.bottom()),
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
@@ -753,7 +742,9 @@ impl Insta360App {
         } else {
             124.
         };
-        let center_x = (bar.center().x - width / 2.).max(bar.left() + 173.);
+        // Reserve the actual controls, including the optional macOS format lock.
+        let center_x = (bar.center().x - width / 2.)
+            .max(left.min_rect().right() + ui.spacing().item_spacing.x);
         let mid = Rect::from_min_size(
             egui::pos2(center_x, bar.top()),
             Vec2::new(width, bar.height()),

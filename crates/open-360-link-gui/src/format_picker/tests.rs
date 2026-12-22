@@ -61,7 +61,16 @@ impl Workspace {
                 events,
                 ..Default::default()
             },
-            |ui| self.app.render_workspace(ui, &InsTheme::new(self.light)),
+            |ui| {
+                let theme = InsTheme::new(self.light);
+                self.app.render_workspace(ui, &theme);
+                #[cfg(target_os = "macos")]
+                if self.app.state.show_preferences {
+                    crate::settings::show(ui.ctx(), &mut self.app.state, false, &theme, || {
+                        (crate::video_engine::RecordingAvailability::Checking, None)
+                    });
+                }
+            },
         );
         result.textures_delta.clear();
         self.changes += usize::from(before != self.app.state.format_preset);
@@ -405,41 +414,306 @@ fn shared_preview_shows_portrait_dimensions_and_keeps_the_landscape_request() {
     }
 }
 
-#[test]
 #[cfg(target_os = "macos")]
-fn lock_preference_survives_pause_but_never_claims_ownership_from_settings() {
-    let mut view = Workspace::new(false);
+impl Workspace {
+    fn control(&mut self, label: &str) -> Rect {
+        let tree = self
+            .frame(Vec::new())
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing control: {label}"))
+            .1
+            .bounds()
+            .unwrap();
+        Rect::from_min_max(
+            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+        )
+    }
+
+    fn hover(&mut self, pos: Pos2, expected: &[&str]) {
+        // egui suppresses tooltips until the pointer moves 100 ms after a click.
+        self.frame(vec![Event::PointerMoved(Pos2::ZERO)]);
+        while self.ctx.input(|i| i.pointer.time_since_last_click()) < 0.11 {
+            self.frame(vec![]);
+        }
+        self.frame(vec![Event::PointerMoved(pos)]);
+        for _ in 0..16 {
+            let frame = self.frame(vec![]);
+            if expected.iter().all(|text| {
+                frame.shapes.iter().any(|entry| {
+                    matches!(&entry.shape, egui::Shape::Text(t) if t.galley.text().contains(text))
+                })
+            }) {
+                return;
+            }
+        }
+        panic!("missing tooltip: {expected:?} at {pos:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn toolbar_lock_reports_ownership_and_keeps_the_preference_across_pause() {
+    let mut view = Workspace::new(true);
+    view.size = vec2(1280., 800.);
+    view.ctx.enable_accesskit();
+    view.ctx
+        .all_styles_mut(|s| s.interaction.tooltip_delay = 0.);
     view.app.selected_device =
         crate::DeviceSelection::Usb(view.app.controller.camera_info().clone());
     view.app.state.stream_initialized = true;
     view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
-    view.click("1080p 60fps");
-    assert!(view.bounds("Lock pending").is_none());
-    assert!(view
-        .bounds("Only while preview runs. Pause or quit to release.")
-        .is_some());
-    view.click("Lock video format");
-    assert!(view.bounds("Lock pending").is_some());
-    assert!(view.bounds("Format locked").is_none());
+    let picker = view.control("1080p 60fps");
+    let lock = view.control("Lock video format");
+    let manual = view.bounds("Manual").unwrap();
+    let shutter = view.control("Save a screenshot");
+    assert!(picker.right() < lock.left() && lock.right() < manual.left());
+    assert!(manual.right() < shutter.left());
+    assert_eq!(lock.size(), vec2(38., 38.));
+    let hint = "Drag to pan · Scroll to zoom";
+    assert!(view.bounds(hint).is_some());
+    view.hover(
+        picker.center(),
+        &["Format unlocked", "1920 × 1080 at 60 fps"],
+    );
+    view.hover(
+        lock.center(),
+        &["Format unlocked", "Click to lock 1920 × 1080 at 60 fps"],
+    );
+    view.click_at(lock.center());
+    assert!(view.bounds("Frame rate").is_none());
+    assert!(view.bounds(hint).is_some());
+    view.hover(
+        lock.center(),
+        &["Waiting for camera", "Click to turn off locking"],
+    );
     let encoded = serde_json::to_string(&view.app.state.to_persisted()).unwrap();
     let mut reopened = CameraAppState::default();
     reopened.apply_persisted(&serde_json::from_str(&encoded).unwrap());
     assert!(reopened.lock_video_format);
-    view.key(Key::Escape);
     view.app.video_engine.report_format_lock_fixture(false);
-    assert!(view.bounds("Lock unavailable").is_some());
+    view.hover(
+        lock.center(),
+        &["Lock unavailable", "Click to turn off locking"],
+    );
+    view.hover(picker.center(), &["Lock unavailable"]);
     view.app.video_engine.publish_fixture_frame(736, 1280, 30);
     view.app.video_engine.report_format_lock_fixture(true);
-    assert!(view.bounds("Lock pending").is_some());
+    let portrait = view.control("736×1280 30fps");
+    view.hover(
+        portrait.center(),
+        &["Waiting for camera", "736 × 1280 at 30 fps"],
+    );
     view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
-    assert!(view.bounds("Format locked").is_some());
-    view.app.state.preview_open = false;
-    view.app.video_engine.stop_physical_capture();
-    assert!(view.bounds("Lock inactive").is_some());
-    view.click("1080p 60fps");
-    view.click("Lock video format");
+    view.hover(picker.center(), &["Format locked", "1920 × 1080 at 60 fps"]);
+    view.hover(
+        lock.center(),
+        &["Format locked", "Click to unlock", "Pausing preview"],
+    );
+    view.frame(vec![Event::PointerMoved(Pos2::ZERO)]);
+    assert!(view.bounds(hint).is_some());
+    assert!(view.bounds("Format locked").is_none());
+    view.click_at(picker.center());
+    assert!(view.bounds("Frame rate").is_some());
+    assert!(view.bounds("Lock video format").is_none());
+    view.key(Key::Escape);
+    let pause = view.control("Pause preview and release camera");
+    view.click_at(pause.center());
+    view.hover(
+        lock.center(),
+        &["Lock inactive", "Click to turn off locking"],
+    );
+    view.hover(picker.center(), &["Lock inactive"]);
+    view.click_at(lock.center());
     assert!(!view.app.state.lock_video_format);
-    assert!(view.bounds("Lock inactive").is_none());
+    view.hover(lock.center(), &["Format unlocked", "when preview starts"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hiding_the_button_moves_the_lock_to_the_menu_without_unlocking() {
+    // Exercise the real Settings save and startup load without touching the user's preferences.
+    if std::env::var_os("LINK_TEST_TOOLBAR_PROFILE").is_none() {
+        let profile = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("format_picker::tests::hiding_the_button_moves_the_lock_to_the_menu_without_unlocking")
+            .arg("--exact")
+            .env("XDG_CONFIG_HOME", profile.path())
+            .env("LINK_TEST_TOOLBAR_PROFILE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(profile.path().join("open-360-link").is_dir());
+        return;
+    }
+
+    let mut view = Workspace::new(false);
+    view.size = vec2(1160., 720.);
+    view.ctx.enable_accesskit();
+    view.ctx
+        .all_styles_mut(|s| s.interaction.tooltip_delay = 0.);
+    view.app.state = CameraAppState::load();
+    view.app.state.format_preset = CaptureFormat::new(1920, 1080, 60);
+    view.app.selected_device =
+        crate::DeviceSelection::Usb(view.app.controller.camera_info().clone());
+    let lock = view.control("Lock video format");
+    assert!(!view.app.state.lock_video_format);
+    view.click_at(lock.center());
+    assert!(view.app.state.lock_video_format);
+
+    let setting = "Show format lock button";
+    view.app.state.show_preferences = true;
+    view.click(setting);
+    view.key(Key::Escape);
+    view.app.state = CameraAppState::load();
+    assert!(view.app.state.lock_video_format);
+    view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
+    view.app.video_engine.report_format_lock_fixture(true);
+    view.size = vec2(760., 500.);
+    view.frame(vec![]);
+    let tree = view.frame(vec![]).platform_output.accesskit_update.unwrap();
+    assert!(!tree
+        .nodes
+        .iter()
+        .any(|(_, node)| node.label() == Some("Lock video format")));
+    let picker = view.control("1080p 60fps");
+    view.hover(picker.center(), &["Format locked"]);
+    let opened = view.click_at(picker.center());
+    assert_popup_above_button(&mut view, opened, "1920 × 1080 · 60 fps", "1080p 60fps");
+    let checkbox = view.bounds("Lock video format").unwrap();
+    view.hover(checkbox.center(), &["Format locked"]);
+    view.click("Lock video format");
+    view.hover(checkbox.center(), &["Format unlocked"]);
+    assert!(!CameraAppState::load().lock_video_format);
+    view.key(Key::Escape);
+    view.app.state.show_preferences = true;
+    view.click(setting);
+    view.key(Key::Escape);
+    view.app.state = CameraAppState::load();
+    view.control("Lock video format");
+    view.click("1080p 60fps");
+    assert!(view.bounds("Lock video format").is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn switching_frame_rate_keeps_the_lock_steady_and_cancellable() {
+    for placement in [FormatLockPlacement::Toolbar, FormatLockPlacement::Menu] {
+        let mut view = Workspace::new(false);
+        view.ctx.enable_accesskit();
+        view.ctx
+            .all_styles_mut(|s| s.interaction.tooltip_delay = 0.);
+        view.app.selected_device =
+            crate::DeviceSelection::Usb(view.app.controller.camera_info().clone());
+        view.app.state.stream_initialized = true;
+        view.app.state.format_lock_placement = placement;
+        view.app.state.lock_video_format = true;
+        view.app.video_engine.set_format_lock(true);
+        view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
+        view.app.video_engine.report_format_lock_fixture(true);
+        view.click("1080p 60fps");
+        let lock = view.control("Lock video format");
+        let paint = |out: FullOutput| {
+            out.shapes
+                .into_iter()
+                .map(|s| s.shape)
+                .filter(|s| lock.expand(1.).contains_rect(s.visual_bounding_rect()))
+                .collect::<Vec<_>>()
+        };
+        let before = paint(view.frame(vec![]));
+        assert!(!before.is_empty());
+        view.click("30");
+        assert_eq!(view.app.state.format_preset.fps, 30);
+        // The new frames can arrive before AVFoundation confirms the lock.
+        view.app.video_engine.set_format_lock(false);
+        view.app.video_engine.set_format_lock(true);
+        view.app.video_engine.publish_fixture_frame(1920, 1080, 30);
+        for _ in 0..10 {
+            let frame = view.frame(vec![]);
+            assert!(!frame.shapes.iter().any(|entry| {
+                matches!(&entry.shape, egui::Shape::Text(t)
+                    if matches!(t.galley.text(), "Lock pending" | "Waiting for camera" | "Format locked"))
+            }));
+            assert_eq!(paint(frame), before, "lock flashed in {placement:?}");
+        }
+        view.app.video_engine.report_format_lock_fixture(true);
+        assert_eq!(paint(view.frame(vec![])), before);
+        // A refusal must be visible even immediately after a confirmed frame.
+        view.app.video_engine.report_format_lock_fixture(false);
+        if placement == FormatLockPlacement::Toolbar {
+            assert_ne!(paint(view.frame(vec![])), before);
+        } else {
+            assert!(view.bounds("Lock unavailable").is_some());
+        }
+        view.app.video_engine.report_format_lock_fixture(true);
+        view.click("60");
+        view.app.video_engine.set_format_lock(false);
+        view.app.video_engine.set_format_lock(true);
+        view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
+        // A slow lock loses the highlight, but the menu stays checked.
+        for _ in 0..36 {
+            view.frame(vec![]);
+        }
+        if placement == FormatLockPlacement::Toolbar {
+            assert_ne!(paint(view.frame(vec![])), before);
+            view.key(Key::Escape);
+        } else {
+            assert_eq!(paint(view.frame(vec![])), before);
+        }
+        view.hover(
+            lock.center(),
+            &["Waiting for camera", "Click to turn off locking"],
+        );
+        view.click_at(lock.center());
+        assert!(!view.app.state.lock_video_format);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keyboard_toolbar_lock_stays_clear_of_framing_controls_and_respects_recording() {
+    let mut view = Workspace::new(false);
+    view.ctx.enable_accesskit();
+    view.ctx
+        .all_styles_mut(|s| s.interaction.tooltip_delay = 0.);
+    view.app.selected_device =
+        crate::DeviceSelection::Usb(view.app.controller.camera_info().clone());
+    view.app.state.stream_initialized = true;
+    for size in [
+        vec2(760., 500.),
+        vec2(1100., 760.),
+        vec2(1150., 760.),
+        vec2(1280., 800.),
+    ] {
+        view.size = size;
+        view.frame(vec![]);
+        let lock = view.control("Lock video format");
+        let manual = view.bounds("Manual").unwrap();
+        assert!(manual.left() > lock.right(), "overlap at {size:?}");
+    }
+    view.tab_to("1080p 60fps");
+    view.key(Key::Tab);
+    view.key(Key::Space);
+    assert!(view.app.state.lock_video_format);
+    let lock = view.control("Lock video format");
+    view.app.state.is_recording = true;
+    view.hover(
+        lock.center(),
+        &["Stop recording to change the format lock."],
+    );
+    view.click_at(lock.center());
+    assert!(view.app.state.lock_video_format);
 }
 
 #[test]

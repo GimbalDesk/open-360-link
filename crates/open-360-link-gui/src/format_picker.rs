@@ -3,29 +3,198 @@ use egui::{vec2, Key, Popup, PopupCloseBehavior, RectAlign, Response, RichText, 
 use open_360_link_protocol::CameraModel;
 
 use crate::formats::{CaptureFormat, FormatCatalog};
+#[cfg(target_os = "macos")]
+use crate::settings::FormatLockPlacement;
 use crate::video_engine::CaptureStatus;
 use crate::Insta360App;
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockStatus {
+    Off,
+    Inactive,
+    Pending,
+    Unavailable,
+    Locked,
+}
+
+#[cfg(target_os = "macos")]
+impl LockStatus {
+    fn label(self) -> &'static str {
+        tr(match self {
+            Self::Off => "Format unlocked",
+            Self::Inactive => "Lock inactive",
+            Self::Pending => "Waiting for camera",
+            Self::Unavailable => "Lock unavailable",
+            Self::Locked => "Format locked",
+        })
+    }
+
+    // Keep only the tint through a brief restart. Never carry confirmation into
+    // the tooltip, a different camera, a fresh lock request or an actual refusal.
+    fn highlighted(self, ui: &Ui, id: egui::Id) -> bool {
+        let now = ui.input(|input| input.time);
+        ui.data_mut(|data| match self {
+            Self::Locked => {
+                data.insert_temp(id, now);
+                true
+            }
+            Self::Pending => data
+                .get_temp::<f64>(id)
+                .is_some_and(|last| now - last < 0.5),
+            _ => {
+                data.remove::<f64>(id);
+                false
+            }
+        })
+    }
+
+    fn tooltip(self, ui: &mut Ui, format: CaptureFormat, preview_open: bool) {
+        let title = if self == Self::Locked {
+            format!("{} · {}", self.label(), format_description(format))
+        } else {
+            self.label().to_owned()
+        };
+        let color = match self {
+            Self::Locked => ui.visuals().strong_text_color(),
+            Self::Unavailable => ui.visuals().warn_fg_color,
+            _ => ui.visuals().text_color(),
+        };
+        ui.label(RichText::new(title).strong().color(color));
+        let action = match self {
+            Self::Off if preview_open => tr_format!(
+                "Click to lock {} during preview.",
+                "Нажмите, чтобы закрепить {} на время предпросмотра.",
+                format_description(format)
+            ),
+            Self::Off => tr_format!(
+                "Click to lock {} when preview starts.",
+                "Нажмите, чтобы закрепить {} при запуске предпросмотра.",
+                format_description(format)
+            ),
+            Self::Locked => tr("Click to unlock and let other apps change the format.").to_owned(),
+            _ => tr("Click to turn off locking.").to_owned(),
+        };
+        ui.label(action);
+        ui.small(tr(match self {
+            Self::Off => "Other apps can change the resolution and frame rate.",
+            Self::Inactive => "Locking is on and will resume with preview.",
+            Self::Pending => "Locking is on. Waiting for the selected format.",
+            Self::Unavailable => "Locking is on, but other apps can still change the format.",
+            Self::Locked => "Pausing preview or quitting releases the lock.",
+        }));
+    }
+}
+
+fn format_description(format: CaptureFormat) -> String {
+    tr_format!(
+        "{} × {} at {} fps",
+        "{} × {}, {} кадр/с",
+        format.width,
+        format.height,
+        format.fps
+    )
+}
+
 impl Insta360App {
     #[cfg(target_os = "macos")]
-    pub(crate) fn format_lock_label(&self, status: &CaptureStatus) -> &'static str {
+    fn format_lock_status(&self, status: &CaptureStatus) -> LockStatus {
         use crate::video_engine::FormatLock;
+        if !self.state.lock_video_format {
+            return LockStatus::Off;
+        }
+        if !self.state.preview_open {
+            return LockStatus::Inactive;
+        }
         match status {
-            CaptureStatus::Idle | CaptureStatus::Failed(_) => tr("Lock inactive"),
-            CaptureStatus::Starting => tr("Lock pending"),
+            CaptureStatus::Idle | CaptureStatus::Failed(_) => LockStatus::Inactive,
+            CaptureStatus::Starting => LockStatus::Pending,
             CaptureStatus::Live { width, height, fps } => match self.video_engine.format_lock() {
-                FormatLock::Unavailable => tr("Lock unavailable"),
+                FormatLock::Unavailable => LockStatus::Unavailable,
                 FormatLock::Held
                     if self.state.format_preset
                         == CaptureFormat::new(*width as u32, *height as u32, *fps) =>
                 {
-                    tr("Format locked")
+                    LockStatus::Locked
                 }
-                // The lock can be held for several seconds before the first
-                // matching frame arrives from a physically rotating Link.
-                _ => tr("Lock pending"),
+                // During rotation the lock can precede the first matching frame.
+                _ => LockStatus::Pending,
             },
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_format_lock(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.state.lock_video_format = enabled;
+        self.video_engine.set_format_lock(enabled);
+        self.commit_preview_format(self.state.format_preset);
+        ctx.request_repaint();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn format_lock_button(
+        &mut self,
+        ui: &mut Ui,
+        status: &CaptureStatus,
+        tint_id: egui::Id,
+    ) -> LockStatus {
+        use crate::workspace_controls::Icon;
+
+        let (rect, mut response) =
+            ui.allocate_exact_size(egui::Vec2::splat(38.), egui::Sense::click());
+        if response.clicked() {
+            self.set_format_lock(ui.ctx(), !self.state.lock_video_format);
+            response.mark_changed();
+        }
+        let enabled = self.state.lock_video_format;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::CheckBox,
+                response.enabled(),
+                enabled,
+                tr("Lock video format"),
+            )
+        });
+        let lock = self.format_lock_status(status);
+        let highlighted = lock.highlighted(ui, tint_id);
+        let visuals = ui.style().interact(&response);
+        let selected = ui.visuals().selection;
+        let (fill, ink) = if highlighted {
+            (selected.bg_fill, selected.stroke.color)
+        } else {
+            (visuals.weak_bg_fill, visuals.fg_stroke.color)
+        };
+        let border = if response.has_focus() || highlighted {
+            selected.stroke
+        } else {
+            visuals.bg_stroke
+        };
+        ui.painter()
+            .rect(rect, 9., fill, border, StrokeKind::Middle);
+        Icon::Lock {
+            closed: matches!(lock, LockStatus::Locked | LockStatus::Pending),
+        }
+        .paint(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(20.)),
+            ink,
+        );
+        if matches!(lock, LockStatus::Unavailable | LockStatus::Inactive) {
+            let color = if lock == LockStatus::Unavailable {
+                ui.visuals().warn_fg_color
+            } else {
+                ink
+            };
+            ui.painter()
+                .circle_filled(rect.right_top() + vec2(-7., 7.), 2.5, color);
+        }
+        response
+            .on_hover_ui(|ui| lock.tooltip(ui, self.state.format_preset, self.state.preview_open))
+            .on_disabled_hover_ui(|ui| {
+                ui.strong(lock.label());
+                ui.label(tr("Stop recording to change the format lock."));
+            });
+        lock
     }
 
     pub(crate) fn format_picker(&mut self, ui: &mut Ui, status: &CaptureStatus) {
@@ -38,7 +207,40 @@ impl Insta360App {
         let requested = self.state.format_preset;
         let id = ui.make_persistent_id("preview.format");
         let was_open = Popup::is_id_open(ui.ctx(), id);
-        let button = format_button(ui, live.unwrap_or(requested), was_open);
+        let current = live.unwrap_or(requested);
+        let button = format_button(ui, current, was_open);
+        #[cfg(target_os = "macos")]
+        let lock = if let crate::DeviceSelection::Usb(camera) = &self.selected_device {
+            match self.state.format_lock_placement {
+                FormatLockPlacement::Toolbar => {
+                    Some(self.format_lock_button(ui, status, id.with(&camera.unique_id)))
+                }
+                FormatLockPlacement::Menu => Some(self.format_lock_status(status)),
+            }
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        let menu_lock =
+            lock.filter(|_| self.state.format_lock_placement == FormatLockPlacement::Menu);
+        let summary = |ui: &mut Ui| {
+            ui.strong(format_description(current));
+            #[cfg(target_os = "macos")]
+            if let Some(lock) = lock {
+                ui.label(lock.label());
+            }
+        };
+        let button = button
+            .on_hover_ui(|ui| {
+                summary(ui);
+                #[cfg(target_os = "macos")]
+                if menu_lock.is_some() {
+                    ui.label(tr("Click to change the format or lock setting."));
+                    return;
+                }
+                ui.label(tr("Click to choose a format."));
+            })
+            .on_disabled_hover_ui(summary);
         if button.clicked() {
             Popup::toggle_id(ui.ctx(), id);
         } else if was_open && !ui.is_enabled() {
@@ -79,6 +281,7 @@ impl Insta360App {
             .id(id)
             .open_memory(None)
             .align(RectAlign::TOP_START)
+            .gap(5.)
             .align_alternatives(&[])
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
@@ -88,22 +291,23 @@ impl Insta360App {
                 ui.set_max_height(space_above);
                 let top = ui.cursor().top();
                 #[cfg(target_os = "macos")]
-                if matches!(self.selected_device, crate::DeviceSelection::Usb(_)) {
+                if let Some(lock) = menu_lock {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut lock_format, tr("Lock video format"))
-                            .on_hover_text(tr("Keep the selected resolution and frame rate. Some apps may need you to turn this off."));
-                        if lock_format {
-                            ui.label(
-                                RichText::new(self.format_lock_label(status))
-                                    .small()
-                                    .strong(),
+                            .on_hover_ui(|ui| lock.tooltip(ui, requested, self.state.preview_open));
+                        // The checkmark already shows the saved choice. Only
+                        // persistent exceptions need a second label in the menu.
+                        if lock_format
+                            && matches!(lock, LockStatus::Unavailable | LockStatus::Inactive)
+                        {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.small(lock.label());
+                                },
                             );
                         }
                     });
-                    ui.label(
-                        RichText::new(tr("Only while preview runs. Pause or quit to release."))
-                            .small(),
-                    );
                     ui.separator();
                 }
                 if self.video_engine.format_catalog_pending() {
@@ -142,10 +346,7 @@ impl Insta360App {
 
         #[cfg(target_os = "macos")]
         if !hidden_click && self.state.lock_video_format != lock_format {
-            self.state.lock_video_format = lock_format;
-            self.video_engine.set_format_lock(lock_format);
-            self.commit_preview_format(requested);
-            ui.ctx().request_repaint();
+            self.set_format_lock(ui.ctx(), lock_format);
         }
         if let Some(selected) = selected.filter(|format| *format != requested && !hidden_click) {
             self.commit_preview_format(selected);
@@ -177,7 +378,7 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
         format!("{}p", current.width.min(current.height))
     };
     let label = format!("{compact} {}fps", current.fps);
-    let (rect, response) = ui.allocate_exact_size(vec2(118., 30.), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(118., 38.), egui::Sense::click());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &label));
     let visuals = ui.style().interact(&response);
@@ -188,7 +389,7 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
         visuals.bg_stroke
     };
     ui.painter()
-        .rect(rect, 6., visuals.weak_bg_fill, border, StrokeKind::Middle);
+        .rect(rect, 9., visuals.weak_bg_fill, border, StrokeKind::Middle);
     ui.painter().text(
         rect.left_center() + vec2(8., 0.),
         egui::Align2::LEFT_CENTER,
@@ -206,13 +407,7 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
         ink,
         egui::Stroke::NONE,
     ));
-    response.on_hover_text(tr_format!(
-        "Choose preview format · {} × {} at {} fps",
-        "Формат предпросмотра · {} × {}, {} кадр/с",
-        current.width,
-        current.height,
-        current.fps
-    ))
+    response
 }
 
 fn show_choices(

@@ -9,6 +9,8 @@ pub(crate) enum Icon {
     Settings,
     Compact,
     Pause,
+    #[cfg(target_os = "macos")]
+    Lock { closed: bool },
     Play,
     Shutter,
     Record,
@@ -100,6 +102,24 @@ impl Icon {
                 for x in [7., 14.] {
                     painter.rect_filled(Rect::from_min_max(p(x, 5.), p(x + 3., 19.)), scale, color);
                 }
+            }
+            #[cfg(target_os = "macos")]
+            Self::Lock { closed } => {
+                let center = if closed { 12. } else { 10. };
+                let arch = if closed { center } else { 17.5 };
+                let mut shackle = vec![p(arch - 4.5, 10.)];
+                for i in 0..=12 {
+                    let angle = std::f32::consts::PI * i as f32 / 12.;
+                    shackle.push(p(arch - 4.5 * angle.cos(), 7. - 4.5 * angle.sin()));
+                }
+                shackle.push(p(arch + 4.5, if closed { 10. } else { 8.5 }));
+                painter.add(Shape::line(shackle, stroke));
+                painter.rect_stroke(
+                    Rect::from_min_max(p(center - 8., 10.), p(center + 8., 22.)),
+                    2.5 * scale, stroke, StrokeKind::Middle,
+                );
+                painter.circle_filled(p(center, 15.), 1.5 * scale, color);
+                path(&[(center, 15.), (center, 18.)]);
             }
             Self::Play => {
                 painter.add(Shape::convex_polygon(

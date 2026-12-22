@@ -104,7 +104,15 @@ On Linux, `open-360-link-protocol` communicates directly with the primary V4L2 v
 
 Release binaries for Linux are built on Ubuntu 24.04. Distributions with an older glibc can build from source using the steps above.
 
-Microphone recording uses PulseAudio or the PulseAudio-compatible server from PipeWire. On Ubuntu, install `ffmpeg pulseaudio-utils xdg-utils`. A minimal desktop also needs OpenGL and XKB runtime libraries (`libgl1 libxkbcommon0` on Ubuntu).
+Microphone recording uses PulseAudio or the PulseAudio-compatible server from PipeWire. On Ubuntu, install `ffmpeg pulseaudio-utils xdg-utils`. A minimal desktop also needs OpenGL and XKB runtime libraries (`libgl1 libxkbcommon0` on Ubuntu). For X11 or XWayland, include `libxkbcommon-x11-0`.
+
+Preview opens the V4L2 capture node directly. A second reader can get `EBUSY` while the first is streaming. Pause preview to give a meeting client access. The app makes a few attempts to reopen a busy device. It does not impose a format lock on other clients or route video through PipeWire.
+
+To exercise recovery with a synthetic camera in an isolated Linux VM, load the kernel's `vivid` driver with a single capture node. The test checks that `/dev/video0` belongs to `vivid` before starting FFmpeg. It holds the stream in a second process until the first open fails and then checks that preview recovers.
+
+```sh
+cargo test --locked -p open-360-link-gui preview_recovers_when_another_v4l2_client_releases_the_camera -- --ignored
+```
 
 To add the Linux GUI to your Applications menu, install its launcher, icon, and executable from the extracted archive. Ensure your desktop session has `~/.local/bin` on `PATH`.
 

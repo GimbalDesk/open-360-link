@@ -454,7 +454,11 @@
     window.addEventListener('blur', stopMove);
     window.addEventListener('pagehide', stopMove);
     document.addEventListener('visibilitychange', () => { if (document.hidden) stopMove(); });
-    document.addEventListener('keydown', event => { if (event.key === 'Escape') stopMove(); });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.repeat) return;
+      if (held) stopMove();
+      else if (ws?.readyState === WebSocket.OPEN) sendPtz({ stop: true });
+    });
 
     const presets = document.querySelector('.presets-grid');
     function renderPresets(flags) {

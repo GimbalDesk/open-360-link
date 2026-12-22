@@ -259,6 +259,11 @@ pub struct PtzRequest {
 }
 
 impl PtzRequest {
+    fn moving(&self) -> Option<bool> {
+        self.relative_motion()
+            .map(|(ps, pd, ts, td)| (ps != 0 && pd != 0) || (ts != 0 && td != 0))
+    }
+
     fn relative_motion(&self) -> Option<(u8, i8, u8, i8)> {
         if self.pan_speed.is_none()
             && self.pan_dir.is_none()
@@ -364,6 +369,20 @@ pub struct CamerasResponse {
 // Command Application Helpers
 // ============================================================================
 
+// Retry only the idempotent stop while the worker still owns this movement.
+// Replaying a whole PTZ request could start another move or repeat settings.
+fn stop_motion<T: UvcControlTransport>(
+    ctrl: &Insta360CameraController<T>,
+) -> Result<(), TransportError> {
+    for _ in 0..2 {
+        match ctrl.stop_pantilt_relative() {
+            Err(TransportError::Usb(error)) => tracing::warn!(%error, "Retrying gimbal stop"),
+            result => return result,
+        }
+    }
+    ctrl.stop_pantilt_relative()
+}
+
 pub fn apply_ptz<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &PtzRequest,
@@ -382,10 +401,11 @@ pub fn apply_ptz<T: UvcControlTransport>(
     if req.reset_gimbal {
         ctrl.reset_gimbal()?;
     }
-    if req.stop {
-        ctrl.stop_pantilt_relative()?;
+    let moving = req.moving();
+    if req.stop || moving == Some(false) {
+        stop_motion(ctrl)?;
     }
-    if let Some((ps, pd, ts, td)) = req.relative_motion() {
+    if let Some((ps, pd, ts, td)) = req.relative_motion().filter(|_| moving == Some(true)) {
         ctrl.set_pantilt_relative_ext(ps, pd, ts, td)?;
     }
     if req.pan_arcsec.is_some() || req.tilt_arcsec.is_some() {

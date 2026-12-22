@@ -5,7 +5,7 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -23,6 +23,7 @@ struct Link {
     info: DiscoveredCamera,
     events: mpsc::UnboundedSender<Transfer>,
     fail_move: bool,
+    stop_errors: AtomicUsize,
     polled: AtomicBool,
     hold_status: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
@@ -35,7 +36,14 @@ impl UvcControlTransport for Link {
     fn set_cur(&self, unit: u8, selector: u8, data: &[u8]) -> Result<(), TransportError> {
         if unit == self.info.unit_ids.extension_unit_id && selector == 0x16 {
             let _ = self.events.send(Transfer::Move(data.to_vec()));
-            if self.fail_move && data[0] != 0 {
+            let stop = data == [0, 1, 0, 1];
+            if (self.fail_move && !stop)
+                || (stop
+                    && self
+                        .stop_errors
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                        .is_ok())
+            {
                 return Err(TransportError::Usb("transfer timed out".into()));
             }
         }
@@ -77,6 +85,14 @@ fn remote(
     fail_move: bool,
     hold_status: Option<std::sync::mpsc::Receiver<()>>,
 ) -> (Router, mpsc::UnboundedReceiver<Transfer>) {
+    remote_with_errors(fail_move, hold_status, 0)
+}
+
+fn remote_with_errors(
+    fail_move: bool,
+    hold_status: Option<std::sync::mpsc::Receiver<()>>,
+    stop_errors: usize,
+) -> (Router, mpsc::UnboundedReceiver<Transfer>) {
     let (events, rx) = mpsc::unbounded_channel();
     let mut info = MockCameraTransport::new(CameraModel::Link2)
         .camera_info()
@@ -86,6 +102,7 @@ fn remote(
         info,
         events,
         fail_move,
+        stop_errors: AtomicUsize::new(stop_errors),
         polled: AtomicBool::new(false),
         hold_status: Mutex::new(hold_status),
     };
@@ -205,4 +222,24 @@ async fn release_interrupts_tracking_without_waiting_for_its_reply() {
         );
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn remote_retries_a_failed_release_before_reading_camera_state() {
+    for (errors, status, attempts) in [(1, StatusCode::OK, 2), (10, StatusCode::BAD_GATEWAY, 3)] {
+        let (app, mut events) = remote_with_errors(false, None, errors);
+        let response = app
+            .clone()
+            .oneshot(ptz(r#"{"pan_speed":7,"pan_dir":1}"#))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        while events.try_recv().is_ok() {}
+        let response = app.oneshot(ptz(r#"{"stop":true}"#)).await.unwrap();
+        assert_eq!(response.status(), status);
+        for _ in 0..attempts {
+            assert_eq!(events.try_recv().unwrap(), Transfer::Move(vec![0, 1, 0, 1]));
+        }
+        assert_eq!(events.try_recv().unwrap(), Transfer::Read);
+    }
 }

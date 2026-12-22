@@ -48,13 +48,6 @@ impl Request {
     }
 }
 
-impl PtzRequest {
-    fn moving(&self) -> Option<bool> {
-        self.relative_motion()
-            .map(|(ps, pd, ts, td)| (ps != 0 && pd != 0) || (ts != 0 && td != 0))
-    }
-}
-
 impl WsClientMessage {
     fn is_release(&self) -> bool {
         let Self::Ptz(req) = self else { return false };
@@ -169,7 +162,7 @@ impl Worker {
     }
 
     fn stop<T: UvcControlTransport>(&mut self, ctrl: &Insta360CameraController<T>) {
-        if let Err(error) = ctrl.stop_pantilt_relative() {
+        if let Err(error) = stop_motion(ctrl) {
             tracing::warn!("Failed to stop remote gimbal movement: {error}");
         } else {
             self.owner = None;

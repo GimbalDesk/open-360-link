@@ -94,6 +94,36 @@ impl RgbFloat {
         )
     }
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct PreviewEffects {
+    filter: FilterMode,
+    retouch: u8,
+}
+
+impl PreviewEffects {
+    fn is_skin(self, r: u8, g: u8, b: u8) -> bool {
+        // The original normalized thresholds are r > 0.32 and 0.04 <= r - g < 0.32.
+        self.retouch > 0 && r >= 82 && g > b && (11..=81).contains(&r.saturating_sub(g))
+    }
+
+    fn transform(self, r: u8, g: u8, b: u8, skin: bool) -> Color32 {
+        let mut p = RgbFloat::from_u8(r, g, b);
+        if skin {
+            let weight = self.retouch as f32 / 100.0;
+            p.r += 0.05 * weight;
+            p.g += 0.035 * weight;
+            p.b += 0.035 * weight;
+        }
+        apply_filter(&mut p, self.filter);
+        p.to_color32()
+    }
+
+    fn table(self, skin: bool) -> [Color32; 256] {
+        std::array::from_fn(|i| self.transform(i as u8, i as u8, i as u8, skin))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Format {
     width: usize,
@@ -301,43 +331,42 @@ enum Pixels {
 }
 
 impl Pixels {
-    fn color_image(&self, mode: Format, state: &CameraAppState, filter: FilterMode) -> ColorImage {
-        let size = [mode.width, mode.height];
-        let mut image = match self {
+    fn map_rgb(&self, mode: Format, convert: impl Fn(u8, u8, u8) -> Color32) -> ColorImage {
+        let pixels = match self {
             #[cfg(any(test, not(target_os = "macos")))]
-            Self::Rgb(bytes) => ColorImage::from_rgb(size, bytes),
+            Self::Rgb(bytes) => bytes
+                .chunks_exact(3)
+                .map(|p| convert(p[0], p[1], p[2]))
+                .collect(),
             #[cfg(target_os = "macos")]
-            Self::Bgra(bytes) => ColorImage::new(
-                size,
-                bytes
-                    .chunks_exact(4)
-                    .map(|p| Color32::from_rgb(p[2], p[1], p[0]))
-                    .collect(),
-            ),
+            Self::Bgra(bytes) => bytes
+                .chunks_exact(4)
+                .map(|p| convert(p[2], p[1], p[0]))
+                .collect(),
         };
-        if filter != FilterMode::None || state.makeup_enabled {
-            let weight = if state.makeup_enabled {
-                state.makeup_intensity as f32 / 100.0
-            } else {
-                0.0
-            };
-            for color in image.pixels_mut() {
-                let mut p = RgbFloat::from_u8(color.r(), color.g(), color.b());
-                if weight > 0.0
-                    && p.r > p.g
-                    && p.g > p.b
-                    && (0.04..0.32).contains(&(p.r - p.g))
-                    && p.r > 0.32
-                {
-                    p.r += 0.05 * weight;
-                    p.g += 0.035 * weight;
-                    p.b += 0.035 * weight;
-                }
-                apply_filter_lut(&mut p, filter);
-                *color = p.to_color32();
-            }
+        ColorImage::new([mode.width, mode.height], pixels)
+    }
+
+    fn color_image(&self, mode: Format, effects: PreviewEffects) -> ColorImage {
+        if effects == PreviewEffects::default() {
+            return self.map_rgb(mode, Color32::from_rgb);
         }
-        image
+        // Vintage 1 mixes all three channels. The other filters act on each channel independently.
+        if effects.filter == FilterMode::Style2 {
+            return self.map_rgb(mode, |r, g, b| {
+                effects.transform(r, g, b, effects.is_skin(r, g, b))
+            });
+        }
+        let normal = effects.table(false);
+        let retouched = effects.table(true);
+        self.map_rgb(mode, |r, g, b| {
+            let table = if effects.is_skin(r, g, b) {
+                &retouched
+            } else {
+                &normal
+            };
+            Color32::from_rgb(table[r as usize].r(), table[g as usize].g(), table[b as usize].b())
+        })
     }
 
     fn rgb(&self) -> Cow<'_, [u8]> {
@@ -420,7 +449,7 @@ pub struct VideoPreviewEngine {
     recording_ffmpeg: fn() -> Command,
     texture_handle: Option<TextureHandle>,
     rendered: Option<(Arc<Frame>, Arc<ColorImage>)>,
-    last_effects_key: (FilterMode, bool, u8),
+    last_effects: PreviewEffects,
 }
 
 impl Drop for VideoPreviewEngine {
@@ -452,7 +481,7 @@ impl VideoPreviewEngine {
             recording_ffmpeg: ffmpeg_command,
             texture_handle: None,
             rendered: None,
-            last_effects_key: (FilterMode::None, false, 0),
+            last_effects: PreviewEffects::default(),
         }
     }
 
@@ -688,34 +717,33 @@ impl VideoPreviewEngine {
             && self.has_live_physical_frame()
     }
 
-    fn preview_filter(&self, state: &CameraAppState) -> FilterMode {
-        if state.filter_mode != FilterMode::None && self.devices.iter().any(|device| {
+    fn preview_effects(&self, state: &CameraAppState) -> PreviewEffects {
+        let filter = if state.filter_mode != FilterMode::None && self.devices.iter().any(|device| {
             self.active_capture_device() == Some(device.input.as_str())
                 && device.pid == open_360_link_protocol::pids::LINK_1
         }) {
             state.filter_mode
         } else {
             FilterMode::None
+        };
+        PreviewEffects {
+            filter,
+            retouch: if state.makeup_enabled { state.makeup_intensity } else { 0 },
         }
     }
 
     pub fn render_frame(&mut self, ctx: &Context, state: &CameraAppState) -> Option<TextureHandle> {
         let frame = self.stream.state.lock().unwrap().1.clone()?;
-        let filter = self.preview_filter(state);
-        let key = (
-            filter,
-            state.makeup_enabled,
-            state.makeup_intensity,
-        );
+        let effects = self.preview_effects(state);
         if self
             .rendered
             .as_ref()
             .is_some_and(|(prev, _)| Arc::ptr_eq(prev, &frame))
-            && key == self.last_effects_key
+            && effects == self.last_effects
         {
             return self.texture_handle.clone();
         }
-        let image = Arc::new(frame.pixels.color_image(frame.mode, state, filter));
+        let image = Arc::new(frame.pixels.color_image(frame.mode, effects));
         if let Some(texture) = self.texture_handle.as_mut() {
             texture.set(Arc::clone(&image), TextureOptions::LINEAR);
         } else {
@@ -723,7 +751,7 @@ impl VideoPreviewEngine {
                 Some(ctx.load_texture("link_preview", Arc::clone(&image), TextureOptions::LINEAR));
         }
         self.rendered = Some((frame, image));
-        self.last_effects_key = key;
+        self.last_effects = effects;
         self.texture_handle.clone()
     }
 
@@ -753,7 +781,7 @@ impl VideoPreviewEngine {
             .1
             .clone()
             .ok_or("Wait for a live Link frame before taking a photo.")?;
-        let image = frame.pixels.color_image(frame.mode, state, self.preview_filter(state));
+        let image = frame.pixels.color_image(frame.mode, self.preview_effects(state));
         let rgb: Vec<_> = image
             .pixels()
             .iter()
@@ -944,7 +972,7 @@ impl VideoPreviewEngine {
     }
 }
 
-fn apply_filter_lut(p: &mut RgbFloat, mode: FilterMode) {
+fn apply_filter(p: &mut RgbFloat, mode: FilterMode) {
     match mode {
         FilterMode::None => {}
         FilterMode::Style1 => {
@@ -1007,15 +1035,14 @@ mod preview_tests {
     use open_360_link_protocol::CameraModel;
 
     #[test]
-    fn only_original_link_frames_receive_a_software_filter_in_previews_and_photos() {
+    fn preview_and_photos_retouch_skin_and_only_filter_the_original_link() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Context::default();
-        let state = CameraAppState {
-            filter_mode: FilterMode::Warm,
+        let mut state = CameraAppState {
+            makeup_enabled: true,
             ..Default::default()
         };
         let mut engine = VideoPreviewEngine::idle();
-        let plain = [100, 120, 140];
         for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
             let input = model.display_name().to_owned();
             engine.devices = vec![CaptureDevice {
@@ -1025,17 +1052,40 @@ mod preview_tests {
                 address: None,
             }];
             engine.active_device = Some(input);
-            engine.stream.publish(Format { width: 1, height: 1, fps: 30 }, Pixels::Rgb(plain.to_vec()));
-            ctx.run_pass(Default::default(), |ctx| {
-                assert!(engine.render_frame(ctx, &state).is_some());
-            })
-            .drop_without_applying_deltas();
-            let color = engine.latest_thumbnail().unwrap().pixels()[0];
-            let pixel = [color.r(), color.g(), color.b()];
-            assert_eq!(pixel == plain, model != CameraModel::Link);
-            let path = engine.save_screenshot(dir.path(), &state).unwrap();
-            let photo = image::open(path).unwrap().to_rgb8();
-            assert_eq!(photo.get_pixel(0, 0).0, pixel);
+            // Only the first pixel qualifies for retouching. Change effects on a held frame.
+            for pixels in [
+                Pixels::Rgb(vec![180, 140, 110, 160, 150, 90]),
+                #[cfg(target_os = "macos")]
+                Pixels::Bgra(vec![110, 140, 180, 255, 90, 150, 160, 255]),
+            ] {
+                engine.stream.publish(Format { width: 2, height: 1, fps: 30 }, pixels);
+                for (filter, intensity, original) in [
+                    (FilterMode::None, 0, [[180, 140, 110], [160, 150, 90]]),
+                    (FilterMode::Warm, 0, [[225, 154, 97], [202, 164, 79]]),
+                    (FilterMode::Warm, 40, [[231, 157, 100], [202, 164, 79]]),
+                    (FilterMode::Style2, 40, [[200, 173, 135], [186, 168, 124]]),
+                ] {
+                    state.filter_mode = filter;
+                    state.makeup_intensity = intensity;
+                    let expected = match model {
+                        CameraModel::Link => original,
+                        _ if intensity == 0 => [[180, 140, 110], [160, 150, 90]],
+                        _ => [[185, 144, 114], [160, 150, 90]],
+                    };
+                    ctx.run_pass(Default::default(), |ctx| {
+                        assert!(engine.render_frame(ctx, &state).is_some());
+                    })
+                    .drop_without_applying_deltas();
+                    let thumbnail = engine.latest_thumbnail().unwrap();
+                    let path = engine.save_screenshot(dir.path(), &state).unwrap();
+                    let photo = image::open(path).unwrap().to_rgb8();
+                    for (x, rgb) in expected.into_iter().enumerate() {
+                        let color = thumbnail.pixels()[x * thumbnail.resolution()[0] / 2];
+                        assert_eq!([color.r(), color.g(), color.b()], rgb);
+                        assert_eq!(photo.get_pixel(x as u32, 0).0, rgb);
+                    }
+                }
+            }
         }
     }
 

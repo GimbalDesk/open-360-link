@@ -35,7 +35,7 @@ struct Session {
 }
 
 enum Event {
-    Connection(nusb::DeviceId, Option<String>),
+    Connection(hotplug::ConnectionId, Option<String>),
     Choose(Vec<DiscoveredCamera>),
     SelectionLost(Vec<DiscoveredCamera>),
     Devices(
@@ -679,6 +679,14 @@ mod tests {
                 codec.save_to(&pref_file).unwrap();
             }
             let (mut app, camera, devices) = connected_fixture();
+            let id = hotplug::ConnectionId::Fixture;
+            app.startup.usb.connected(id, Some("original".into()));
+            app.state.format_preset = crate::formats::CaptureFormat::new(1920, 1080, 60);
+            #[cfg(target_os = "macos")]
+            {
+                app.state.lock_video_format = true;
+            }
+            app.video_engine.set_requested_fps_fixture(60);
             app.state.recording_codec = Some(RecordingCodec::load_from(&pref_file));
             app.state.recording_dir = directory.path().join("recordings");
             app.state.recording_microphone = true;
@@ -700,7 +708,9 @@ mod tests {
             });
 
             let info = camera.camera_info().clone();
-            app.discover_with(&ctx, Some(info), |job, _, preferred, old| {
+            app.discover_with(&ctx, Some(info), move |job, _, preferred, old| {
+                // A failed firmware read on the still-open USB connection.
+                job.send(Event::Connection(id, None));
                 let selected = preferred.unwrap();
                 job.send(Event::Devices(vec![selected.clone()], selected, Ok(devices)));
                 read_session(old.unwrap(), job).map(Some)
@@ -708,6 +718,9 @@ mod tests {
             wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
             app.poll_discovery(&ctx);
             assert!(app.video_engine.is_recording());
+            assert_eq!(app.state.format_preset.fps(), 60);
+            #[cfg(target_os = "macos")]
+            assert!(app.state.lock_video_format);
             // A capture stall must keep the original duration and audio timeline.
             app.video_engine
                 .recording_fixture_frame([30, 60, 200], Duration::from_millis(200));

@@ -663,6 +663,11 @@ impl VideoPreviewEngine {
     }
 
     #[cfg(test)]
+    pub(super) fn set_requested_fps_fixture(&mut self, fps: u32) {
+        self.requested.fps = fps;
+    }
+
+    #[cfg(test)]
     pub(super) fn set_h264_probe_fixture(&mut self) {
         let stream = self.stream.state.lock().unwrap();
         let mode = stream.frame.as_ref().unwrap().mode;

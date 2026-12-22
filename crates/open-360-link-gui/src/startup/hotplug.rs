@@ -21,10 +21,17 @@ pub(super) enum Target {
     Ask,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConnectionId {
+    Usb(nusb::DeviceId),
+    #[cfg(test)]
+    Fixture,
+}
+
 #[derive(Default)]
 pub(super) struct Usb {
     watch: Option<(HotplugWatch, Waker)>,
-    selected: Option<nusb::DeviceId>,
+    selected: Option<ConnectionId>,
     key: Option<String>,
     pub(super) waiting: Option<Target>,
     scan_at: Option<Instant>,
@@ -38,7 +45,13 @@ impl Usb {
         self.scan_at = None;
     }
 
-    pub(super) fn connected(&mut self, id: nusb::DeviceId, key: Option<String>) -> bool {
+    pub(super) fn connected(&mut self, id: ConnectionId, key: Option<String>) -> bool {
+        // Some Links expose a serial only through a fallible firmware read.
+        // Keep the last verified identity until disconnect or an explicit switch
+        // clears it, or a fresh read positively identifies a different device.
+        if self.selected == Some(id) && key.is_none() {
+            return false;
+        }
         let changed = self.selected != Some(id) || self.key != key;
         self.cancel();
         self.selected = Some(id);
@@ -118,7 +131,9 @@ impl Insta360App {
         }
         while let Some(event) = self.startup.usb.next() {
             match event {
-                HotplugEvent::Disconnected(id) if self.startup.usb.selected == Some(id) => {
+                HotplugEvent::Disconnected(id)
+                    if self.startup.usb.selected == Some(ConnectionId::Usb(id)) =>
+                {
                     self.usb_disconnected();
                 }
                 HotplugEvent::Connected(info)
@@ -159,7 +174,7 @@ impl Insta360App {
                 return Ok(None);
             };
             job.send(Event::Connection(
-                devices[selected.index].id(),
+                ConnectionId::Usb(devices[selected.index].id()),
                 selected.key,
             ));
             let camera = selected.cameras[selected.index].clone();

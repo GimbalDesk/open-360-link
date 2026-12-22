@@ -10,7 +10,10 @@ pub(crate) enum Icon {
     Compact,
     Pause,
     #[cfg(target_os = "macos")]
-    Lock { closed: bool },
+    Lock {
+        closed: bool,
+        background: Color32,
+    },
     Play,
     Shutter,
     Record,
@@ -104,22 +107,36 @@ impl Icon {
                 }
             }
             #[cfg(target_os = "macos")]
-            Self::Lock { closed } => {
-                let center = if closed { 12. } else { 10. };
-                let arch = if closed { center } else { 17.5 };
-                let mut shackle = vec![p(arch - 4.5, 10.)];
-                for i in 0..=12 {
+            Self::Lock { closed, background } => {
+                // Lift the open shackle and leave the last 45° clear of the body.
+                let (arc_y, last_step) = if closed { (7., 12) } else { (6.25, 9) };
+                let mut shackle = vec![p(7.5, 10.)];
+                for i in 0..=last_step {
                     let angle = std::f32::consts::PI * i as f32 / 12.;
-                    shackle.push(p(arch - 4.5 * angle.cos(), 7. - 4.5 * angle.sin()));
+                    shackle.push(p(12. - 4.5 * angle.cos(), arc_y - 4.5 * angle.sin()));
                 }
-                shackle.push(p(arch + 4.5, if closed { 10. } else { 8.5 }));
+                if closed {
+                    shackle.push(p(16.5, 10.));
+                }
                 painter.add(Shape::line(shackle, stroke));
-                painter.rect_stroke(
-                    Rect::from_min_max(p(center - 8., 10.), p(center + 8., 22.)),
-                    2.5 * scale, stroke, StrokeKind::Middle,
+
+                let (body, keyhole) = if closed {
+                    (color, background)
+                } else {
+                    (Color32::TRANSPARENT, color)
+                };
+                painter.rect(
+                    Rect::from_min_max(p(4., 10.), p(20., 22.)),
+                    2.5 * scale,
+                    body,
+                    stroke,
+                    StrokeKind::Middle,
                 );
-                painter.circle_filled(p(center, 15.), 1.5 * scale, color);
-                path(&[(center, 15.), (center, 18.)]);
+                painter.circle_filled(p(12., 15.), 1.5 * scale, keyhole);
+                painter.line_segment(
+                    [p(12., 15.), p(12., 18.)],
+                    Stroke::new(stroke.width, keyhole),
+                );
             }
             Self::Play => {
                 painter.add(Shape::convex_polygon(

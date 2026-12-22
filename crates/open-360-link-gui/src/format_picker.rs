@@ -173,6 +173,7 @@ impl Insta360App {
             .rect(rect, 9., fill, border, StrokeKind::Middle);
         Icon::Lock {
             closed: matches!(lock, LockStatus::Locked | LockStatus::Pending),
+            background: fill,
         }
         .paint(
             ui.painter(),

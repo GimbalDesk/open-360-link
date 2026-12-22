@@ -457,6 +457,40 @@ impl Workspace {
     }
 }
 
+// A fixed hit target alone still lets the body and keyhole jump sideways.
+#[cfg(target_os = "macos")]
+fn padlock_geometry(frame: FullOutput, button: Rect, closed: bool) -> (Rect, Pos2) {
+    let (mut body, mut keyhole, mut tip) = (None, None, None);
+    for entry in &frame.shapes {
+        if !button
+            .shrink(1.)
+            .contains_rect(entry.shape.visual_bounding_rect())
+        {
+            continue;
+        }
+        match &entry.shape {
+            egui::Shape::Rect(r) => body = Some(r),
+            egui::Shape::Circle(c) => keyhole = Some(c),
+            egui::Shape::Path(p) => tip = p.points.last(),
+            _ => {}
+        }
+    }
+    let body = body.expect("padlock body");
+    let keyhole = keyhole.expect("keyhole");
+    let tip = tip.expect("shackle");
+    assert!((body.rect.center().x - button.center().x).abs() < 0.01);
+    assert!((keyhole.center.x - button.center().x).abs() < 0.01);
+    assert_ne!(keyhole.fill, body.fill);
+    if closed {
+        assert_eq!(body.fill, body.stroke.color);
+        assert_eq!(tip.y, body.rect.top());
+    } else {
+        assert_eq!(body.fill, egui::Color32::TRANSPARENT);
+        assert!(body.rect.top() - tip.y >= 5., "open gap too small");
+    }
+    (body.rect, keyhole.center)
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn toolbar_lock_reports_ownership_and_keeps_the_preference_across_pause() {
@@ -476,6 +510,7 @@ fn toolbar_lock_reports_ownership_and_keeps_the_preference_across_pause() {
     assert!(picker.right() < lock.left() && lock.right() < manual.left());
     assert!(manual.right() < shutter.left());
     assert_eq!(lock.size(), vec2(38., 38.));
+    let open = padlock_geometry(view.frame(vec![]), lock, false);
     let hint = "Drag to pan · Scroll to zoom";
     assert!(view.bounds(hint).is_some());
     view.hover(
@@ -486,7 +521,10 @@ fn toolbar_lock_reports_ownership_and_keeps_the_preference_across_pause() {
         lock.center(),
         &["Format unlocked", "Click to lock 1920 × 1080 at 60 fps"],
     );
-    view.click_at(lock.center());
+    assert_eq!(
+        padlock_geometry(view.click_at(lock.center()), lock, true),
+        open
+    );
     assert!(view.bounds("Frame rate").is_none());
     assert!(view.bounds(hint).is_some());
     view.hover(
@@ -511,6 +549,7 @@ fn toolbar_lock_reports_ownership_and_keeps_the_preference_across_pause() {
         &["Waiting for camera", "736 × 1280 at 30 fps"],
     );
     view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
+    assert_eq!(padlock_geometry(view.frame(vec![]), lock, true), open);
     view.hover(picker.center(), &["Format locked", "1920 × 1080 at 60 fps"]);
     view.hover(
         lock.center(),
@@ -530,7 +569,10 @@ fn toolbar_lock_reports_ownership_and_keeps_the_preference_across_pause() {
         &["Lock inactive", "Click to turn off locking"],
     );
     view.hover(picker.center(), &["Lock inactive"]);
-    view.click_at(lock.center());
+    assert_eq!(
+        padlock_geometry(view.click_at(lock.center()), lock, false),
+        open
+    );
     assert!(!view.app.state.lock_video_format);
     view.hover(lock.center(), &["Format unlocked", "when preview starts"]);
 }

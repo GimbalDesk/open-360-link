@@ -26,9 +26,13 @@ On **Windows and Linux**, live preview requires [FFmpeg 5.1 or later](docs/devel
 
 1. Connect the Link by USB. If you plugged it in after launch, click **Refresh cameras**. Choose your camera from the list on the right.
 2. Select **Manual** below the preview. On motorized models, drag the preview to aim. Scroll over it to zoom. Use the format picker to change resolution, aspect ratio, or frame rate.
-3. Before a call, click **Pause** next to the format picker to free the video stream. You can still use the camera controls. After the call, click **Resume preview**.
+3. If your meeting app needs the camera to itself, click **Pause** next to the format picker to release the video stream. You can still use the camera controls. After the call, click **Resume preview**.
 
-If the preview says the camera is busy, stop video in the other app and click **Retry preview**.
+On macOS, the preview follows format changes made by another app. If the live format differs, the picker shows it above your highlighted choices. A change in resolution or frame rate ends and saves an active recording.
+
+To keep a meeting app from rotating the Link, select a format and enable **Lock video format** in the macOS picker. Wait for **Format locked** before opening the meeting preview. The preference is saved and starts off disabled. The lock lasts only while preview runs, including in compact mode. Turning it off, pausing, switching cameras, losing the stream or quitting releases it. Open 360 Link tries again when preview starts. **Lock unavailable** means the app follows the shared feed. Turn the lock off if another app has trouble opening the camera.
+
+If live video stops, Open 360 Link tries to reconnect automatically. If the camera remains busy, stop video in the other app and click **Retry preview**.
 
 On supported cameras, the buttons below the preview also let you follow a person with **Tracking**, keep them in frame with **Auto frame**, show a whiteboard, or switch to **Desk view** or **Overhead** for a tabletop shot.
 

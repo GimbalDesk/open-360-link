@@ -84,6 +84,8 @@ pub struct CameraAppState {
     // Preview & recording state
     pub preview_open: bool,
     pub format_preset: CaptureFormat,
+    #[cfg(target_os = "macos")]
+    pub lock_video_format: bool,
     pub(crate) preparing_recording: bool,
     pub is_recording: bool,
     pub recording_started: Option<Instant>,
@@ -183,6 +185,9 @@ pub struct CameraAppState {
 pub struct PersistedAppSettings {
     #[serde(default, deserialize_with = "crate::formats::load_preference")]
     pub format_preset: CaptureFormat,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub lock_video_format: bool,
     #[serde(default = "recording_microphone_default")]
     pub recording_microphone: bool,
     #[serde(default)]
@@ -305,6 +310,8 @@ impl Default for CameraAppState {
 
             preview_open: true,
             format_preset: CaptureFormat::default(),
+            #[cfg(target_os = "macos")]
+            lock_video_format: false,
             preparing_recording: false,
             is_recording: false,
             recording_started: None,
@@ -518,6 +525,8 @@ impl CameraAppState {
     pub fn to_persisted(&self) -> PersistedAppSettings {
         PersistedAppSettings {
             format_preset: self.format_preset,
+            #[cfg(target_os = "macos")]
+            lock_video_format: self.lock_video_format,
             recording_microphone: self.recording_microphone,
             microphone_source: self.microphone_source.clone(),
             auto_exposure: self.auto_exposure,
@@ -558,6 +567,10 @@ impl CameraAppState {
 
     pub fn apply_persisted(&mut self, p: &PersistedAppSettings) {
         self.format_preset = p.format_preset;
+        #[cfg(target_os = "macos")]
+        {
+            self.lock_video_format = p.lock_video_format;
+        }
         self.recording_microphone = p.recording_microphone;
         self.microphone_source = p.microphone_source.clone();
         self.auto_exposure = p.auto_exposure;

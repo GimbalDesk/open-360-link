@@ -28,6 +28,7 @@ impl Workspace {
             (1920, 1080),
             (1280, 720),
             (1080, 1920),
+            (736, 1280),
             (1280, 960),
         ] {
             for fps in [24, 25, 30, 50, 60] {
@@ -269,12 +270,14 @@ fn picker_applies_supported_formats_and_respects_original_link_hdr() {
     assert!(view.bounds("60").is_none());
     view.click("25");
     view.click("9:16");
+    assert!(view.bounds("736×1280").is_some());
+    assert!(view.bounds("4K").is_none());
     assert_eq!(
         view.app.state.format_preset,
         CaptureFormat::new(1080, 1920, 25)
     );
-    view.click("Other");
-    assert!(view.bounds("1088×1920").is_some());
+    view.click("1088×1920");
+    assert!(view.bounds("60").is_none());
     assert_eq!(
         view.app.state.format_preset,
         CaptureFormat::new(1088, 1920, 50)
@@ -365,7 +368,8 @@ fn stale_catalog_cannot_commit_and_fallback_shows_what_is_live() {
     view.app.state.format_preset = CaptureFormat::default();
     view.click("8p 30fps");
     assert!(view.bounds("Live · 16 × 8 at 30 fps").is_some());
-    assert!(view.bounds("Requested · 1080p 30fps").is_some());
+    assert!(view.bounds("Requested · 1080p 30fps").is_none());
+    assert!(view.bounds("1920 × 1080 · 30 fps").is_some());
     assert!(view
         .bounds("Standard choices · camera format list unavailable")
         .is_some());
@@ -373,6 +377,69 @@ fn stale_catalog_cannot_commit_and_fallback_shows_what_is_live() {
     view.key(Key::Escape);
     assert!(view.app.video_engine.has_live_physical_frame());
     assert_eq!(view.changes, 0);
+}
+
+#[test]
+fn shared_preview_shows_portrait_dimensions_and_keeps_the_landscape_request() {
+    let mut view = Workspace::new(false);
+    let requested = view.app.state.format_preset;
+    for (width, height, fps) in [(736, 1280, 30), (1080, 1920, 60)] {
+        view.app
+            .video_engine
+            .publish_fixture_frame(width, height, fps);
+        let label = format!("{width}×{height} {fps}fps");
+        let bounds = view
+            .bounds(&label)
+            .expect("live portrait size on the format button");
+        assert!(bounds.width() <= 92., "text overlaps the arrow: {bounds:?}");
+        view.click(&label);
+        assert!(view
+            .bounds(&format!("Live · {width} × {height} at {fps} fps"))
+            .is_some());
+        assert!(view.bounds("Requested · 1080p 60fps").is_none());
+        assert!(view.bounds("1920 × 1080 · 60 fps").is_some());
+        view.key(Key::Escape);
+        view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
+        assert!(view.bounds("1080p 60fps").is_some());
+        assert_eq!(view.app.state.format_preset, requested);
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn lock_preference_survives_pause_but_never_claims_ownership_from_settings() {
+    let mut view = Workspace::new(false);
+    view.app.selected_device =
+        crate::DeviceSelection::Usb(view.app.controller.camera_info().clone());
+    view.app.state.stream_initialized = true;
+    view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
+    view.click("1080p 60fps");
+    assert!(view.bounds("Lock pending").is_none());
+    assert!(view
+        .bounds("Only while preview runs. Pause or quit to release.")
+        .is_some());
+    view.click("Lock video format");
+    assert!(view.bounds("Lock pending").is_some());
+    assert!(view.bounds("Format locked").is_none());
+    let encoded = serde_json::to_string(&view.app.state.to_persisted()).unwrap();
+    let mut reopened = CameraAppState::default();
+    reopened.apply_persisted(&serde_json::from_str(&encoded).unwrap());
+    assert!(reopened.lock_video_format);
+    view.key(Key::Escape);
+    view.app.video_engine.report_format_lock_fixture(false);
+    assert!(view.bounds("Lock unavailable").is_some());
+    view.app.video_engine.publish_fixture_frame(736, 1280, 30);
+    view.app.video_engine.report_format_lock_fixture(true);
+    assert!(view.bounds("Lock pending").is_some());
+    view.app.video_engine.publish_fixture_frame(1920, 1080, 60);
+    assert!(view.bounds("Format locked").is_some());
+    view.app.state.preview_open = false;
+    view.app.video_engine.stop_physical_capture();
+    assert!(view.bounds("Lock inactive").is_some());
+    view.click("1080p 60fps");
+    view.click("Lock video format");
+    assert!(!view.app.state.lock_video_format);
+    assert!(view.bounds("Lock inactive").is_none());
 }
 
 #[test]

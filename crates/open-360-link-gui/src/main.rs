@@ -156,6 +156,10 @@ impl Insta360App {
             let mut saved = self.state.last_saved_settings.clone()
                 .unwrap_or_else(|| self.state.to_persisted());
             saved.format_preset = selected;
+            #[cfg(target_os = "macos")]
+            {
+                saved.lock_video_format = self.state.lock_video_format;
+            }
             saved.save();
             self.state.last_saved_settings = Some(saved);
         }
@@ -168,6 +172,8 @@ impl Insta360App {
         if !self.state.preview_open {
             return;
         }
+        #[cfg(target_os = "macos")]
+        self.video_engine.set_format_lock(self.state.lock_video_format);
         self.video_engine
             .set_capture_format(w as usize, h as usize, fps);
 
@@ -828,6 +834,8 @@ impl eframe::App for Insta360App {
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_discovery(ctx);
         // Keep capture resolution and frame rate synced with selected format preset
+        #[cfg(target_os = "macos")]
+        self.video_engine.set_format_lock(self.state.lock_video_format);
         let (target_w, target_h) = self.state.format_preset.dimensions();
         let target_fps = self.state.format_preset.fps();
         self.video_engine

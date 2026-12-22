@@ -7,6 +7,27 @@ use crate::video_engine::CaptureStatus;
 use crate::Insta360App;
 
 impl Insta360App {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn format_lock_label(&self, status: &CaptureStatus) -> &'static str {
+        use crate::video_engine::FormatLock;
+        match status {
+            CaptureStatus::Idle | CaptureStatus::Failed(_) => tr("Lock inactive"),
+            CaptureStatus::Starting => tr("Lock pending"),
+            CaptureStatus::Live { width, height, fps } => match self.video_engine.format_lock() {
+                FormatLock::Unavailable => tr("Lock unavailable"),
+                FormatLock::Held
+                    if self.state.format_preset
+                        == CaptureFormat::new(*width as u32, *height as u32, *fps) =>
+                {
+                    tr("Format locked")
+                }
+                // The lock can be held for several seconds before the first
+                // matching frame arrives from a physically rotating Link.
+                _ => tr("Lock pending"),
+            },
+        }
+    }
+
     pub(crate) fn format_picker(&mut self, ui: &mut Ui, status: &CaptureStatus) {
         let live = match *status {
             CaptureStatus::Live { width, height, fps } => {
@@ -52,6 +73,8 @@ impl Insta360App {
         };
         let popup_height = || ui.memory(|m| m.area_rect(id).map(|rect| rect.height()));
         let previous_height = popup_height();
+        #[cfg(target_os = "macos")]
+        let mut lock_format = self.state.lock_video_format;
         let selected = Popup::from_response(&button)
             .id(id)
             .open_memory(None)
@@ -63,11 +86,31 @@ impl Insta360App {
                 // Give a newly loaded catalog room to measure its rows in one pass.
                 let space_above = button.rect.top() - ui.ctx().content_rect().top();
                 ui.set_max_height(space_above);
+                let top = ui.cursor().top();
+                #[cfg(target_os = "macos")]
+                if matches!(self.selected_device, crate::DeviceSelection::Usb(_)) {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut lock_format, tr("Lock video format"))
+                            .on_hover_text(tr("Keep the selected resolution and frame rate. Some apps may need you to turn this off."));
+                        if lock_format {
+                            ui.label(
+                                RichText::new(self.format_lock_label(status))
+                                    .small()
+                                    .strong(),
+                            );
+                        }
+                    });
+                    ui.label(
+                        RichText::new(tr("Only while preview runs. Pause or quit to release."))
+                            .small(),
+                    );
+                    ui.separator();
+                }
                 if self.video_engine.format_catalog_pending() {
                     ui.label(tr("Reading camera formats…"));
                     return None;
                 }
-                let height = (space_above - 150.).clamp(0., 250.);
+                let height = (space_above - (ui.cursor().top() - top) - 150.).clamp(0., 250.);
                 show_choices(
                     ui,
                     self.video_engine.format_catalog(),
@@ -97,6 +140,13 @@ impl Insta360App {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        if !hidden_click && self.state.lock_video_format != lock_format {
+            self.state.lock_video_format = lock_format;
+            self.video_engine.set_format_lock(lock_format);
+            self.commit_preview_format(requested);
+            ui.ctx().request_repaint();
+        }
         if let Some(selected) = selected.filter(|format| *format != requested && !hidden_click) {
             self.commit_preview_format(selected);
             ui.ctx().request_repaint();
@@ -117,7 +167,11 @@ struct PickerSession {
 }
 
 fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
-    let compact = if current.is_4k() {
+    // The original Link also advertises padded portrait sizes such as
+    // 736×1280. A short-edge label alone hides which way the gimbal turned.
+    let compact = if current.is_vertical() {
+        format!("{}×{}", current.width, current.height)
+    } else if current.is_4k() {
         "4K".into()
     } else {
         format!("{}p", current.width.min(current.height))
@@ -139,7 +193,7 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
         rect.left_center() + vec2(8., 0.),
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(13.),
+        egui::FontId::proportional(if current.is_vertical() { 11. } else { 13. }),
         ink,
     );
     let center = rect.right_center() - vec2(12., 0.);
@@ -155,7 +209,9 @@ fn format_button(ui: &mut Ui, current: CaptureFormat, open: bool) -> Response {
     response.on_hover_text(tr_format!(
         "Choose preview format · {} × {} at {} fps",
         "Формат предпросмотра · {} × {}, {} кадр/с",
-        current.width, current.height, current.fps
+        current.width,
+        current.height,
+        current.fps
     ))
 }
 
@@ -186,15 +242,12 @@ fn show_choices(
             RichText::new(tr_format!(
                 "Live · {} × {} at {} fps",
                 "Предпросмотр · {} × {}, {} кадр/с",
-                actual.width, actual.height, actual.fps
+                actual.width,
+                actual.height,
+                actual.fps
             ))
             .strong(),
         );
-        ui.label(tr_format!(
-            "Requested · {}",
-            "Выбрано · {}",
-            requested.label()
-        ));
         ui.separator();
     }
     let focus = std::mem::take(&mut session.focus_first_choice);
@@ -213,7 +266,9 @@ fn show_choices(
     ui.label(tr_format!(
         "{} × {} · {} fps",
         "{} × {} · {} кадр/с",
-        format.width, format.height, format.fps
+        format.width,
+        format.height,
+        format.fps
     ));
     selected
 }

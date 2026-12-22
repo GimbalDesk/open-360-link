@@ -358,6 +358,17 @@ impl Insta360App {
                         }
                         #[cfg(not(target_arch = "wasm32"))]
                         self.render_microphone_status(ui, theme);
+                        #[cfg(target_os = "macos")]
+                        if self.state.lock_video_format
+                            && matches!(self.selected_device, DeviceSelection::Usb(_))
+                        {
+                            ui.label(
+                                RichText::new(self.format_lock_label(&status))
+                                    .size(12.)
+                                    .color(theme.text02),
+                            );
+                            return;
+                        }
                         if matches!(status, CaptureStatus::Live { .. })
                             && self.has_camera_controls()
                             && self.controller.capabilities().support_ptz_drag

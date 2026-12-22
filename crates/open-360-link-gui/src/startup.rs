@@ -8,10 +8,12 @@ use std::{
 
 use egui::Context;
 use open_360_link_protocol::{
-    list_connected_cameras, CameraModel, DeviceInfo, DiscoveredCamera, Insta360CameraController,
+    CameraModel, DeviceInfo, DiscoveredCamera, Insta360CameraController,
     MockCameraTransport, NusbTransport, PresetFlag, TransportError, UvcControlTransport,
     UvcRequest,
 };
+
+mod hotplug;
 
 use crate::{
     device_state,
@@ -33,6 +35,8 @@ struct Session {
 }
 
 enum Event {
+    Connection(nusb::DeviceId, Option<String>),
+    Choose(Vec<DiscoveredCamera>),
     SelectionLost(Vec<DiscoveredCamera>),
     Devices(
         Vec<DiscoveredCamera>,
@@ -107,31 +111,18 @@ impl UvcControlTransport for InitialRead<'_> {
 fn discover(
     job: &Reporter,
     cameras: Vec<DiscoveredCamera>,
-    preferred: Option<DiscoveredCamera>,
+    selected: DiscoveredCamera,
     reusable: Option<GuiTransport>,
 ) -> Result<Option<Session>, String> {
-    let Some(first) = cameras.first() else {
-        return Ok(None);
-    };
-    let selected = match preferred {
-        Some(camera) => match cameras.iter().find(|c| c.unique_id == camera.unique_id) {
-            Some(found) => found.clone(),
-            None => {
-                job.send(Event::SelectionLost(cameras));
-                return Err("The selected camera was disconnected.".into());
-            }
-        },
-        None => first.clone(),
-    };
     job.check()?;
     let video = VideoPreviewEngine::discover_capture_devices();
     job.check()?;
     job.send(Event::Devices(cameras, selected.clone(), video));
     let transport = match reusable {
         Some(transport) if transport.camera_info().unique_id == selected.unique_id => transport,
-        _ => GuiTransport::Usb(
+        _ => GuiTransport::Usb(Arc::new(
             NusbTransport::open_by_info(selected).map_err(|error| error.to_string())?,
-        ),
+        )),
     };
     job.check()?;
     read_session(transport, job).map(Some)
@@ -162,6 +153,7 @@ fn read_session(transport: GuiTransport, job: &Reporter) -> Result<Session, Stri
 pub(super) struct Discovery {
     pending: Option<Pending>,
     workers: Arc<AtomicUsize>,
+    usb: hotplug::Usb,
 }
 
 struct Pending {
@@ -227,6 +219,7 @@ impl Discovery {
 
     pub(super) fn cancel(&mut self) {
         self.pending = None;
+        self.usb.cancel();
     }
 }
 
@@ -238,10 +231,7 @@ impl Drop for Pending {
 
 impl Insta360App {
     pub(super) fn discover_camera(&mut self, ctx: &Context, preferred: Option<DiscoveredCamera>) {
-        self.discover_with(ctx, preferred, |job, preferred, reusable| {
-            let cameras = list_connected_cameras().map_err(|error| error.to_string())?;
-            discover(job, cameras, preferred, reusable)
-        });
+        self.scan_usb(ctx, preferred, None);
     }
 
     fn discover_with(
@@ -292,9 +282,14 @@ impl Insta360App {
         if let Some(target) = preferred.as_ref().filter(|_| switching) {
             self.video_engine.stop_physical_capture();
             self.state.device_info = DeviceInfo::default();
+            self.state.select_preview_camera(None);
             self.selected_device = DeviceSelection::Usb(target.clone());
         }
-        self.startup.cancel();
+        if switching {
+            self.startup.cancel();
+        } else {
+            self.startup.pending = None;
+        }
         self.startup.spawn(ctx, DISCOVERY_TIMEOUT, move |job| {
             active.finish(&outgoing);
             let reusable = reuse.then(move || outgoing.into_transport());
@@ -314,6 +309,16 @@ impl Insta360App {
         };
         loop {
             match job.events.try_recv() {
+                Ok(Event::Connection(id, key)) => {
+                    if self.startup.usb.connected(id, key.clone()) {
+                        self.state.select_preview_camera(key);
+                    }
+                }
+                Ok(Event::Choose(cameras)) => {
+                    self.connected_cameras = cameras;
+                    self.state.ptz_presets.disconnect();
+                    return;
+                }
                 Ok(Event::SelectionLost(cameras)) => {
                     self.connected_cameras = cameras;
                     self.switch_to_simulator(CameraModel::Link2);
@@ -341,7 +346,12 @@ impl Insta360App {
                 }
                 Ok(Event::Finished(Ok(None))) => {
                     self.connected_cameras.clear();
-                    self.switch_to_simulator(CameraModel::Link2);
+                    if matches!(self.selected_device, DeviceSelection::Usb(_)) {
+                        self.usb_disconnected();
+                    } else {
+                        self.switch_to_simulator(CameraModel::Link2);
+                        self.startup.usb.wait_for_first();
+                    }
                     return;
                 }
                 Ok(Event::Finished(Err(error))) => {
@@ -390,7 +400,7 @@ mod tests {
 
     const TEST_LIMIT: Duration = Duration::from_secs(5);
 
-    fn wait_until(mut condition: impl FnMut() -> bool) {
+    pub(super) fn wait_until(mut condition: impl FnMut() -> bool) {
         let until = Instant::now() + TEST_LIMIT;
         while !condition() {
             assert!(
@@ -401,7 +411,7 @@ mod tests {
         }
     }
 
-    fn paint(app: &mut Insta360App, ctx: &Context, key: Option<Key>) -> FullOutput {
+    pub(super) fn paint(app: &mut Insta360App, ctx: &Context, key: Option<Key>) -> FullOutput {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -430,7 +440,7 @@ mod tests {
         output
     }
 
-    fn has_text(output: &FullOutput, text: &str) -> bool {
+    pub(super) fn has_text(output: &FullOutput, text: &str) -> bool {
         output.shapes.iter().any(
             |entry| matches!(&entry.shape, egui::Shape::Text(shape) if shape.galley.text() == text),
         )
@@ -566,35 +576,7 @@ mod tests {
         assert!(camera.command_log().is_empty());
     }
 
-    #[test]
-    fn refresh_lists_the_replacement_camera_without_binding_it_to_the_old_selection() {
-        let ctx = Context::default();
-        crate::theme::configure(&ctx);
-        let mut app = Insta360App::disconnected(CameraAppState::default());
-        let old = MockCameraTransport::new(CameraModel::Link)
-            .camera_info()
-            .clone();
-        let new = MockCameraTransport::new(CameraModel::Link2C)
-            .camera_info()
-            .clone();
-        app.connected_cameras = vec![old.clone()];
-        app.selected_device = DeviceSelection::Usb(old.clone());
-        let inventory = vec![new.clone()];
-        app.startup.spawn(&ctx, TEST_LIMIT, move |job| {
-            discover(job, inventory, Some(old), None)
-        });
-        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
-        app.poll_discovery(&ctx);
-        let frame = paint(&mut app, &ctx, None);
-        assert!(has_text(&frame, "Choose a connected camera"));
-        assert!(has_text(&frame, &format!("Use {}", new.name)));
-        assert!(!has_text(&frame, "Connect your Insta360 Link"));
-        assert_eq!(app.connected_cameras, vec![new]);
-        assert!(matches!(app.selected_device, DeviceSelection::Simulate(_)));
-        assert!(app.video_engine.active_capture_device().is_none());
-    }
-
-    fn connected_fixture() -> (Insta360App, MockCameraTransport, Vec<CaptureDevice>) {
+    pub(super) fn connected_fixture() -> (Insta360App, MockCameraTransport, Vec<CaptureDevice>) {
         let camera = MockCameraTransport::new(CameraModel::Link2C);
         let info = camera.camera_info().clone();
         let mut app = Insta360App::disconnected(CameraAppState::default());
@@ -696,7 +678,7 @@ mod tests {
             app.state.recording_dir = directory.path().join("recordings");
             app.state.recording_microphone = true;
             app.video_engine
-                .recording_fixture_frame(100, Duration::ZERO);
+                .recording_fixture_frame([200, 60, 30], Duration::ZERO);
             assert_eq!(app.video_engine.microphone_status(), MicrophoneStatus::Off);
             app.toggle_recording(&ctx);
             assert!(app.state.preparing_recording);
@@ -723,7 +705,7 @@ mod tests {
             assert!(app.video_engine.is_recording());
             // A capture stall must keep the original duration and audio timeline.
             app.video_engine
-                .recording_fixture_frame(120, Duration::from_millis(200));
+                .recording_fixture_frame([30, 60, 200], Duration::from_millis(200));
             app.state.ui_mode = crate::state::UiMode::Toolbar;
             let mut toolbar = |events| {
                 let input = RawInput {
@@ -799,6 +781,28 @@ mod tests {
                 .parse::<u32>()
                 .unwrap();
             assert!(video_frames >= 7, "{metadata}");
+            // Hold red through the capture gap, then switch to blue on the final write.
+            let video = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(["-frames:v", "7", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+                .output()
+                .unwrap();
+            assert!(
+                video.status.success(),
+                "{}",
+                String::from_utf8_lossy(&video.stderr)
+            );
+            let frames = video.stdout.chunks_exact(128 * 128 * 3);
+            assert_eq!(frames.len(), 7);
+            for (index, frame) in frames.enumerate() {
+                let expected = if index < 6 { [200, 60, 30] } else { [30, 60, 200] };
+                assert!(
+                    frame[..3].iter().zip(expected).all(|(&v, e)| v.abs_diff(e) < 15),
+                    "frame {index} starts with {:?}",
+                    &frame[..3]
+                );
+            }
             assert_eq!(
                 metadata.lines().any(|line| line == "codec_name=aac"),
                 !denied
@@ -837,7 +841,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _, _) = connected_fixture();
         app.state.recording_dir = directory.path().to_owned();
-        app.video_engine.recording_fixture_frame(100, Duration::ZERO);
+        app.video_engine.recording_fixture_frame([100; 3], Duration::ZERO);
         // The test runner accepts no FFmpeg options, so every encode fails on every platform.
         app.video_engine.set_recording_ffmpeg(|| {
             std::process::Command::new(std::env::current_exe().unwrap())

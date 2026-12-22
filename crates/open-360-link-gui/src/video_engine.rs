@@ -3,7 +3,6 @@ use crate::formats::FormatCatalog;
 use crate::state::{CameraAppState, FilterMode, MicrophoneSource};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use open_360_link_protocol::DiscoveredCamera;
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,13 +18,17 @@ mod format_lookup;
 mod microphone;
 mod microphone_setup;
 mod recording;
+#[cfg(test)]
+mod recovery_tests;
+mod save;
 #[cfg(target_os = "windows")]
 mod windows_device;
 
 pub use microphone::{MicrophoneDevice, MicrophoneStatus};
 use microphone_setup::MicrophoneSetup;
 pub use recording::SavedRecording;
-use recording::{Recording, RecordingInput, RecordingSave};
+use recording::{Recording, RecordingInput};
+use save::PendingSave;
 
 fn ffmpeg_command() -> Command {
     #[cfg(target_os = "macos")]
@@ -94,6 +97,36 @@ impl RgbFloat {
         )
     }
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct PreviewEffects {
+    filter: FilterMode,
+    retouch: u8,
+}
+
+impl PreviewEffects {
+    fn is_skin(self, r: u8, g: u8, b: u8) -> bool {
+        // The original normalized thresholds are r > 0.32 and 0.04 <= r - g < 0.32.
+        self.retouch > 0 && r >= 82 && g > b && (11..=81).contains(&r.saturating_sub(g))
+    }
+
+    fn transform(self, r: u8, g: u8, b: u8, skin: bool) -> Color32 {
+        let mut p = RgbFloat::from_u8(r, g, b);
+        if skin {
+            let weight = self.retouch as f32 / 100.0;
+            p.r += 0.05 * weight;
+            p.g += 0.035 * weight;
+            p.b += 0.035 * weight;
+        }
+        apply_filter(&mut p, self.filter);
+        p.to_color32()
+    }
+
+    fn table(self, skin: bool) -> [Color32; 256] {
+        std::array::from_fn(|i| self.transform(i as u8, i as u8, i as u8, skin))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Format {
     width: usize,
@@ -301,56 +334,55 @@ enum Pixels {
 }
 
 impl Pixels {
-    fn color_image(&self, mode: Format, state: &CameraAppState, filter: FilterMode) -> ColorImage {
-        let size = [mode.width, mode.height];
-        let mut image = match self {
+    fn map_rgb(&self, mode: Format, convert: impl Fn(u8, u8, u8) -> Color32) -> ColorImage {
+        let pixels = match self {
             #[cfg(any(test, not(target_os = "macos")))]
-            Self::Rgb(bytes) => ColorImage::from_rgb(size, bytes),
+            Self::Rgb(bytes) => bytes
+                .chunks_exact(3)
+                .map(|p| convert(p[0], p[1], p[2]))
+                .collect(),
             #[cfg(target_os = "macos")]
-            Self::Bgra(bytes) => ColorImage::new(
-                size,
-                bytes
-                    .chunks_exact(4)
-                    .map(|p| Color32::from_rgb(p[2], p[1], p[0]))
-                    .collect(),
-            ),
+            Self::Bgra(bytes) => bytes
+                .chunks_exact(4)
+                .map(|p| convert(p[2], p[1], p[0]))
+                .collect(),
         };
-        if filter != FilterMode::None || state.makeup_enabled {
-            let weight = if state.makeup_enabled {
-                state.makeup_intensity as f32 / 100.0
-            } else {
-                0.0
-            };
-            for color in image.pixels_mut() {
-                let mut p = RgbFloat::from_u8(color.r(), color.g(), color.b());
-                if weight > 0.0
-                    && p.r > p.g
-                    && p.g > p.b
-                    && (0.04..0.32).contains(&(p.r - p.g))
-                    && p.r > 0.32
-                {
-                    p.r += 0.05 * weight;
-                    p.g += 0.035 * weight;
-                    p.b += 0.035 * weight;
-                }
-                apply_filter_lut(&mut p, filter);
-                *color = p.to_color32();
-            }
-        }
-        image
+        ColorImage::new([mode.width, mode.height], pixels)
     }
 
-    fn rgb(&self) -> Cow<'_, [u8]> {
+    fn color_image(&self, mode: Format, effects: PreviewEffects) -> ColorImage {
+        if effects == PreviewEffects::default() {
+            return self.map_rgb(mode, Color32::from_rgb);
+        }
+        // Vintage 1 mixes all three channels. The other filters act on each channel independently.
+        if effects.filter == FilterMode::Style2 {
+            return self.map_rgb(mode, |r, g, b| {
+                effects.transform(r, g, b, effects.is_skin(r, g, b))
+            });
+        }
+        let normal = effects.table(false);
+        let retouched = effects.table(true);
+        self.map_rgb(mode, |r, g, b| {
+            let table = if effects.is_skin(r, g, b) {
+                &retouched
+            } else {
+                &normal
+            };
+            Color32::from_rgb(table[r as usize].r(), table[g as usize].g(), table[b as usize].b())
+        })
+    }
+
+    fn rgb<'a>(&'a self, _scratch: &'a mut Vec<u8>) -> &'a [u8] {
         match self {
             #[cfg(any(test, not(target_os = "macos")))]
-            Self::Rgb(rgb) => Cow::Borrowed(rgb),
+            Self::Rgb(rgb) => rgb,
             #[cfg(target_os = "macos")]
             Self::Bgra(bgra) => {
-                let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
-                for p in bgra.chunks_exact(4) {
-                    rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+                _scratch.resize(bgra.len() / 4 * 3, 0);
+                for (src, dst) in bgra.chunks_exact(4).zip(_scratch.chunks_exact_mut(3)) {
+                    dst.copy_from_slice(&[src[2], src[1], src[0]]);
                 }
-                Cow::Owned(rgb)
+                _scratch
             }
         }
     }
@@ -362,22 +394,123 @@ struct Frame {
     captured_at: Instant,
 }
 
+enum CaptureFailure {
+    Interrupted(String),
+    Fatal(String),
+}
+
 struct Stream {
     stop: AtomicBool,
-    state: Mutex<(CaptureStatus, Option<Arc<Frame>>)>,
-    recording: Mutex<Option<RecordingInput>>,
+    state: Mutex<StreamState>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormatLock {
+    Off,
+    Pending,
+    Held,
+    Unavailable,
+}
+
+pub(crate) struct PreviewDiagnostics {
+    pub status: CaptureStatus,
+    pub incoming_fps: Option<f64>,
+    pub retries: u32,
+    pub skipped: u64,
+    #[cfg(target_os = "macos")]
+    pub lock: FormatLock,
+}
+
+#[derive(Default)]
+struct PreviewStats {
+    sample_start: Option<Instant>,
+    intervals: u32,
+    incoming_fps: Option<f64>,
+    retries: u32,
+    frames_since_draw: Option<u64>,
+    skipped: u64,
+}
+
+impl PreviewStats {
+    fn received(&mut self, now: Instant, changed: bool) {
+        if let Some(frames) = &mut self.frames_since_draw {
+            *frames += 1;
+        }
+        // Measure intervals at capture, independent of UI speed. A new format
+        // or a reopened stream needs its own sample without the gap in between.
+        if changed {
+            self.sample_start = Some(now);
+            self.intervals = 0;
+            self.incoming_fps = None;
+            return;
+        }
+        self.intervals += 1;
+        let elapsed = now.saturating_duration_since(*self.sample_start.get_or_insert(now));
+        if elapsed >= Duration::from_secs(1) {
+            self.incoming_fps = Some(f64::from(self.intervals) / elapsed.as_secs_f64());
+            self.sample_start = Some(now);
+            self.intervals = 0;
+        }
+    }
+}
+
+struct StreamState {
+    status: CaptureStatus,
+    stats: PreviewStats,
+    repaint: Option<Context>,
+    repaint_on_frame: bool,
+    #[cfg(target_os = "macos")]
+    format_lock: FormatLock,
+    frame: Option<Arc<Frame>>,
+    live_since: Instant,
+    recording: Option<(Format, RecordingInput)>,
 }
 
 impl Stream {
     fn new(status: CaptureStatus) -> Self {
         Self {
             stop: false.into(),
-            state: Mutex::new((status, None)),
-            recording: Mutex::new(None),
+            state: Mutex::new(StreamState {
+                status,
+                stats: PreviewStats::default(),
+                repaint: None,
+                repaint_on_frame: false,
+                #[cfg(target_os = "macos")]
+                format_lock: FormatLock::Off,
+                frame: None,
+                live_since: Instant::now(),
+                recording: None,
+            }),
         }
     }
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
+    }
+
+    // Take the subscription once per UI pass. A burst only replaces the latest
+    // frame, and the capture mutex is never held while calling into egui.
+    fn wake_ui(mut state: std::sync::MutexGuard<'_, StreamState>) {
+        let repaint = state.repaint.take();
+        drop(state);
+        if let Some(ctx) = repaint {
+            // egui schedules two passes for a zero delay. A video frame needs one.
+            ctx.request_repaint_after_for(Duration::from_nanos(1), egui::ViewportId::ROOT);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn report_format_lock(&self, held: bool) {
+        let mut state = self.state.lock().unwrap();
+        let next = if held {
+            FormatLock::Held
+        } else {
+            FormatLock::Unavailable
+        };
+        if state.format_lock != FormatLock::Off && state.format_lock != next {
+            state.format_lock = next;
+            Self::wake_ui(state);
+        }
     }
     fn publish(&self, mode: Format, pixels: Pixels) {
         self.publish_at(mode, pixels, Instant::now());
@@ -391,17 +524,30 @@ impl Stream {
             pixels,
             captured_at,
         });
-        if let Some(recording) = self.recording.lock().unwrap().as_ref() {
-            recording.publish(&frame);
+        let mut state = self.state.lock().unwrap();
+        if state.frame.is_none() {
+            state.live_since = captured_at;
         }
-        *self.state.lock().unwrap() = (
-            CaptureStatus::Live {
-                width: mode.width,
-                height: mode.height,
-                fps: mode.fps,
-            },
-            Some(frame),
-        );
+        if let Some((recorded_mode, input)) = &state.recording {
+            if *recorded_mode == mode {
+                input.publish(&frame);
+            } else {
+                // Finalize the current clip before any new-format pixels reach FFmpeg.
+                state.recording.take();
+            }
+        }
+        let live = CaptureStatus::Live {
+            width: mode.width,
+            height: mode.height,
+            fps: mode.fps,
+        };
+        let changed = state.status != live;
+        state.stats.received(captured_at, changed);
+        state.status = live;
+        state.frame = Some(frame);
+        if changed || state.repaint_on_frame {
+            Self::wake_ui(state);
+        }
     }
 }
 
@@ -414,19 +560,23 @@ pub struct VideoPreviewEngine {
     stream: Arc<Stream>,
     worker: Option<std::thread::JoinHandle<()>>,
     recording: Option<Recording>,
-    saving_recording: Option<RecordingSave>,
+    saving_recording: Option<PendingSave<SavedRecording>>,
+    saving_screenshot: Option<PendingSave<PathBuf>>,
     microphone_setup: MicrophoneSetup,
     encoder_probes: [Option<(Format, EncoderProbe)>; 2],
     recording_ffmpeg: fn() -> Command,
     texture_handle: Option<TextureHandle>,
     rendered: Option<(Arc<Frame>, Arc<ColorImage>)>,
-    last_effects_key: (FilterMode, bool, u8),
+    last_effects: PreviewEffects,
 }
 
 impl Drop for VideoPreviewEngine {
     fn drop(&mut self) {
         self.stop_physical_capture();
         if let Some(save) = self.saving_recording.take() {
+            save.finish_on_exit();
+        }
+        if let Some(save) = self.saving_screenshot.take() {
             save.finish_on_exit();
         }
     }
@@ -447,12 +597,13 @@ impl VideoPreviewEngine {
             worker: None,
             recording: None,
             saving_recording: None,
+            saving_screenshot: None,
             microphone_setup: MicrophoneSetup::default(),
             encoder_probes: [None, None],
             recording_ffmpeg: ffmpeg_command,
             texture_handle: None,
             rendered: None,
-            last_effects_key: (FilterMode::None, false, 0),
+            last_effects: PreviewEffects::default(),
         }
     }
 
@@ -467,12 +618,26 @@ impl VideoPreviewEngine {
         let mut engine = Self::idle();
         engine.active_device = Some(device.input.clone());
         engine.devices = vec![device.clone()];
-        engine.stream.publish(Format { width: 16, height: 8, fps: 30 }, Pixels::Rgb(vec![100; 16 * 8 * 3]));
+        engine.publish_fixture_frame(16, 8, 30);
         (engine, vec![device])
     }
 
     #[cfg(test)]
-    pub(super) fn recording_fixture_frame(&self, intensity: u8, elapsed: Duration) {
+    pub(super) fn publish_fixture_frame(&self, width: usize, height: usize, fps: u32) {
+        self.publish_fixture_frame_at(width, height, fps, Instant::now());
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_fixture_frame_at(&self, width: usize, height: usize, fps: u32, at: Instant) {
+        self.stream.publish_at(
+            Format { width, height, fps },
+            Pixels::Rgb(vec![100; width * height * 3]),
+            at,
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn recording_fixture_frame(&self, [r, g, b]: [u8; 3], elapsed: Duration) {
         let at = self
             .recording
             .as_ref()
@@ -483,7 +648,10 @@ impl VideoPreviewEngine {
                 height: 128,
                 fps: 30,
             },
-            Pixels::Rgb(vec![intensity; 128 * 128 * 3]),
+            #[cfg(target_os = "macos")]
+            Pixels::Bgra([b, g, r, 255].repeat(128 * 128)),
+            #[cfg(not(target_os = "macos"))]
+            Pixels::Rgb([r, g, b].repeat(128 * 128)),
             at,
         );
     }
@@ -497,7 +665,7 @@ impl VideoPreviewEngine {
     #[cfg(test)]
     pub(super) fn set_h264_probe_fixture(&mut self) {
         let stream = self.stream.state.lock().unwrap();
-        let mode = stream.1.as_ref().unwrap().mode;
+        let mode = stream.frame.as_ref().unwrap().mode;
         self.encoder_probes[RecordingCodec::H264 as usize] =
             Some((mode, EncoderProbe::Finished(Ok(RecordingEncoder::X264))));
     }
@@ -548,20 +716,102 @@ impl VideoPreviewEngine {
         }
     }
 
+    pub(super) fn watch_preview(&self, ctx: &Context, app: &CameraAppState) {
+        let visible = app.ui_mode == crate::state::UiMode::MainWindow
+            && ctx.input(|i| i.viewport().visible() != Some(false));
+        let mut state = self.stream.state.lock().unwrap();
+        if !visible || !app.preview_open {
+            state.stats.frames_since_draw = None;
+        }
+        if !app.preview_open
+            || !matches!(
+                state.status,
+                CaptureStatus::Starting | CaptureStatus::Live { .. }
+            )
+        {
+            return;
+        }
+        state.repaint = Some(ctx.clone());
+        // render_frame opts in when the preview is actually drawn. The compact
+        // toolbar only needs frame-rate updates for the recording level meter.
+        state.repaint_on_frame = app.recording_busy();
+        drop(state);
+
+        // Keep hardware sync running even if the stream stalls or the preview
+        // is hidden. Nudge, tracking and input deadlines can still wake us sooner.
+        let fallback_ms = if app.recording_busy() && self.capture_fps() < 30 {
+            33
+        } else {
+            250
+        };
+        ctx.request_repaint_after(Duration::from_millis(fallback_ms));
+    }
+
     pub fn capture_fps(&self) -> u32 {
-        self.requested.fps
+        match self.capture_status() {
+            CaptureStatus::Live { fps, .. } => fps,
+            _ => self.requested.fps,
+        }
     }
     pub fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
     pub fn capture_status(&self) -> CaptureStatus {
-        self.stream.state.lock().unwrap().0.clone()
+        self.stream.state.lock().unwrap().status.clone()
     }
+
+    pub(super) fn preview_diagnostics(&self) -> PreviewDiagnostics {
+        let state = self.stream.state.lock().unwrap();
+        PreviewDiagnostics {
+            status: state.status.clone(),
+            incoming_fps: state.frame.as_ref().and_then(|frame| {
+                if frame.captured_at.elapsed() >= Duration::from_secs(1) {
+                    Some(0.0)
+                } else {
+                    state.stats.incoming_fps
+                }
+            }),
+            retries: state.stats.retries,
+            skipped: state.stats.skipped,
+            #[cfg(target_os = "macos")]
+            lock: state.format_lock,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn format_lock(&self) -> FormatLock {
+        self.stream.state.lock().unwrap().format_lock
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn report_format_lock_fixture(&self, held: bool) {
+        self.stream.report_format_lock(held);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_format_lock(&self, enable: bool) {
+        let mut state = self.stream.state.lock().unwrap();
+        if !enable {
+            state.format_lock = FormatLock::Off;
+        } else if state.format_lock == FormatLock::Off {
+            state.format_lock = FormatLock::Pending;
+        }
+    }
+
     pub fn active_capture_device(&self) -> Option<&str> {
         self.active_device.as_deref()
     }
     pub fn has_live_physical_frame(&self) -> bool {
         matches!(self.capture_status(), CaptureStatus::Live { .. })
+    }
+
+    // The Link can already be pointing at zero while the last landscape
+    // buffer is still displayed. Do not assign those readings to that frame.
+    pub(super) fn fresh_orientation(&self, now: Instant) -> Option<bool> {
+        let state = self.stream.state.lock().unwrap();
+        let frame = state.frame.as_ref()?;
+        (now.saturating_duration_since(frame.captured_at) <= Duration::from_millis(150))
+            .then_some(frame.mode.height > frame.mode.width)
     }
 
     pub(super) fn discover_capture_devices() -> Result<Vec<CaptureDevice>, String> {
@@ -627,12 +877,29 @@ impl VideoPreviewEngine {
     }
 
     pub fn start_physical_capture(&mut self, source: &str) {
+        #[cfg(target_os = "macos")]
+        self.start_capture_with(source, macos::run);
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        self.start_capture_with(source, ffmpeg_capture::capture());
+    }
+
+    fn start_capture_with(
+        &mut self,
+        source: &str,
+        mut capture: impl FnMut(&CaptureDevice, Format, &Stream) -> Result<(), CaptureFailure>
+            + Send
+            + 'static,
+    ) {
+        #[cfg(target_os = "macos")]
+        let lock_requested = self.format_lock() != FormatLock::Off;
         self.stop_physical_capture();
         let Some(device) = self.devices.iter().find(|dev| dev.input == source).cloned() else {
             return;
         };
         self.active_device = Some(device.input.clone());
         self.stream = Arc::new(Stream::new(CaptureStatus::Starting));
+        #[cfg(target_os = "macos")]
+        self.set_format_lock(lock_requested);
         let stream = Arc::clone(&self.stream);
         let mode = self.requested;
         // AVFoundation and DirectShow cannot reliably open the new format until
@@ -642,23 +909,51 @@ impl VideoPreviewEngine {
             if let Some(old) = previous {
                 let _ = old.join();
             }
-            if stream.stopped() {
-                return;
-            }
-            #[cfg(target_os = "macos")]
-            let result = macos::run(&device, mode, &stream);
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
-            let result = ffmpeg_capture::run(&device, mode, &stream);
-            if !stream.stopped() {
-                stream.recording.lock().unwrap().take();
-                *stream.state.lock().unwrap() = (
-                    CaptureStatus::Failed(
-                        result
-                            .err()
-                            .unwrap_or_else(|| "Video capture ended.".into()),
-                    ),
-                    None,
-                );
+            // A meeting client may still be opening the camera on our very
+            // first attempt. Share one bounded retry budget with live stalls.
+            const DELAYS_MS: [u64; 3] = [200, 500, 1000];
+            let mut retries = DELAYS_MS.into_iter();
+            let mut first = true;
+            while !stream.stopped() {
+                if !first {
+                    stream.state.lock().unwrap().stats.retries += 1;
+                }
+                first = false;
+                let opened_at = Instant::now();
+                let result = capture(&device, mode, &stream);
+                if stream.stopped() {
+                    return;
+                }
+                let mut state = stream.state.lock().unwrap();
+                let timed_out = state.frame.is_none() && opened_at.elapsed() >= Duration::from_secs(6);
+                if let Some(last) = state.frame.take() {
+                    // A single stray frame should never create an endless loop.
+                    let live_for = last.captured_at.saturating_duration_since(state.live_since);
+                    if live_for >= Duration::from_secs(5) {
+                        retries = DELAYS_MS.into_iter();
+                    }
+                }
+                let (message, delay_ms) = match result {
+                    Err(CaptureFailure::Interrupted(error)) => {
+                        // Don't multiply a full first-frame watchdog timeout.
+                        (error, if timed_out { None } else { retries.next() })
+                    }
+                    Err(CaptureFailure::Fatal(error)) => (error, None),
+                    Ok(()) => ("Video capture ended.".into(), None),
+                };
+                let Some(delay_ms) = delay_ms else {
+                    state.recording.take();
+                    state.status = CaptureStatus::Failed(message);
+                    Stream::wake_ui(state);
+                    return;
+                };
+                // Keep the same input and recorder. The writer fills a short
+                // gap if the format survives, and publish ends the clip otherwise.
+                state.stats.frames_since_draw = None;
+                state.status = CaptureStatus::Starting;
+                Stream::wake_ui(state);
+                tracing::info!(delay_ms, "Preview interrupted, reopening the selected Link");
+                std::thread::park_timeout(Duration::from_millis(delay_ms));
             }
         }));
     }
@@ -673,6 +968,9 @@ impl VideoPreviewEngine {
         self.cancel_recording_microphone();
         self.microphone_setup.clear_preview();
         self.stream.stop.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
         if self.recording.is_some() {
             let _ = self.queue_recording_save(None);
         }
@@ -688,34 +986,44 @@ impl VideoPreviewEngine {
             && self.has_live_physical_frame()
     }
 
-    fn preview_filter(&self, state: &CameraAppState) -> FilterMode {
-        if state.filter_mode != FilterMode::None && self.devices.iter().any(|device| {
+    fn preview_effects(&self, state: &CameraAppState) -> PreviewEffects {
+        let filter = if state.filter_mode != FilterMode::None && self.devices.iter().any(|device| {
             self.active_capture_device() == Some(device.input.as_str())
                 && device.pid == open_360_link_protocol::pids::LINK_1
         }) {
             state.filter_mode
         } else {
             FilterMode::None
+        };
+        PreviewEffects {
+            filter,
+            retouch: if state.makeup_enabled { state.makeup_intensity } else { 0 },
         }
     }
 
-    pub fn render_frame(&mut self, ctx: &Context, state: &CameraAppState) -> Option<TextureHandle> {
-        let frame = self.stream.state.lock().unwrap().1.clone()?;
-        let filter = self.preview_filter(state);
-        let key = (
-            filter,
-            state.makeup_enabled,
-            state.makeup_intensity,
-        );
-        if self
-            .rendered
+    fn rendered_image(&self, frame: &Arc<Frame>, effects: PreviewEffects) -> Option<&Arc<ColorImage>> {
+        self.rendered
             .as_ref()
-            .is_some_and(|(prev, _)| Arc::ptr_eq(prev, &frame))
-            && key == self.last_effects_key
-        {
+            .filter(|(prev, _)| Arc::ptr_eq(prev, frame) && effects == self.last_effects)
+            .map(|(_, image)| image)
+    }
+
+    pub fn render_frame(&mut self, ctx: &Context, state: &CameraAppState) -> Option<TextureHandle> {
+        let frame = {
+            let mut stream = self.stream.state.lock().unwrap();
+            stream.repaint_on_frame = true;
+            let frame = stream.frame.clone()?;
+            // Only count frames replaced between visible preview draws.
+            if let Some(received) = stream.stats.frames_since_draw.replace(0) {
+                stream.stats.skipped += received.saturating_sub(1);
+            }
+            frame
+        };
+        let effects = self.preview_effects(state);
+        if self.rendered_image(&frame, effects).is_some() {
             return self.texture_handle.clone();
         }
-        let image = Arc::new(frame.pixels.color_image(frame.mode, state, filter));
+        let image = Arc::new(frame.pixels.color_image(frame.mode, effects));
         if let Some(texture) = self.texture_handle.as_mut() {
             texture.set(Arc::clone(&image), TextureOptions::LINEAR);
         } else {
@@ -723,7 +1031,7 @@ impl VideoPreviewEngine {
                 Some(ctx.load_texture("link_preview", Arc::clone(&image), TextureOptions::LINEAR));
         }
         self.rendered = Some((frame, image));
-        self.last_effects_key = key;
+        self.last_effects = effects;
         self.texture_handle.clone()
     }
 
@@ -740,41 +1048,66 @@ impl VideoPreviewEngine {
         Some(ColorImage::new([w, h], pixels))
     }
 
+    pub fn is_saving_screenshot(&self) -> bool {
+        self.saving_screenshot.is_some()
+    }
+
+    pub fn poll_saved_screenshot(&mut self) -> Option<Result<PathBuf, String>> {
+        PendingSave::poll(&mut self.saving_screenshot)
+    }
+
     pub fn save_screenshot(
-        &self,
-        save_dir: &Path,
+        &mut self,
+        ctx: &Context,
         state: &CameraAppState,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<(), String> {
+        if self.is_saving_screenshot() {
+            return Err("A screenshot is already being saved.".into());
+        }
         let frame = self
             .stream
             .state
             .lock()
             .unwrap()
-            .1
+            .frame
             .clone()
             .ok_or("Wait for a live Link frame before taking a photo.")?;
-        let image = frame.pixels.color_image(frame.mode, state, self.preview_filter(state));
-        let rgb: Vec<_> = image
-            .pixels()
-            .iter()
-            .flat_map(|p| [p.r(), p.g(), p.b()])
-            .collect();
-        std::fs::create_dir_all(save_dir).map_err(|e| e.to_string())?;
+        let effects = self.preview_effects(state);
+        let rendered = self.rendered_image(&frame, effects).cloned();
+        let save_dir = state.screenshot_dir.clone();
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let path = save_dir.join(format!("insta360_screenshot_{ts}.png"));
-        image::save_buffer(
-            &path,
-            &rgb,
-            frame.mode.width as u32,
-            frame.mode.height as u32,
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(path)
+        self.saving_screenshot = Some(PendingSave::start(Some(ctx.clone()), move || {
+            std::fs::create_dir_all(&save_dir).map_err(|e| e.to_string())?;
+            let path = save_dir.join(format!("insta360_screenshot_{ts}.png"));
+            let mut buffer = Vec::new();
+            let rgb = if effects == PreviewEffects::default() {
+                frame.pixels.rgb(&mut buffer)
+            } else {
+                let image = rendered
+                    .unwrap_or_else(|| Arc::new(frame.pixels.color_image(frame.mode, effects)));
+                buffer = image
+                    .pixels()
+                    .iter()
+                    .flat_map(|p| [p.r(), p.g(), p.b()])
+                    .collect();
+                &buffer
+            };
+            image::save_buffer(
+                &path,
+                rgb,
+                frame.mode.width as u32,
+                frame.mode.height as u32,
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(path)
+        }));
+        Ok(())
     }
+
     /// Probe the selected codec at the actual capture size before starting the microphone.
     pub fn encoder_availability(
         &mut self,
@@ -842,7 +1175,7 @@ impl VideoPreviewEngine {
             .state
             .lock()
             .unwrap()
-            .1
+            .frame
             .clone()
             .ok_or("Wait for a live Link frame before recording.")?;
         let mode = first.mode;
@@ -865,7 +1198,10 @@ impl VideoPreviewEngine {
             self.microphone_setup.take_capture(),
             self.recording_ffmpeg,
         )?;
-        *self.stream.recording.lock().unwrap() = Some(input);
+        let mut state = self.stream.state.lock().unwrap();
+        if state.frame.as_ref().is_some_and(|frame| frame.mode == mode) {
+            state.recording = Some((mode, input));
+        }
         self.recording = Some(recording);
         Ok(path)
     }
@@ -921,15 +1257,11 @@ impl VideoPreviewEngine {
             .as_mut()
             .is_some_and(Recording::encoder_exited);
         if self.recording.is_some()
-            && (encoder_exited
-                || self.stream.recording.lock().unwrap().is_none()
-                || matches!(self.capture_status(), CaptureStatus::Failed(_)))
+            && (encoder_exited || self.stream.state.lock().unwrap().recording.is_none())
         {
             let _ = self.queue_recording_save(None);
         }
-        let result = self.saving_recording.as_ref()?.poll()?;
-        self.saving_recording = None;
-        Some(result)
+        PendingSave::poll(&mut self.saving_recording)
     }
 
     fn queue_recording_save(&mut self, ctx: Option<Context>) -> Result<(), String> {
@@ -937,14 +1269,14 @@ impl VideoPreviewEngine {
             .recording
             .take()
             .ok_or("No active recording to stop.")?;
-        self.stream.recording.lock().unwrap().take();
+        self.stream.state.lock().unwrap().recording.take();
         recording.stop_microphone();
-        self.saving_recording = Some(RecordingSave::start(recording, ctx));
+        self.saving_recording = Some(PendingSave::start(ctx, move || recording.finish()));
         Ok(())
     }
 }
 
-fn apply_filter_lut(p: &mut RgbFloat, mode: FilterMode) {
+fn apply_filter(p: &mut RgbFloat, mode: FilterMode) {
     match mode {
         FilterMode::None => {}
         FilterMode::Style1 => {
@@ -1007,15 +1339,116 @@ mod preview_tests {
     use open_360_link_protocol::CameraModel;
 
     #[test]
-    fn only_original_link_frames_receive_a_software_filter_in_previews_and_photos() {
+    fn camera_logs_distinguish_incoming_rate_from_nominal_and_preview_skips() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut app = crate::Insta360App::disconnected(CameraAppState {
+            show_preferences: true,
+            preference_tab: crate::state::PreferenceTab::GetLog,
+            format_preset: crate::formats::CaptureFormat::new(16, 8, 60),
+            #[cfg(target_os = "macos")]
+            lock_video_format: true,
+            ..Default::default()
+        });
+        let camera = app.controller.camera_info().clone();
+        let (_, devices) = VideoPreviewEngine::live_fixture(&camera);
+        app.selected_device = crate::DeviceSelection::Usb(camera);
+        app.video_engine.set_capture_devices(Ok(devices.clone()));
+        app.video_engine.set_capture_format(16, 8, 60);
+        #[cfg(target_os = "macos")]
+        app.video_engine.set_format_lock(true);
+
+        let (ready, live) = mpsc::channel();
+        let (finish, done) = mpsc::channel();
+        let mut first = true;
+        app.video_engine.start_capture_with(&devices[0].input, move |_, mode, stream| {
+            if std::mem::take(&mut first) {
+                return Err(CaptureFailure::Interrupted("busy".into()));
+            }
+            #[cfg(target_os = "macos")]
+            stream.report_format_lock(true);
+            let start = Instant::now() - Duration::from_secs(1);
+            for i in 0..=25 {
+                let at = start + Duration::from_millis(i * 40);
+                stream.publish_at(mode, Pixels::Rgb(vec![0; 16 * 8 * 3]), at);
+            }
+            ready.send(()).unwrap();
+            let _ = done.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        });
+        live.recv_timeout(Duration::from_secs(5)).unwrap();
+        let paint = |app: &mut crate::Insta360App| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(760., 500.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_pass(input, |ctx| {
+                assert!(app.video_engine.render_frame(ctx, &app.state).is_some());
+                app.render_modals(ctx, &crate::theme::InsTheme::new(false));
+            });
+            let mut labels = Vec::new();
+            for entry in &output.shapes {
+                if let egui::Shape::Text(text) = &entry.shape {
+                    labels.push(text.galley.text().to_owned());
+                }
+            }
+            output.drop_without_applying_deltas();
+            labels
+        };
+        paint(&mut app);
+        for _ in 0..3 {
+            app.video_engine.publish_fixture_frame(16, 8, 60);
+        }
+        let labels = paint(&mut app);
+        for pair in [
+            ["Nominal format", "16 × 8 · 60 fps"],
+            ["Incoming frame rate", "25.0 fps"],
+            ["Automatic retries", "1"],
+            ["Frames skipped by preview", "2"],
+            #[cfg(target_os = "macos")]
+            ["Format lock", "Format locked"],
+        ] {
+            assert!(labels.windows(2).any(|w| w == pair), "{pair:?} in {labels:?}");
+        }
+        // A hidden preview does not attempt to draw these frames.
+        app.state.ui_mode = crate::state::UiMode::Toolbar;
+        app.video_engine.watch_preview(&ctx, &app.state);
+        for _ in 0..3 {
+            app.video_engine.publish_fixture_frame(8, 16, 30);
+        }
+        app.state.ui_mode = crate::state::UiMode::MainWindow;
+        let labels = paint(&mut app);
+        assert!(labels.windows(2).any(|w| w == ["Frames skipped by preview", "2"]));
+        assert!(labels.iter().any(|label| label == "Measuring…"));
+        assert!(!labels.iter().any(|label| label == "Format locked"));
+        finish.send(()).unwrap();
+        app.video_engine.stop_physical_capture();
+    }
+
+    fn wait_for_photo(engine: &mut VideoPreviewEngine) -> Result<PathBuf, String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = engine.poll_saved_screenshot() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "screenshot did not finish");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn preview_and_photos_retouch_skin_and_only_filter_the_original_link() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Context::default();
-        let state = CameraAppState {
-            filter_mode: FilterMode::Warm,
+        let mut state = CameraAppState {
+            makeup_enabled: true,
+            screenshot_dir: dir.path().to_owned(),
             ..Default::default()
         };
         let mut engine = VideoPreviewEngine::idle();
-        let plain = [100, 120, 140];
         for model in [CameraModel::Link, CameraModel::Link2, CameraModel::Link2C] {
             let input = model.display_name().to_owned();
             engine.devices = vec![CaptureDevice {
@@ -1025,18 +1458,76 @@ mod preview_tests {
                 address: None,
             }];
             engine.active_device = Some(input);
-            engine.stream.publish(Format { width: 1, height: 1, fps: 30 }, Pixels::Rgb(plain.to_vec()));
-            ctx.run_pass(Default::default(), |ctx| {
-                assert!(engine.render_frame(ctx, &state).is_some());
-            })
-            .drop_without_applying_deltas();
-            let color = engine.latest_thumbnail().unwrap().pixels()[0];
-            let pixel = [color.r(), color.g(), color.b()];
-            assert_eq!(pixel == plain, model != CameraModel::Link);
-            let path = engine.save_screenshot(dir.path(), &state).unwrap();
-            let photo = image::open(path).unwrap().to_rgb8();
-            assert_eq!(photo.get_pixel(0, 0).0, pixel);
+            // Only the first pixel qualifies for retouching. Change effects on a held frame.
+            for pixels in [
+                Pixels::Rgb(vec![180, 140, 110, 160, 150, 90]),
+                #[cfg(target_os = "macos")]
+                Pixels::Bgra(vec![110, 140, 180, 255, 90, 150, 160, 255]),
+            ] {
+                engine.stream.publish(Format { width: 2, height: 1, fps: 30 }, pixels);
+                for (filter, intensity, original) in [
+                    (FilterMode::None, 0, [[180, 140, 110], [160, 150, 90]]),
+                    (FilterMode::Warm, 0, [[225, 154, 97], [202, 164, 79]]),
+                    (FilterMode::Warm, 40, [[231, 157, 100], [202, 164, 79]]),
+                    (FilterMode::Style2, 40, [[200, 173, 135], [186, 168, 124]]),
+                ] {
+                    state.filter_mode = filter;
+                    state.makeup_intensity = intensity;
+                    let expected = match model {
+                        CameraModel::Link => original,
+                        _ if intensity == 0 => [[180, 140, 110], [160, 150, 90]],
+                        _ => [[185, 144, 114], [160, 150, 90]],
+                    };
+                    ctx.run_pass(Default::default(), |ctx| {
+                        assert!(engine.render_frame(ctx, &state).is_some());
+                    })
+                    .drop_without_applying_deltas();
+                    let thumbnail = engine.latest_thumbnail().unwrap();
+                    engine.save_screenshot(&ctx, &state).unwrap();
+                    let path = wait_for_photo(&mut engine).unwrap();
+                    let photo = image::open(path).unwrap().to_rgb8();
+                    for (x, rgb) in expected.into_iter().enumerate() {
+                        let color = thumbnail.pixels()[x * thumbnail.resolution()[0] / 2];
+                        assert_eq!([color.r(), color.g(), color.b()], rgb);
+                        assert_eq!(photo.get_pixel(x as u32, 0).0, rgb);
+                    }
+                }
+            }
         }
+    }
+
+    #[test]
+    fn screenshot_keeps_the_clicked_frame_and_allows_retry_after_a_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut state = CameraAppState {
+            screenshot_dir: dir.path().join("blocked"),
+            ..Default::default()
+        };
+        std::fs::write(&state.screenshot_dir, b"file in place of directory").unwrap();
+        let mut engine = VideoPreviewEngine::idle();
+        let mode = Format { width: 1, height: 1, fps: 30 };
+        engine.stream.publish(mode, Pixels::Rgb(vec![10, 20, 30]));
+        engine.save_screenshot(&ctx, &state).unwrap();
+        assert!(wait_for_photo(&mut engine).is_err());
+
+        state.screenshot_dir = dir.path().join("photos");
+        ctx.run_pass(Default::default(), |ctx| {
+            assert!(engine.render_frame(ctx, &state).is_some());
+        })
+        .drop_without_applying_deltas();
+        // The camera delivered a newer frame after the last paint and before the click.
+        engine.stream.publish(mode, Pixels::Rgb(vec![180, 140, 110]));
+        state.makeup_enabled = true;
+        state.makeup_intensity = 40;
+        engine.save_screenshot(&ctx, &state).unwrap();
+        assert!(engine.save_screenshot(&ctx, &state).is_err());
+        engine.stop_physical_capture();
+        let path = wait_for_photo(&mut engine).unwrap();
+        assert_eq!(path.parent(), Some(state.screenshot_dir.as_path()));
+        let photo = image::open(path).unwrap().to_rgb8();
+        assert_eq!(photo.get_pixel(0, 0).0, [185, 144, 114]);
+        assert_eq!(std::fs::read_dir(state.screenshot_dir).unwrap().count(), 1);
     }
 
     #[test]

@@ -1,11 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod capture_status;
+mod camera_sync;
 mod compact;
 mod device_state;
 mod format_picker;
 mod formats;
 mod framing;
+#[cfg(not(target_arch = "wasm32"))]
+mod rotation;
 mod global_hotkeys;
 mod image_adjustments;
 mod image_profiles;
@@ -108,6 +111,7 @@ impl Insta360App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = Self::disconnected(CameraAppState::load());
         app_icon::init_window_chrome(cc);
+        app.startup.watch_usb(&cc.egui_ctx);
         app.begin_discovery(&cc.egui_ctx);
         app
     }
@@ -150,14 +154,9 @@ impl Insta360App {
 
     fn commit_preview_format(&mut self, selected: formats::CaptureFormat) {
         self.state.format_preset = selected;
-        if matches!(self.selected_device, DeviceSelection::Usb(_)) && !self.state.stream_initialized {
-            // While the camera is paused or busy the live-settings save loop
-            // hasn't started. Persist only this explicit edit on the last snapshot.
-            let mut saved = self.state.last_saved_settings.clone()
-                .unwrap_or_else(|| self.state.to_persisted());
-            saved.format_preset = selected;
-            saved.save();
-            self.state.last_saved_settings = Some(saved);
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.selected_device, DeviceSelection::Usb(_)) {
+            self.state.save_preview_choice();
         }
     }
 
@@ -168,6 +167,8 @@ impl Insta360App {
         if !self.state.preview_open {
             return;
         }
+        #[cfg(target_os = "macos")]
+        self.video_engine.set_format_lock(self.state.lock_video_format);
         self.video_engine
             .set_capture_format(w as usize, h as usize, fps);
 
@@ -225,9 +226,10 @@ impl Insta360App {
         self.state.last_ptz_send_time = None;
         self.state.joystick_dragging = false;
         self.state.ready_auto_track = false;
+        self.state.cancel_camera_reads();
         self.state.last_track_poll = None;
         self.state.tracked_targets.clear();
-        self.state.ptz_presets.cancel_recall();
+        self.state.cancel_framing_restore();
         self.state.show_factory_reset_pop = false;
         self.state.show_deskview_pitch_pop = false;
         self.state.show_pause_track_overlay = false;
@@ -250,12 +252,19 @@ impl Insta360App {
 
     fn sync_recalled_preset(&mut self, ctx: &egui::Context) {
         if !self.state.can_recall_position() {
+            // Mode reads must still complete during tracking. The rotation
+            // observer resets on non-manual modes independently.
             self.state.ptz_presets.cancel_recall();
             return;
         }
         let now = Instant::now();
         match self.state.ptz_presets.poll_recall(&self.controller, now) {
             Ok(Some((pan, tilt, zoom))) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.state.camera_reads.cancel();
+                    self.state.rotation = Default::default();
+                }
                 self.state.pan_deg = (pan as f32 / 3600.0).clamp(-130.0, 130.0);
                 self.state.tilt_deg = (tilt as f32 / 3600.0).clamp(-90.0, 90.0);
                 self.state.zoom_x = (zoom as f32 / 100.0).clamp(1.0, 4.0);
@@ -288,7 +297,8 @@ impl Insta360App {
     }
 
     fn set_video_mode(&mut self, target_mode: VideoMode) {
-        self.state.ptz_presets.cancel_recall();
+        self.state.cancel_camera_reads();
+        self.state.cancel_framing_restore();
         let prev_mode = self.state.video_mode;
         let mode_to_set = if self.state.video_mode == target_mode {
             VideoMode::Normal
@@ -457,6 +467,7 @@ impl Insta360App {
             }
 
             if let Some(selected_target) = newly_selected {
+                self.state.cancel_camera_reads();
                 let _ = self.controller.select_track_object(&selected_target);
                 self.state.selected_target_id = selected_target.track_id;
                 self.state.ready_auto_track = false;
@@ -468,6 +479,7 @@ impl Insta360App {
                     .show_toast(tr("AI Tracking locked onto selected target"), false);
             } else if video_response.clicked() && self.state.ready_auto_track {
                 if let Some(pos) = video_response.interact_pointer_pos() {
+                    self.state.cancel_camera_reads();
                     let norm_x =
                         ((pos.x - video_rect.min.x) / video_rect.width()).clamp(0.05_f32, 0.95_f32);
                     let norm_y =
@@ -668,8 +680,12 @@ impl Insta360App {
         if self.state.show_preferences {
             let connected = self.has_camera_controls() && matches!(self.selected_device, DeviceSelection::Usb(_));
             #[cfg(not(target_arch = "wasm32"))]
-            if settings::take_encoder_retry(ctx) {
-                self.video_engine.retry_failed_encoder(video_engine::RecordingCodec::Hevc);
+            {
+                self.state.preview_diagnostics = matches!(self.selected_device, DeviceSelection::Usb(_))
+                    .then(|| self.video_engine.preview_diagnostics());
+                if settings::take_encoder_retry(ctx) {
+                    self.video_engine.retry_failed_encoder(video_engine::RecordingCodec::Hevc);
+                }
             }
             let recording_options = || {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -827,40 +843,38 @@ impl eframe::App for Insta360App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_discovery(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_usb(ctx);
         // Keep capture resolution and frame rate synced with selected format preset
+        #[cfg(target_os = "macos")]
+        self.video_engine.set_format_lock(self.state.lock_video_format);
         let (target_w, target_h) = self.state.format_preset.dimensions();
         let target_fps = self.state.format_preset.fps();
         self.video_engine
             .set_capture_format(target_w as usize, target_h as usize, target_fps);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.video_engine.watch_preview(ctx, &self.state);
             self.video_engine.update_preview_microphone(
                 self.state.recording_microphone,
                 &self.state.microphone_source,
                 ctx,
             );
 
+            if let Some(result) = self.video_engine.poll_saved_screenshot() {
+                match result {
+                    Ok(path) => self.state.show_toast(format!("Saved {}", path.display()), false),
+                    Err(message) => self.state.show_toast(message, true),
+                }
+            }
             self.poll_saved_recording();
             if self.state.is_recording && !self.video_engine.is_recording() {
                 self.state.is_recording = false;
                 self.state.recording_started = None;
             }
             self.poll_recording_preparation(ctx);
-            if self.video_engine.is_saving_recording() {
+            if self.video_engine.is_saving_recording() || self.video_engine.is_saving_screenshot() {
                 ctx.request_repaint_after(Duration::from_millis(100));
-            }
-
-            // Discovery wakes the UI itself. Only the capture worker needs frame polling.
-            if self.state.preview_open && matches!(
-                self.video_engine.capture_status(),
-                video_engine::CaptureStatus::Starting | video_engine::CaptureStatus::Live { .. }
-            ) {
-                let repaint_ms = if self.video_engine.capture_fps() >= 50 {
-                    16
-                } else {
-                    33
-                };
-                ctx.request_repaint_after(Duration::from_millis(repaint_ms));
             }
 
             // 1. One-time hardware initialization once the physical video stream is open and delivering frames
@@ -872,6 +886,7 @@ impl eframe::App for Insta360App {
 
             // 1b. Persist app settings when modified
             if self.state.stream_initialized {
+                self.state.save_preview_choice();
                 let cur_persisted = self.state.to_persisted();
                 if self.state.last_saved_settings.as_ref() != Some(&cur_persisted) {
                     cur_persisted.save();
@@ -915,95 +930,12 @@ impl eframe::App for Insta360App {
             }
         }
 
-        // 3. Non-blocking AI Tracking target discovery (`onGetTrackObjectTimeOut` every 200ms)
-        if self.state.ready_auto_track && self.state.video_mode == VideoMode::AutoTracking {
-            #[cfg(target_arch = "wasm32")]
-            ctx.request_repaint_after(Duration::from_millis(200));
-            let should_poll = self
-                .state
-                .last_track_poll
-                .map(|t| t.elapsed().as_millis() >= 200)
-                .unwrap_or(true);
-            if should_poll {
-                self.state.last_track_poll = Some(Instant::now());
-                if let Ok(rects) = self.controller.get_track_objects() {
-                    if rects.len() == 1 {
-                        // `gotRect` (`0x1000740e8`): single person detected -> immediately lock target,
-                        // stop `checkTrack` (`SetCheckTrack(false)`), clear boxes, and enter `AutoTracking` (`1`)!
-                        let r = &rects[0];
-                        let cx = (((r.x as f32) + (r.width as f32) * 0.5_f32) / 10000.0_f32)
-                            .clamp(0.05_f32, 0.95_f32);
-                        let cy = (((r.y as f32) + (r.height as f32) * 0.5_f32) / 10000.0_f32)
-                            .clamp(0.05_f32, 0.95_f32);
-                        let _ = self.controller.select_track_object_norm(cx, cy, 0.0_f32, 0.0_f32);
-                        #[cfg(not(target_arch = "wasm32"))]
-                        std::thread::sleep(Duration::from_millis(30));
-                        self.state.ready_auto_track = false;
-                        self.state.tracked_targets.clear();
-                        let _ = self.controller.set_video_mode_raw(
-                            VideoMode::AutoTracking,
-                            &VideoModeAuxData::default(),
-                        );
-                        self.state.last_hw_sync = Some(Instant::now() + Duration::from_millis(700));
-                        self.state
-                            .show_toast(tr("AI Tracking locked onto target"), false);
-                    } else if rects.len() > 1 {
-                        // `gotRect` (`0x100074164`): multiple people detected -> display target selection boxes!
-                        self.state.tracked_targets = rects;
-                    }
-                }
-            }
-            if let Some(last_poll) = self
-                .state
-                .last_track_poll
-                .filter(|_| self.state.ready_auto_track)
-            {
-                ctx.request_repaint_after(
-                    (last_poll + Duration::from_millis(200))
-                        .saturating_duration_since(Instant::now()),
-                );
-            }
-        }
-
         if self.has_camera_controls() {
             self.state.ptz_presets.poll_confirmation(&self.controller, ctx);
             self.sync_recalled_preset(ctx);
         }
 
-        // 4. Periodic hardware sync (`onGetVideoModeTimeOut` every 500ms)
-        // IMPORTANT: Do NOT poll `GetTrackObjLists` (`XU1 0x14`) or `GetPanTiltAbsoluteValue` (`XU1 0x1a`)
-        // while `AutoTracking` is locked and active (`19_40_33.log` lines 412-419)!
-        if self.state.stream_initialized
-            && self.state.last_ptz_cmd == (0, 0, 0, 0)
-            && self.state.pending_ptz_restore.is_none()
-        {
-            let should_sync = self
-                .state
-                .last_hw_sync
-                .map(|t| t.elapsed().as_millis() >= 500)
-                .unwrap_or(true);
-            if should_sync {
-                self.state.last_hw_sync = Some(Instant::now());
-                if !self.state.ready_auto_track {
-                    if let Ok((hw_mode, _)) = self.controller.get_video_mode() {
-                        if hw_mode != self.state.video_mode {
-                            self.state.video_mode = hw_mode;
-                            if hw_mode == VideoMode::Normal {
-                                self.state.tracked_targets.clear();
-                            }
-                        }
-                    }
-                }
-                if self.state.video_mode == VideoMode::Normal && !self.state.ready_auto_track {
-                    if let Ok((pan_arc, tilt_arc)) = self.controller.get_pantilt_absolute() {
-                        self.state.pan_deg =
-                            (pan_arc as f32 / 3600.0_f32).clamp(-130.0_f32, 130.0_f32);
-                        self.state.tilt_deg =
-                            (tilt_arc as f32 / 3600.0_f32).clamp(-90.0_f32, 90.0_f32);
-                    }
-                }
-            }
-        }
+        self.poll_camera(ctx, Instant::now());
         self.update_background_shortcuts(ctx);
     }
 

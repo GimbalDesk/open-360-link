@@ -5,6 +5,7 @@ sudo apt-get update
 sudo apt-get install -y \
   pkg-config \
   libxkbcommon-dev \
+  libxkbcommon-x11-0 \
   libwayland-dev \
   libgtk-3-dev \
   libxcb-render0-dev \

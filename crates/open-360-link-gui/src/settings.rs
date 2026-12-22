@@ -42,6 +42,20 @@ impl LocalPreference for Appearance {
     const FILE_NAME: &'static str = "appearance.json";
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FormatLockPlacement {
+    #[default]
+    Toolbar,
+    Menu,
+}
+
+#[cfg(target_os = "macos")]
+impl LocalPreference for FormatLockPlacement {
+    const FILE_NAME: &'static str = "format-lock-placement.json";
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl LocalPreference for RecordingCodec {
     const FILE_NAME: &'static str = "recording-codec.json";
@@ -116,11 +130,19 @@ fn sheet(screen: Rect, tab: PreferenceTab) -> Rect {
     let available = (screen.size() - Vec2::splat(2.0 * margin)).max(Vec2::splat(1.0));
     let height = if tab == PreferenceTab::Hotkeys {
         available.y
+    } else if cfg!(target_os = "macos") && tab == PreferenceTab::General {
+        // Leave room for the format lock preference above the recording options.
+        available.y.min(660.0)
     } else {
         available.y.min(570.0)
     };
     Rect::from_center_size(screen.center(), vec2(available.x.min(780.0), height))
 }
+
+const APPEARANCE_CHOICES_WIDTH: f32 = 316.0;
+const CHOICE_HEIGHT: f32 = 34.0;
+#[cfg(not(target_arch = "wasm32"))]
+const ICON_CHOICE_HEIGHT: f32 = 88.0;
 
 fn choice(label: &str, active: bool, width: f32, theme: &InsTheme) -> Button<'static> {
     Button::new(RichText::new(label).color(if active {
@@ -143,7 +165,7 @@ fn choice(label: &str, active: bool, width: f32, theme: &InsTheme) -> Button<'st
         },
     ))
     .corner_radius(7.0)
-    .min_size(vec2(width, 34.0))
+    .min_size(vec2(width, CHOICE_HEIGHT))
 }
 
 fn navigation_row(ui: &mut Ui, label: &str, active: bool, compact: bool, theme: &InsTheme) -> bool {
@@ -195,7 +217,7 @@ fn icon_choice(
     width: f32,
     theme: &InsTheme,
 ) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 88.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ICON_CHOICE_HEIGHT), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, active, name));
     let hovered = response.hovered() || response.has_focus();
     let fill = if active {
@@ -288,14 +310,31 @@ pub(super) fn take_encoder_retry(ctx: &Context) -> bool {
         .unwrap_or(false)
 }
 
-fn general(
-    ui: &mut Ui,
-    state: &mut CameraAppState,
-    theme: &InsTheme,
-    options: RecordingOptions,
-) {
-    heading(ui, tr("Appearance"), theme);
-    let width = ((ui.available_width() - 16.0) / 3.0).min(100.0);
+fn appearance_row(ui: &mut Ui, label: &str, height: f32, controls: impl FnOnce(&mut Ui)) {
+    // Stack the label when the full set of choices would no longer fit beside it.
+    const LABEL_WIDTH: f32 = 96.0;
+    if ui.available_width() < LABEL_WIDTH + ui.spacing().item_spacing.x + APPEARANCE_CHOICES_WIDTH {
+        ui.label(label);
+        controls(ui);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            vec2(LABEL_WIDTH, height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_width(LABEL_WIDTH);
+                ui.label(label);
+            },
+        );
+        ui.vertical(controls);
+    });
+}
+
+fn theme_choices(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
+    let width = (ui.available_width().min(APPEARANCE_CHOICES_WIDTH)
+        - 2.0 * ui.spacing().item_spacing.x)
+        / 3.0;
     ui.horizontal_wrapped(|ui| {
         for (value, label) in [
             (Appearance::System, tr("System")),
@@ -324,51 +363,135 @@ fn general(
             }
         }
     });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn icon_choices(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
+    let width =
+        (ui.available_width().min(APPEARANCE_CHOICES_WIDTH) - ui.spacing().item_spacing.x) / 2.0;
+    ui.horizontal_wrapped(|ui| {
+        for (icon, label) in [
+            (AppIcon::OrbitLens, "Orbit Lens"),
+            (AppIcon::GreenWebcam, "Green Webcam"),
+        ] {
+            if icon_choice(ui, icon, label, icon == state.app_icon, width, theme)
+                && icon != state.app_icon
+            {
+                match icon.save() {
+                    Ok(()) => {
+                        state.app_icon = icon;
+                        icon.apply(ui.ctx());
+                    }
+                    Err(error) => set_notice(ui.ctx(), format!("Could not save app icon: {error}")),
+                }
+            }
+        }
+    });
+    #[cfg(target_os = "macos")]
+    ui.label(
+        RichText::new(tr("Dock and Command-Tab only. Finder uses Orbit Lens."))
+            .small()
+            .color(theme.text02),
+    );
+}
+
+fn appearance_settings(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
+    heading(ui, tr("Appearance"), theme);
+    appearance_row(ui, tr("Theme"), CHOICE_HEIGHT, |ui| {
+        theme_choices(ui, state, theme)
+    });
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        ui.add_space(8.0);
+        #[cfg(target_os = "macos")]
+        let label = tr("Dock icon");
+        #[cfg(not(target_os = "macos"))]
+        let label = tr("App icon");
+        if crate::app_icon::supports_window_chrome(ui.ctx()) {
+            appearance_row(ui, label, ICON_CHOICE_HEIGHT, |ui| {
+                icon_choices(ui, state, theme)
+            });
+        } else {
+            let height = ui.text_style_height(&egui::TextStyle::Small);
+            appearance_row(ui, label, height, |ui| {
+                ui.label(
+                    RichText::new("Your Wayland desktop manages the app icon.")
+                        .small()
+                        .color(theme.text02),
+                );
+            });
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn section_divider(ui: &mut Ui) {
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(6.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn next_section(ui: &mut Ui, title: &str, theme: &InsTheme) {
+    section_divider(ui);
+    heading(ui, title, theme);
+}
+
+#[cfg(target_os = "macos")]
+fn preview_toolbar(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme) {
+    next_section(ui, tr("Preview toolbar"), theme);
+    let mut visible = state.format_lock_placement == FormatLockPlacement::Toolbar;
+    if ui
+        .checkbox(&mut visible, tr("Show format lock button"))
+        .changed()
+    {
+        let placement = if visible {
+            FormatLockPlacement::Toolbar
+        } else {
+            FormatLockPlacement::Menu
+        };
+        match placement.save() {
+            Ok(()) => {
+                state.format_lock_placement = placement;
+                clear_notice(ui.ctx());
+                ui.ctx().request_repaint();
+            }
+            Err(error) => set_notice(
+                ui.ctx(),
+                tr_format!(
+                    "Could not save toolbar settings. {error}",
+                    "Не удалось сохранить настройки панели. {error}"
+                ),
+            ),
+        }
+    }
+    let inset = ui.spacing().icon_width + ui.spacing().icon_spacing;
+    ui.horizontal(|ui| {
+        ui.add_space(inset);
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr(
+                    "Hiding the button moves it to the format menu without changing the lock.",
+                ))
+                .small()
+                .color(theme.text02),
+            )
+            .wrap(),
+        );
+    });
+}
+
+fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme, options: RecordingOptions) {
+    appearance_settings(ui, state, theme);
+    #[cfg(target_os = "macos")]
+    preview_toolbar(ui, state, theme);
     #[cfg(target_arch = "wasm32")]
     let _ = options;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (hevc, microphone_devices) = options;
-        ui.add_space(14.0);
-        #[cfg(target_os = "macos")]
-        heading(ui, "Dock icon", theme);
-        #[cfg(not(target_os = "macos"))]
-        heading(ui, "App icon", theme);
-        if crate::app_icon::supports_window_chrome(ui.ctx()) {
-            let width = ((ui.available_width() - 8.0) / 2.0).min(148.0);
-            ui.horizontal_wrapped(|ui| {
-                for (icon, label) in [
-                    (AppIcon::OrbitLens, "Orbit Lens"),
-                    (AppIcon::GreenWebcam, "Green Webcam"),
-                ] {
-                    if icon_choice(ui, icon, label, icon == state.app_icon, width, theme)
-                        && icon != state.app_icon
-                    {
-                        match icon.save() {
-                            Ok(()) => {
-                                state.app_icon = icon;
-                                icon.apply(ui.ctx());
-                            }
-                            Err(error) => set_notice(ui.ctx(), format!("Could not save app icon: {error}")),
-                        }
-                    }
-                }
-            });
-        } else {
-            ui.label(RichText::new("Your Wayland desktop manages the app icon.").small().color(theme.text02));
-        }
-        #[cfg(target_os = "macos")]
-        ui.label(
-            RichText::new(
-                "Shown in the Dock and Command-Tab while the app runs. Finder uses Orbit Lens.",
-            )
-            .small()
-            .color(theme.text02),
-        );
-        ui.add_space(12.0);
-        ui.separator();
-        ui.add_space(8.0);
-        heading(ui, "Capture folders", theme);
+        next_section(ui, tr("Capture folders"), theme);
         for (name, path) in [
             ("Screenshots", &state.screenshot_dir),
             ("Recordings", &state.recording_dir),
@@ -568,6 +691,50 @@ fn save_shortcuts(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn preview_diagnostics(ui: &mut Ui, state: &CameraAppState, theme: &InsTheme) {
+    use crate::video_engine::CaptureStatus;
+    let Some(info) = &state.preview_diagnostics else { return };
+    let format = match info.status {
+        _ if !state.preview_open => tr("Preview paused").to_owned(),
+        CaptureStatus::Idle | CaptureStatus::Failed(_) => tr("Preview unavailable").to_owned(),
+        CaptureStatus::Starting => tr("Connecting").to_owned(),
+        CaptureStatus::Live { width, height, fps } => tr_format!(
+            "{width} × {height} · {fps} fps",
+            "{width} × {height} · {fps} кадр/с"
+        ),
+    };
+    let incoming = match info.incoming_fps {
+        _ if !state.preview_open => "—".to_owned(),
+        Some(rate) => tr_format!("{rate:.1} fps", "{rate:.1} кадр/с"),
+        None if matches!(info.status, CaptureStatus::Live { .. }) => tr("Measuring…").to_owned(),
+        None => "—".to_owned(),
+    };
+    heading(ui, tr("Preview diagnostics"), theme);
+    egui::Grid::new("preview-diagnostics")
+        .spacing(vec2(24., 4.))
+        .show(ui, |ui| {
+            let mut row = |label: &str, value: &str| {
+                let title = ui.label(RichText::new(label).color(theme.text02));
+                let value = ui.label(value);
+                ui.end_row();
+                title.union(value)
+            };
+            row(tr("Nominal format"), &format);
+            row(tr("Incoming frame rate"), &incoming);
+            row(tr("Automatic retries"), &info.retries.to_string())
+                .on_hover_text(tr("Automatic attempts to reopen the camera since preview started."));
+            row(tr("Frames skipped by preview"), &info.skipped.to_string())
+                .on_hover_text(tr("Frames replaced by a newer frame between preview draws."));
+            #[cfg(target_os = "macos")]
+            row(
+                tr("Format lock"),
+                crate::format_picker::LockStatus::from_capture(state, &info.status, info.lock).label(),
+            );
+        });
+    section_divider(ui);
+}
+
 fn section(
     ui: &mut Ui,
     state: &mut CameraAppState,
@@ -581,6 +748,8 @@ fn section(
         }
         PreferenceTab::Hotkeys => controls::show(ui, state, theme),
         PreferenceTab::GetLog => {
+            #[cfg(not(target_arch = "wasm32"))]
+            preview_diagnostics(ui, state, theme);
             heading(ui, tr("Camera logs"), theme);
             ui.label(tr("The camera restarts as a read-only USB drive. Copy the Log folder from the drive, then reconnect the camera to resume video."));
             ui.add_space(8.0);
@@ -634,6 +803,86 @@ fn section(
         notice(ui, None);
     }
     false
+}
+
+#[derive(Clone, Copy)]
+struct ScrollPosition {
+    offset: f32,
+    max: f32,
+}
+
+fn take_vertical_scroll(input: &mut egui::InputState) -> f32 {
+    use egui::{
+        Event,
+        MouseWheelSource::{Momentum, Trackpad},
+        MouseWheelUnit, TouchPhase,
+    };
+
+    // Keep egui's interpolation for wheel notches. Trackpad deltas already
+    // include OS acceleration and momentum, even when a Start event is missing.
+    let smooth = std::mem::take(&mut input.smooth_scroll_delta.y);
+    let mut precise = matches!(input.scroll_source(), Some(Trackpad | Momentum));
+    let mut points = 0.;
+    for event in &input.events {
+        match event {
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                source: Trackpad | Momentum,
+                delta,
+                modifiers,
+                phase,
+            } if !modifiers.any() && input.zoom_delta() == 1. => {
+                precise = true;
+                if *phase != TouchPhase::Cancel {
+                    points += delta.y;
+                }
+            }
+            Event::MouseWheel { .. } => return smooth,
+            _ => {}
+        }
+    }
+    // Ignore any leftover smoothing on frames without new trackpad input.
+    if precise {
+        points
+    } else {
+        smooth
+    }
+}
+
+fn scroll_settings(ui: &mut Ui, tab: PreferenceTab, contents: impl FnOnce(&mut Ui)) {
+    let salt = ("settings-content", tab as u8);
+    let id = ui.make_persistent_id(salt);
+    let mut area = ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink([false, false])
+        .animated(tab != PreferenceTab::Hotkeys);
+
+    // ScrollArea normally consumes wheel input after laying out its children.
+    // Apply it once before layout so the text and thumb move on the same frame.
+    if ui.rect_contains_pointer(ui.max_rect()) && !egui::Popup::is_any_open(ui.ctx()) {
+        if let Some(last) = ui.data(|data| data.get_temp::<ScrollPosition>(id)) {
+            let delta = ui.input_mut(take_vertical_scroll);
+            if delta != 0. {
+                area = area.vertical_scroll_offset((last.offset - delta).clamp(0., last.max));
+            }
+        }
+    }
+    let output = area.show_viewport(ui, |ui, viewport| {
+        contents(ui);
+        viewport.top()
+    });
+    // The thumb's travel depends on the current content height. Only a pointer
+    // drag needs another pass to align the content with the new thumb position.
+    if ui.input(|input| input.pointer.primary_down())
+        && (output.inner - output.state.unclamped_offset().y).abs() >= 0.5
+    {
+        ui.ctx().request_discard("Follow the settings scrollbar");
+    }
+    let position = ScrollPosition {
+        offset: output.state.clamped_offset().y,
+        max: (output.content_size.y - output.inner_rect.height()).max(0.),
+    };
+    ui.data_mut(|data| data.insert_temp(id, position));
 }
 
 /// Returns true only for the explicit camera log action.
@@ -782,23 +1031,18 @@ pub fn show(
                 foreground_color: true,
                 ..egui::style::ScrollStyle::solid()
             };
-            ScrollArea::vertical()
-                .id_salt(("settings-content", state.preference_tab as u8))
-                .auto_shrink([false, false])
-                // Bring keyboard focus and the active shortcut editor into view immediately.
-                .animated(state.preference_tab != PreferenceTab::Hotkeys)
-                .show(&mut content, |ui| {
-                    Frame::NONE
-                        .inner_margin(egui::Margin {
-                            left: 2,
-                            right: 4,
-                            top: 2,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            logs = section(ui, state, connected, theme, recording_options);
-                        });
-                });
+            scroll_settings(&mut content, state.preference_tab, |ui| {
+                Frame::NONE
+                    .inner_margin(egui::Margin {
+                        left: 2,
+                        right: 4,
+                        top: 2,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| {
+                        logs = section(ui, state, connected, theme, recording_options);
+                    });
+            });
         });
     if close {
         state.show_preferences = false;
@@ -1089,6 +1333,112 @@ mod tests {
     }
 
     #[test]
+    fn settings_scroll_follows_each_trackpad_update_and_scrollbar_drag() {
+        use egui::{
+            MouseWheelSource::{Momentum, Trackpad, Wheel},
+            MouseWheelUnit::{Line, Point},
+            TouchPhase::{End, Move, Start},
+        };
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let mut state = CameraAppState {
+            show_preferences: true,
+            ..Default::default()
+        };
+        let mut frame = |events: Vec<Event>| {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 560.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let theme = state.appearance.palette(ui.ctx());
+                    show(ui.ctx(), &mut state, false, &theme, || {
+                        (RecordingAvailability::Checking, None)
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let mut label = None;
+            let mut thumb = None;
+            for entry in &out.shapes {
+                match &entry.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Capture folders" => {
+                        label = Some(t.visual_bounding_rect().center().y);
+                    }
+                    // The handle is painted on top of the full-height track.
+                    egui::Shape::Rect(r) if r.rect.width() == 6. && r.rect.height() > 10. => {
+                        thumb = Some(r.rect.center());
+                    }
+                    _ => {}
+                }
+            }
+            (label, thumb, out.platform_output.num_completed_passes)
+        };
+        let wheel = |source, phase, dy| Event::MouseWheel {
+            unit: if source == Wheel { Line } else { Point },
+            delta: vec2(0., dy),
+            source,
+            phase,
+            modifiers: Modifiers::NONE,
+        };
+        let pan = |dy| wheel(Trackpad, Move, dy);
+        let content = pos2(640., 300.);
+        frame(vec![Event::PointerMoved(content)]);
+        let top = frame(vec![]).0.unwrap();
+
+        // Start mid-gesture, reverse direction, pause, then follow OS momentum.
+        // Multiple events may arrive together, including the final move and end.
+        for (events, offset) in [
+            (vec![pan(-12.)], 12.),
+            (vec![pan(-30.), pan(-24.)], 66.),
+            (vec![pan(14.)], 52.),
+            (vec![], 52.),
+            (vec![wheel(Trackpad, End, 0.)], 52.),
+            (vec![wheel(Trackpad, Start, 2.), pan(8.)], 42.),
+            (vec![pan(6.), wheel(Trackpad, End, 0.)], 36.),
+            (vec![wheel(Momentum, Start, 8.)], 28.),
+            (vec![wheel(Momentum, Move, 4.)], 24.),
+            (vec![wheel(Momentum, End, 0.)], 24.),
+            (vec![wheel(Trackpad, Start, 0.), pan(500.)], 0.),
+            (vec![wheel(Trackpad, End, 0.)], 0.),
+            (vec![Event::PointerMoved(pos2(220., 220.)), pan(-5.)], 0.),
+            (vec![], 0.),
+        ] {
+            let (y, _, passes) = frame(events);
+            let actual = top - y.unwrap();
+            assert!(
+                (actual - offset).abs() <= 1.,
+                "expected {offset} points, got {actual}"
+            );
+            assert_eq!(passes, 1, "scrolling should not rerun the workspace");
+        }
+
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let pos = frame(vec![]).1.unwrap();
+        frame(vec![Event::PointerMoved(pos), button(pos, true)]);
+        let drag = pos + vec2(0., 20.);
+        let (y, thumb, _) = frame(vec![Event::PointerMoved(drag)]);
+        assert!((thumb.unwrap().y - drag.y).abs() <= 1.);
+        assert!(
+            y.unwrap() < top - 15.,
+            "content lagged behind its scrollbar"
+        );
+        assert_eq!(frame(vec![button(drag, false)]).0, y);
+
+        // Physical wheel notches should still be interpolated.
+        let notch = frame(vec![Event::PointerMoved(content), wheel(Wheel, Move, -1.)]);
+        assert!(notch.0.unwrap() < y.unwrap());
+        assert!(frame(vec![]).0.unwrap() < notch.0.unwrap());
+    }
+
+    #[test]
     fn sheet_resizes_navigates_and_intercepts_clicks_before_camera_controls() {
         const HEVC_UNAVAILABLE: &str = "FFmpeg has no usable H.265 encoder.";
         for size in [vec2(440.0, 390.0), vec2(1160.0, 720.0)] {
@@ -1142,15 +1492,34 @@ mod tests {
             };
             frame(&mut state, vec![]);
             let labels = frame(&mut state, vec![]);
+            let position = |label: &str| {
+                labels
+                    .iter()
+                    .find(|(text, _)| text == label)
+                    .unwrap_or_else(|| panic!("missing {label} at {size:?}"))
+                    .1
+            };
+            let icon = if cfg!(target_os = "macos") {
+                "Dock icon"
+            } else {
+                "App icon"
+            };
+            assert!(position("Appearance").y < position("Theme").y);
+            assert!(position("System").y < position(icon).y);
             if size.x > 640.0 {
+                assert!(position("Theme").x < position("System").x);
+                assert!(position(icon).x < position("Orbit Lens").x);
+                #[cfg(target_os = "macos")]
+                {
+                    let toolbar = position("Preview toolbar");
+                    let button = position("Show format lock button");
+                    assert!(position("Orbit Lens").y < toolbar.y);
+                    assert!(toolbar.y < button.y && button.y < position("Capture folders").y);
+                }
                 for label in ["Recording codec", "H.264", "H.265 (HEVC)", HEVC_UNAVAILABLE] {
                     assert!(labels.iter().any(|(text, _)| text == label));
                 }
-                let scroll_from = labels
-                    .iter()
-                    .find(|(text, _)| text == "Recording codec")
-                    .unwrap()
-                    .1;
+                let scroll_from = position("Recording codec");
                 frame(
                     &mut state,
                     vec![
@@ -1171,12 +1540,10 @@ mod tests {
                         "missing setting: {label}"
                     );
                 }
+            } else {
+                assert!(position("Theme").y < position("System").y);
             }
-            let target = labels
-                .iter()
-                .find(|(label, _)| label == "Controls")
-                .unwrap()
-                .1;
+            let target = position("Controls");
             assert!(panel.contains(target));
             let click = |p, pressed| Event::PointerButton {
                 pos: p,

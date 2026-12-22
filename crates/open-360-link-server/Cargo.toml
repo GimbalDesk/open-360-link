@@ -20,8 +20,8 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+futures-util = { version = "0.3.34", features = ["sink"] }
 
 [dev-dependencies]
-futures-util = { version = "0.3.34", features = ["sink"] }
 tokio-tungstenite = "0.29.0"
 tower = { version = "0.5.3", features = ["util"] }

@@ -41,7 +41,7 @@ impl CaptureFormat {
         let h = u64::from(self.height);
         if w * 9 == h * 16 {
             AspectRatio::Landscape
-        } else if w * 16 == h * 9 {
+        } else if w * 16 == h * 9 || self.padded_portrait() {
             AspectRatio::Portrait
         } else if w * 3 == h * 4 {
             AspectRatio::FourThree
@@ -53,19 +53,17 @@ impl CaptureFormat {
     pub fn resolution_label(self) -> String {
         if self.is_4k() {
             "4K".into()
-        } else if self.ratio() == AspectRatio::Other {
+        } else if self.ratio() == AspectRatio::Other || self.padded_portrait() {
             format!("{}×{}", self.width, self.height)
         } else {
             format!("{}p", self.width.min(self.height))
         }
     }
 
-    pub fn label(self) -> String {
-        if self.ratio() == AspectRatio::Portrait {
-            format!("{}×{} {}fps", self.width, self.height, self.fps)
-        } else {
-            format!("{} {}fps", self.resolution_label(), self.fps)
-        }
+    // The original Link pads its portrait output. Group these with 9:16,
+    // retaining the native dimensions for selection, capture and recording.
+    fn padded_portrait(self) -> bool {
+        matches!(self.dimensions(), (736, 1280) | (1088, 1920))
     }
 
     fn supported_by_engine(self) -> bool {
@@ -217,6 +215,11 @@ impl FormatCatalog {
     }
 
     pub fn nearest(&self, previous: CaptureFormat) -> Option<CaptureFormat> {
+        // Padded and exact modes can have the same effective dimensions.
+        // Prefer the actual selection, including its own list of frame rates.
+        if self.0.binary_search(&previous).is_ok() {
+            return Some(previous);
+        }
         self.closest_where(previous, |_| true)
     }
 
@@ -236,9 +239,14 @@ impl FormatCatalog {
                 (
                     f.ratio() != previous.ratio(),
                     f.is_vertical() != previous.is_vertical(),
-                    short.abs_diff(f.width.min(f.height)),
+                    short.abs_diff(if f.padded_portrait() {
+                        f.height * 9 / 16
+                    } else {
+                        f.width.min(f.height)
+                    }),
                     long.abs_diff(f.width.max(f.height)),
                     f.fps.abs_diff(previous.fps),
+                    f.padded_portrait() && f.dimensions() != previous.dimensions(),
                 )
             })
     }

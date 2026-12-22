@@ -67,6 +67,8 @@ pub const SHUTTER_DENOM_LIST: [u32; 20] = [
 pub struct CameraAppState {
     // Theme & window mode
     pub appearance: crate::settings::Appearance,
+    #[cfg(target_os = "macos")]
+    pub(crate) format_lock_placement: crate::settings::FormatLockPlacement,
     #[cfg(not(target_arch = "wasm32"))]
     pub app_icon: crate::app_icon::AppIcon,
     pub ui_mode: UiMode,
@@ -84,6 +86,12 @@ pub struct CameraAppState {
     // Preview & recording state
     pub preview_open: bool,
     pub format_preset: CaptureFormat,
+    #[cfg(target_os = "macos")]
+    pub lock_video_format: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) preview_camera: PreviewCamera,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) preview_diagnostics: Option<crate::video_engine::PreviewDiagnostics>,
     pub(crate) preparing_recording: bool,
     pub is_recording: bool,
     pub recording_started: Option<Instant>,
@@ -110,6 +118,8 @@ pub struct CameraAppState {
     pub host_ptz_x: f32,    // 0.0 .. 1.0 normalized center X (Link 2C)
     pub host_ptz_y: f32,    // 0.0 .. 1.0 normalized center Y (Link 2C)
     pub ptz_presets: crate::presets::PtzPresets,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rotation: crate::rotation::RotationRestore,
 
     // Video Mode & Tracking state
     pub video_mode: VideoMode,
@@ -174,15 +184,72 @@ pub struct CameraAppState {
     pub pending_ptz_restore: Option<(Instant, i32, i32)>,
     pub ready_auto_track: bool,
     pub last_track_poll: Option<Instant>,
+    pub(crate) activate_tracking_at: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) camera_reads: crate::camera_sync::CameraReads,
     pub last_hw_sync: Option<Instant>,
     pub last_saved_settings: Option<PersistedAppSettings>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PreviewChoice {
+    #[serde(default, deserialize_with = "crate::formats::load_preference")]
+    format_preset: CaptureFormat,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    lock_video_format: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) enum PreviewCamera {
+    #[default]
+    Unselected,
+    Unidentified,
+    Identified { key: String, last_choice: PreviewChoice },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(transparent)]
+struct PreviewChoices(std::collections::BTreeMap<String, PreviewChoice>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LocalPreference for PreviewChoices {
+    const FILE_NAME: &'static str = "camera-formats.json";
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PreviewChoices {
+    fn path() -> PathBuf {
+        PersistedAppSettings::config_path().with_file_name(Self::FILE_NAME)
+    }
+
+    // Only a missing file is a fresh profile. Treating a parse error as a
+    // fresh profile would reapply a legacy lock and overwrite every camera.
+    fn read() -> std::io::Result<Self> {
+        match std::fs::read(Self::path()) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn update(key: &str, choice: PreviewChoice) -> std::io::Result<()> {
+        let path = Self::path();
+        std::fs::create_dir_all(path.parent().expect("camera profile directory"))?;
+        let _lock = crate::store_lock::StoreLock::acquire(&path)?;
+        let mut profiles = Self::read()?;
+        profiles.0.insert(key.to_owned(), choice);
+        profiles.save_to(&path)
+    }
 }
 
 /// User settings persisted across sessions in `~/.config/open-360-link/settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedAppSettings {
-    #[serde(default, deserialize_with = "crate::formats::load_preference")]
-    pub format_preset: CaptureFormat,
+    #[serde(flatten)]
+    preview: PreviewChoice,
     #[serde(default = "recording_microphone_default")]
     pub recording_microphone: bool,
     #[serde(default)]
@@ -257,6 +324,7 @@ impl PersistedAppSettings {
         crate::browser::load("settings.json")
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self) {
         if let Err(error) = self.try_save() {
             tracing::warn!(%error, "Could not save app settings");
@@ -273,10 +341,6 @@ impl PersistedAppSettings {
         file.persist(path).map_err(|error| error.error)?;
         Ok(())
     }
-    #[cfg(target_arch = "wasm32")]
-    fn try_save(&self) -> std::io::Result<()> {
-        crate::browser::save("settings.json", self)
-    }
 }
 
 impl Default for CameraAppState {
@@ -289,6 +353,8 @@ impl Default for CameraAppState {
 
         Self {
             appearance: Default::default(),
+            #[cfg(target_os = "macos")]
+            format_lock_placement: Default::default(),
             ui_mode: UiMode::MainWindow,
             #[cfg(not(target_arch = "wasm32"))]
             app_icon: Default::default(),
@@ -305,6 +371,12 @@ impl Default for CameraAppState {
 
             preview_open: true,
             format_preset: CaptureFormat::default(),
+            #[cfg(target_os = "macos")]
+            lock_video_format: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            preview_camera: PreviewCamera::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            preview_diagnostics: None,
             preparing_recording: false,
             is_recording: false,
             recording_started: None,
@@ -330,6 +402,8 @@ impl Default for CameraAppState {
             pan_deg: 0.0,
             tilt_deg: 0.0,
             zoom_x: 1.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            rotation: Default::default(),
             roll_deg: 0.0,
             deskview_pitch: 0,
             host_ptz_x: 0.5,
@@ -431,6 +505,9 @@ impl Default for CameraAppState {
             pending_ptz_restore: None,
             ready_auto_track: false,
             last_track_poll: None,
+            activate_tracking_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            camera_reads: Default::default(),
             last_hw_sync: None,
             last_saved_settings: None,
         }
@@ -447,10 +524,25 @@ impl CameraAppState {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
     }
 
+    pub(crate) fn cancel_camera_reads(&mut self) {
+        self.activate_tracking_at = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.camera_reads.cancel();
+    }
+
+    pub fn cancel_framing_restore(&mut self) {
+        self.ptz_presets.cancel_recall();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.rotation = Default::default();
+            self.camera_reads.cancel();
+        }
+    }
+
     pub fn set_manual_zoom<T: UvcControlTransport>(
         &mut self, ctrl: &Insta360CameraController<T>, zoom: f32,
     ) {
-        self.ptz_presets.cancel_recall();
+        self.cancel_framing_restore();
         let percent = (zoom.clamp(1.0, 4.0) * 100.0).round() as u16;
         match ctrl.set_zoom(percent) {
             Ok(()) => self.zoom_x = percent as f32 / 100.0,
@@ -466,6 +558,8 @@ impl CameraAppState {
 
     pub fn load() -> Self {
         let mut state = Self {
+            #[cfg(target_os = "macos")]
+            format_lock_placement: crate::settings::FormatLockPlacement::load(),
             shortcut_bindings: crate::shortcuts::ShortcutBindings::load(),
             ..Self::default()
         };
@@ -515,9 +609,93 @@ impl CameraAppState {
         Ok(())
     }
 
-    pub fn to_persisted(&self) -> PersistedAppSettings {
-        PersistedAppSettings {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn preview_choice(&self) -> PreviewChoice {
+        PreviewChoice {
             format_preset: self.format_preset,
+            #[cfg(target_os = "macos")]
+            lock_video_format: self.lock_video_format,
+        }
+    }
+
+    fn apply_preview_choice(&mut self, choice: PreviewChoice) {
+        self.format_preset = choice.format_preset;
+        #[cfg(target_os = "macos")]
+        {
+            self.lock_video_format = choice.lock_video_format;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn legacy_preview(&self) -> PreviewChoice {
+        self.last_saved_settings.as_ref().map(|s| s.preview).unwrap_or_default()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn select_preview_camera(&mut self, key: Option<String>) {
+        let Some(key) = key else {
+            self.preview_camera = PreviewCamera::Unidentified;
+            self.apply_preview_choice(PreviewChoice::default());
+            return;
+        };
+        let profiles = match PreviewChoices::read() {
+            Ok(profiles) => profiles,
+            Err(error) => {
+                self.preview_camera = PreviewCamera::Unidentified;
+                self.apply_preview_choice(PreviewChoice::default());
+                self.show_toast(
+                    tr_format!(
+                        "Could not read camera formats. Changes will last for this session: {error}",
+                        "Не удалось прочитать форматы камер. Изменения действуют до отключения: {error}"
+                    ),
+                    true,
+                );
+                return;
+            }
+        };
+        let saved = profiles.0.get(&key).copied().unwrap_or_default();
+        self.preview_camera = PreviewCamera::Identified { key, last_choice: saved };
+        if profiles.0.is_empty() {
+            // Only the first identifiable camera inherits the old global choice.
+            self.apply_preview_choice(self.legacy_preview());
+            self.save_preview_choice();
+        } else {
+            self.apply_preview_choice(saved);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn save_preview_choice(&mut self) {
+        let choice = self.preview_choice();
+        let PreviewCamera::Identified { key, last_choice } = &mut self.preview_camera else {
+            return;
+        };
+        if *last_choice == choice {
+            return;
+        }
+        // A failed save must not cause another disk write on every video frame.
+        *last_choice = choice;
+        if let Err(error) = PreviewChoices::update(key, choice) {
+            tracing::warn!(%error, "Could not save camera video format");
+            self.show_toast(
+                tr_format!(
+                    "Could not save video format: {error}",
+                    "Не удалось сохранить формат видео: {error}"
+                ),
+                true,
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn to_persisted(&self) -> PersistedAppSettings {
+        let preview = match self.preview_camera {
+            PreviewCamera::Unselected => self.preview_choice(),
+            // Session-only edits must never become another camera's defaults.
+            _ => self.legacy_preview(),
+        };
+        PersistedAppSettings {
+            preview,
             recording_microphone: self.recording_microphone,
             microphone_source: self.microphone_source.clone(),
             auto_exposure: self.auto_exposure,
@@ -557,7 +735,7 @@ impl CameraAppState {
     }
 
     pub fn apply_persisted(&mut self, p: &PersistedAppSettings) {
-        self.format_preset = p.format_preset;
+        self.apply_preview_choice(p.preview);
         self.recording_microphone = p.recording_microphone;
         self.microphone_source = p.microphone_source.clone();
         self.auto_exposure = p.auto_exposure;

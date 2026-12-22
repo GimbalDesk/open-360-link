@@ -57,6 +57,17 @@ case "$backend" in
   pipewire-session)
     pipewire > "$XDG_RUNTIME_DIR/pipewire.log" 2>&1 &
     pids+=("$!")
+    # WirePlumber exits if it wins the startup race against the private daemon.
+    for (( attempt = 0; attempt < 50; attempt++ )); do
+      if pw-cli info 0 >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.1
+    done
+    if (( attempt == 50 )); then
+      printf 'The test PipeWire server did not start.\n' >&2
+      exit 1
+    fi
     wireplumber > "$XDG_RUNTIME_DIR/wireplumber.log" 2>&1 &
     pids+=("$!")
     pipewire-pulse > "$XDG_RUNTIME_DIR/pipewire-pulse.log" 2>&1 &

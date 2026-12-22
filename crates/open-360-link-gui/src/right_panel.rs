@@ -1456,7 +1456,7 @@ fn render_joystick_pad<T: UvcControlTransport>(
                 .last_ptz_send_time
                 .is_none_or(|t| t.elapsed() >= interval);
             if (cmd != state.last_ptz_cmd || repeat) && (can_send || stopped) {
-                state.ptz_presets.cancel_recall();
+                state.cancel_framing_restore();
                 state.nudge_stop_at = None;
                 let sent = ctrl.set_pantilt_relative_ext(ps, pd, ts, td).is_ok();
                 state.last_ptz_cmd = cmd;
@@ -1476,7 +1476,7 @@ fn render_joystick_pad<T: UvcControlTransport>(
         if let Some(pos) = quick_release {
             let cmd @ (ps, pd, ts, td) = joystick_command(pos - center);
             if cmd != (0, 0, 0, 0) && ctrl.set_pantilt_relative_ext(ps, pd, ts, td).is_ok() {
-                state.ptz_presets.cancel_recall();
+                state.cancel_framing_restore();
                 state.last_ptz_send_time = Some(crate::clock::Instant::now());
                 sync_joystick_position(state, ctrl);
             }

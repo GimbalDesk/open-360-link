@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::{Html, Response},
     routing::{get, post},
-    Extension, Json, Router,
+    Json, Router,
 };
 use open_360_link_protocol::{
     controller::{validate_directions, validate_roll, validate_zoom},
@@ -19,6 +19,9 @@ use open_360_link_protocol::{
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tower_http::cors::CorsLayer;
+
+mod worker;
+use worker::{Camera, Reply};
 
 /// Unified server transport allowing runtime switching between physical USB cameras
 /// (`NusbTransport`) and simulated in-memory camera devices (`MockCameraTransport`).
@@ -125,39 +128,53 @@ pub struct CameraStateSnapshot {
 pub fn capture_snapshot<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
 ) -> CameraStateSnapshot {
+    snapshot_until_stop(ctrl, || false).unwrap()
+}
+
+fn snapshot_until_stop<T: UvcControlTransport>(
+    ctrl: &Insta360CameraController<T>,
+    mut stopped: impl FnMut() -> bool,
+) -> Option<CameraStateSnapshot> {
+    // A release can interrupt any independent getter, but never combine
+    // positions read before the stop with settings read after it.
+    macro_rules! read {
+        ($getter:ident) => {{
+            if stopped() {
+                return None;
+            }
+            ctrl.$getter()
+        }};
+    }
     let model = ctrl.model();
     let capabilities = ctrl.capabilities();
-    let device_info = ctrl.get_device_info().unwrap_or_default();
-    let ptz_info = ctrl.get_ptz_version_and_angles().unwrap_or_default();
-    let device_status = ctrl.get_device_status().map(|s| s.bits()).unwrap_or(0);
-    let (pan_arcsec, tilt_arcsec) = ctrl.get_pantilt_absolute().unwrap_or((0, 0));
-    let zoom = ctrl.get_zoom().unwrap_or(100);
-    let real_zoom = ctrl.get_real_zoom_value().unwrap_or(zoom);
-    let roll = ctrl.get_roll().unwrap_or(0);
-    let focus = ctrl.get_focus().unwrap_or(0);
-    let auto_focus = ctrl.get_auto_focus().unwrap_or(true);
-    let brightness = ctrl.get_brightness().unwrap_or(50);
-    let contrast = ctrl.get_contrast().unwrap_or(50);
-    let saturation = ctrl.get_saturation().unwrap_or(50);
-    let sharpness = ctrl.get_sharpness().unwrap_or(50);
-    let wb_kelvin = ctrl.get_white_balance_temperature().unwrap_or(5000);
-    let wb_auto = ctrl.get_auto_white_balance().unwrap_or(true);
-    let power_line_frequency = ctrl.get_power_line_frequency().unwrap_or_default();
-    let shutter_speed = ctrl.get_shutter_speed().unwrap_or(0);
-    let auto_exposure = ctrl.get_auto_exposure().unwrap_or(true);
-    let iso = ctrl.get_iso().unwrap_or(100);
-    let ev_compensation = ctrl.get_exposure_compensation().unwrap_or(0.0);
-    let (video_mode, video_aux) = ctrl
-        .get_video_mode()
-        .unwrap_or((VideoMode::Normal, VideoModeAuxData::default()));
-    let composition_style = ctrl.get_composition_style().unwrap_or_default();
-    let track_speed = ctrl.get_track_speed().unwrap_or_default();
-    let gestures = ctrl
-        .get_gesture_status()
+    let device_info = read!(get_device_info).unwrap_or_default();
+    let ptz_info = read!(get_ptz_version_and_angles).unwrap_or_default();
+    let device_status = read!(get_device_status).map(|s| s.bits()).unwrap_or(0);
+    let (pan_arcsec, tilt_arcsec) = read!(get_pantilt_absolute).unwrap_or((0, 0));
+    let zoom = read!(get_zoom).unwrap_or(100);
+    let real_zoom = read!(get_real_zoom_value).unwrap_or(zoom);
+    let roll = read!(get_roll).unwrap_or(0);
+    let focus = read!(get_focus).unwrap_or(0);
+    let auto_focus = read!(get_auto_focus).unwrap_or(true);
+    let brightness = read!(get_brightness).unwrap_or(50);
+    let contrast = read!(get_contrast).unwrap_or(50);
+    let saturation = read!(get_saturation).unwrap_or(50);
+    let sharpness = read!(get_sharpness).unwrap_or(50);
+    let wb_kelvin = read!(get_white_balance_temperature).unwrap_or(5000);
+    let wb_auto = read!(get_auto_white_balance).unwrap_or(true);
+    let power_line_frequency = read!(get_power_line_frequency).unwrap_or_default();
+    let shutter_speed = read!(get_shutter_speed).unwrap_or(0);
+    let auto_exposure = read!(get_auto_exposure).unwrap_or(true);
+    let iso = read!(get_iso).unwrap_or(100);
+    let ev_compensation = read!(get_exposure_compensation).unwrap_or(0.0);
+    let (video_mode, video_aux) =
+        read!(get_video_mode).unwrap_or((VideoMode::Normal, VideoModeAuxData::default()));
+    let composition_style = read!(get_composition_style).unwrap_or_default();
+    let track_speed = read!(get_track_speed).unwrap_or_default();
+    let gestures = read!(get_gesture_status)
         .map(|arr| arr.to_vec())
         .unwrap_or_else(|_| Gesture::ALL.iter().map(|&g| (g, false)).collect());
-    let gesture_bindings = ctrl
-        .get_gesture_binding_map()
+    let gesture_bindings = read!(get_gesture_binding_map)
         .map(|arr| arr.to_vec())
         .unwrap_or_else(|_| {
             Gesture::ALL
@@ -165,18 +182,17 @@ pub fn capture_snapshot<T: UvcControlTransport>(
                 .map(|&g| (g, GestureFunction::None))
                 .collect()
         });
-    let forbidden_areas = ctrl.get_track_forbidden_areas().unwrap_or_default();
-    let extend_functions = ctrl
-        .get_extend_function_status()
+    let forbidden_areas = read!(get_track_forbidden_areas).unwrap_or_default();
+    let extend_functions = read!(get_extend_function_status)
         .unwrap_or_else(|_| ExtendFunction::ALL.iter().map(|&f| (f, false)).collect());
-    let audio_mode = ctrl.get_audio_capture_mode().unwrap_or_default();
-    let audio_denoise = ctrl.get_audio_noise_reduction().unwrap_or(false);
-    let filter_mode = ctrl.get_filter().unwrap_or_default();
-    let privacy_mode = ctrl.get_privacy_mode().map(|(_, en)| en).unwrap_or(false);
-    let horizontal_correction = ctrl.get_horizontal_correction().unwrap_or(false);
-    let preset_flags = ctrl.get_preset_flags().unwrap_or_default();
+    let audio_mode = read!(get_audio_capture_mode).unwrap_or_default();
+    let audio_denoise = read!(get_audio_noise_reduction).unwrap_or(false);
+    let filter_mode = read!(get_filter).unwrap_or_default();
+    let privacy_mode = read!(get_privacy_mode).map(|(_, en)| en).unwrap_or(false);
+    let horizontal_correction = read!(get_horizontal_correction).unwrap_or(false);
+    let preset_flags = read!(get_preset_flags).unwrap_or_default();
 
-    CameraStateSnapshot {
+    Some(CameraStateSnapshot {
         model,
         capabilities,
         device_info,
@@ -214,14 +230,14 @@ pub fn capture_snapshot<T: UvcControlTransport>(
         privacy_mode,
         horizontal_correction,
         preset_flags,
-    }
+    })
 }
 
 // ============================================================================
 // Request Payloads
 // ============================================================================
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PtzRequest {
     pub pan_arcsec: Option<i32>,
@@ -409,6 +425,14 @@ pub fn apply_mode<T: UvcControlTransport>(
     ctrl: &Insta360CameraController<T>,
     req: &ModeRequest,
 ) -> Result<(), TransportError> {
+    apply_mode_with_wait(ctrl, req, std::thread::sleep)
+}
+
+fn apply_mode_with_wait<T: UvcControlTransport>(
+    ctrl: &Insta360CameraController<T>,
+    req: &ModeRequest,
+    wait: impl FnMut(std::time::Duration),
+) -> Result<(), TransportError> {
     let (_, mut aux) = ctrl.get_video_mode().unwrap_or_default();
     if let Some(p) = req.pitch {
         aux.pitch = p;
@@ -417,7 +441,7 @@ pub fn apply_mode<T: UvcControlTransport>(
         validate_zoom(z)?;
         aux.zoom = z;
     }
-    ctrl.set_video_mode(req.mode, &aux)
+    ctrl.set_video_mode_with_wait(req.mode, &aux, wait)
 }
 
 pub fn apply_preset<T: UvcControlTransport>(
@@ -564,6 +588,7 @@ async fn index_handler() -> Html<&'static str> {
 #[derive(Debug)]
 pub enum CommandError {
     InvalidRequest(&'static str),
+    Released,
     Transport(TransportError),
 }
 
@@ -579,6 +604,7 @@ impl CommandError {
             Self::InvalidRequest(_) | Self::Transport(TransportError::InvalidArgument(_)) => {
                 StatusCode::BAD_REQUEST
             }
+            Self::Released => StatusCode::CONFLICT,
             Self::Transport(TransportError::DeviceNotFound) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Transport(TransportError::MissingUnit(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Transport(_) => StatusCode::BAD_GATEWAY,
@@ -589,6 +615,9 @@ impl CommandError {
 impl std::fmt::Display for CommandError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Released => {
+                formatter.write_str("The gimbal was released before the move started.")
+            }
             Self::InvalidRequest(message) => formatter.write_str(message),
             Self::Transport(error) => std::fmt::Display::fmt(error, formatter),
         }
@@ -608,19 +637,7 @@ enum CommandReply {
     },
 }
 
-fn run_command(state: &AppState, cmd: WsClientMessage) -> (StatusCode, Json<CommandReply>) {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    let result = match cmd {
-        WsClientMessage::GetState => Ok(()),
-        WsClientMessage::Ptz(req) => apply_ptz(&ctrl, &req).map_err(CommandError::from),
-        WsClientMessage::Mode(req) => apply_mode(&ctrl, &req).map_err(CommandError::from),
-        WsClientMessage::Preset(req) => apply_preset(&ctrl, &req),
-        WsClientMessage::Image(req) => apply_image(&ctrl, &req).map_err(CommandError::from),
-        WsClientMessage::Tracking(req) => apply_tracking(&ctrl, &req).map_err(CommandError::from),
-        WsClientMessage::Audio(req) => apply_audio(&ctrl, &req).map_err(CommandError::from),
-        WsClientMessage::System(req) => apply_system(&ctrl, &req).map_err(CommandError::from),
-    };
-    let snapshot = capture_snapshot(&ctrl);
+fn command_reply(result: Result<(), CommandError>, snapshot: CameraStateSnapshot) -> Reply {
     match result {
         Ok(()) => (StatusCode::OK, Json(CommandReply::Snapshot(snapshot))),
         Err(error) => {
@@ -637,18 +654,17 @@ fn run_command(state: &AppState, cmd: WsClientMessage) -> (StatusCode, Json<Comm
     }
 }
 
-async fn get_cameras_handler(State(state): State<AppState>) -> Json<CamerasResponse> {
-    let (active, simulated) = {
-        let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-        (
-            ctrl.camera_info().clone(),
-            matches!(ctrl.transport(), ServerTransport::Mock(_)),
-        )
-    };
+async fn get_cameras_handler(State(camera): State<Camera>) -> Json<CamerasResponse> {
+    let active = camera.active.as_ref().clone();
+    let simulated = camera.simulated;
     let mut connected = if simulated {
         Vec::new()
     } else {
-        list_connected_cameras().unwrap_or_default()
+        tokio::task::spawn_blocking(list_connected_cameras)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
     };
     if connected.is_empty() {
         connected.push(active.clone());
@@ -656,174 +672,127 @@ async fn get_cameras_handler(State(state): State<AppState>) -> Json<CamerasRespo
     Json(CamerasResponse { active, connected })
 }
 
-async fn get_state_handler(State(state): State<AppState>) -> Json<CameraStateSnapshot> {
-    let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-    Json(capture_snapshot(&ctrl))
-}
-
-// A relative move continues on the camera until a stop arrives. Serialize
-// changes of ownership with movement so an old socket cannot stop a new one.
-#[derive(Default)]
-struct MotionOwner(Mutex<Option<Arc<()>>>);
-
-impl MotionOwner {
-    fn command(
-        &self,
-        state: &AppState,
-        req: PtzRequest,
-        client: Option<&Arc<()>>,
-    ) -> (StatusCode, Json<CommandReply>) {
-        let moving = req
-            .relative_motion()
-            .map(|(ps, pd, ts, td)| (ps != 0 && pd != 0) || (ts != 0 && td != 0));
-        if moving.is_none() && !req.stop {
-            return run_command(state, WsClientMessage::Ptz(req));
-        }
-        let mut owner = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let reply = run_command(state, WsClientMessage::Ptz(req));
-        if reply.0.is_success() {
-            *owner = if moving == Some(true) {
-                client.cloned()
-            } else {
-                None
-            };
-        } else if reply.0 != StatusCode::BAD_REQUEST && moving == Some(true) {
-            // A timed-out write or a later failure may leave the motor running.
-            Self::stop(state);
-        }
-        reply
-    }
-
-    fn disconnect(&self, state: &AppState, client: &Arc<()>) {
-        let mut owner = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if owner
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, client))
-        {
-            *owner = None;
-            Self::stop(state);
-        }
-    }
-
-    fn stop(state: &AppState) {
-        let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Err(error) = ctrl.stop_pantilt_relative() {
-            tracing::warn!("Failed to stop remote gimbal movement: {error}");
-        }
-    }
+async fn get_state_handler(State(camera): State<Camera>) -> Result<Reply, StatusCode> {
+    camera.run(WsClientMessage::GetState).await
 }
 
 async fn ptz_handler(
-    State(state): State<AppState>,
-    Extension(motion): Extension<Arc<MotionOwner>>,
+    State(camera): State<Camera>,
     Json(req): Json<PtzRequest>,
-) -> (StatusCode, Json<CommandReply>) {
-    motion.command(&state, req, None)
+) -> Result<Reply, StatusCode> {
+    camera.run(WsClientMessage::Ptz(req)).await
 }
 
 async fn mode_handler(
-    State(state): State<AppState>,
+    State(camera): State<Camera>,
     Json(req): Json<ModeRequest>,
-) -> (StatusCode, Json<CommandReply>) {
-    run_command(&state, WsClientMessage::Mode(req))
+) -> Result<Reply, StatusCode> {
+    camera.run(WsClientMessage::Mode(req)).await
 }
 
 async fn preset_handler(
-    State(state): State<AppState>,
+    State(camera): State<Camera>,
     Json(req): Json<PresetRequest>,
-) -> (StatusCode, Json<CommandReply>) {
-    run_command(&state, WsClientMessage::Preset(req))
+) -> Result<Reply, StatusCode> {
+    camera.run(WsClientMessage::Preset(req)).await
 }
 
 async fn image_handler(
-    State(state): State<AppState>,
+    State(camera): State<Camera>,
     Json(req): Json<ImageRequest>,
-) -> (StatusCode, Json<CommandReply>) {
-    run_command(&state, WsClientMessage::Image(req))
+) -> Result<Reply, StatusCode> {
+    camera.run(WsClientMessage::Image(req)).await
 }
 
 async fn tracking_handler(
-    State(state): State<AppState>,
+    State(camera): State<Camera>,
     Json(req): Json<TrackingRequest>,
-) -> (StatusCode, Json<CommandReply>) {
-    run_command(&state, WsClientMessage::Tracking(req))
+) -> Result<Reply, StatusCode> {
+    camera.run(WsClientMessage::Tracking(req)).await
 }
 
 async fn audio_handler(
-    State(state): State<AppState>,
+    State(camera): State<Camera>,
     Json(req): Json<AudioRequest>,
-) -> (StatusCode, Json<CommandReply>) {
-    run_command(&state, WsClientMessage::Audio(req))
+) -> Result<Reply, StatusCode> {
+    camera.run(WsClientMessage::Audio(req)).await
 }
 
 async fn system_handler(
-    State(state): State<AppState>,
+    State(camera): State<Camera>,
     Json(req): Json<SystemRequest>,
-) -> (StatusCode, Json<CommandReply>) {
-    run_command(&state, WsClientMessage::System(req))
+) -> Result<Reply, StatusCode> {
+    camera.run(WsClientMessage::System(req)).await
 }
 
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-    Extension(motion): Extension<Arc<MotionOwner>>,
-) -> Response {
-    ws.on_upgrade(move |socket| handle_ws_socket(socket, state, motion))
+async fn ws_handler(ws: WebSocketUpgrade, State(camera): State<Camera>) -> Response {
+    ws.on_upgrade(move |socket| handle_ws_socket(socket, camera))
 }
 
-async fn handle_ws_socket(mut socket: WebSocket, state: AppState, motion: Arc<MotionOwner>) {
-    // 1. Send initial state snapshot upon connection
-    let initial_snapshot = {
-        let ctrl = state.lock().unwrap_or_else(|p| p.into_inner());
-        capture_snapshot(&ctrl)
+async fn handle_ws_socket(socket: WebSocket, camera: Camera) {
+    use futures_util::{SinkExt, StreamExt};
+    // Keep reading releases while the camera is busy or a previous reply is
+    // blocked on the network. A slow consumer cannot accumulate unlimited work.
+    let (mut sink, mut stream) = socket.split();
+    let client = camera.client();
+    let (out, mut replies) = tokio::sync::mpsc::channel(32);
+    let read = async {
+        let mut command = WsClientMessage::GetState;
+        loop {
+            let Ok(slot) = out.try_reserve() else {
+                // A disconnect cancels outstanding moves and stops this owner.
+                return;
+            };
+            let Ok(reply) = camera.submit(command, Some(&client)) else {
+                return;
+            };
+            slot.send(reply);
+            command = loop {
+                let Some(Ok(message)) = stream.next().await else {
+                    return;
+                };
+                let bytes = match &message {
+                    Message::Text(t) => t.as_bytes(),
+                    Message::Binary(b) => b.as_ref(),
+                    Message::Close(_) => return,
+                    _ => continue,
+                };
+                match serde_json::from_slice(bytes) {
+                    Ok(cmd) => break cmd,
+                    Err(error) => tracing::warn!("Failed to deserialize WsClientMessage: {error}"),
+                }
+            };
+        }
     };
-    if let Ok(json_str) = serde_json::to_string(&initial_snapshot) {
-        if socket.send(Message::Text(json_str.into())).await.is_err() {
-            return;
-        }
-    }
-
-    // 2. Process incoming client commands and reply with updated state snapshot
-    let client = Arc::new(());
-    while let Some(msg_res) = socket.recv().await {
-        let msg = match msg_res {
-            Ok(m) => m,
-            Err(_) => break,
-        };
-
-        let text = match msg {
-            Message::Text(t) => t,
-            Message::Binary(b) => match String::from_utf8(b.to_vec()) {
-                Ok(s) => s.into(),
-                Err(_) => continue,
-            },
-            Message::Close(_) => break,
-            _ => continue,
-        };
-
-        let cmd: WsClientMessage = match serde_json::from_str(&text) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("Failed to deserialize WsClientMessage: {}", e);
-                continue;
-            }
-        };
-
-        let (_, Json(reply)) = match cmd {
-            WsClientMessage::Ptz(req) => motion.command(&state, req, Some(&client)),
-            other => run_command(&state, other),
-        };
-        if let Ok(json_str) = serde_json::to_string(&reply) {
-            if socket.send(Message::Text(json_str.into())).await.is_err() {
-                break;
+    let write = async {
+        while let Some(reply) = replies.recv().await {
+            let Ok((_, Json(reply))) = reply.await else {
+                return;
+            };
+            let Ok(json) = serde_json::to_string(&reply) else {
+                return;
+            };
+            if sink.send(Message::Text(json.into())).await.is_err() {
+                return;
             }
         }
+    };
+    tokio::select! {
+        _ = read => {},
+        _ = write => {},
     }
-    motion.disconnect(&state, &client);
 }
 
 /// Builds the complete Axum router configured with state, CORS, REST, WebSocket, and Web UI.
 pub fn build_router(state: AppState) -> axum::Router {
+    let simulated = matches!(
+        state.lock().unwrap_or_else(|p| p.into_inner()).transport(),
+        ServerTransport::Mock(_)
+    );
+    router(Camera::new(state, simulated))
+}
+
+fn router(camera: Camera) -> axum::Router {
     let cors = CorsLayer::permissive();
 
     Router::new()
@@ -838,9 +807,8 @@ pub fn build_router(state: AppState) -> axum::Router {
         .route("/api/audio", post(audio_handler))
         .route("/api/system", post(system_handler))
         .route("/ws", get(ws_handler))
-        .layer(Extension(Arc::new(MotionOwner::default())))
         .layer(cors)
-        .with_state(state)
+        .with_state(camera)
 }
 
 // ============================================================================
@@ -848,3 +816,6 @@ pub fn build_router(state: AppState) -> axum::Router {
 // ============================================================================
 
 const INDEX_HTML: &str = include_str!("remote.html");
+
+#[cfg(test)]
+mod safety_tests;

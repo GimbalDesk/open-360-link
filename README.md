@@ -24,11 +24,23 @@ On **Windows and Linux**, live preview requires [FFmpeg 5.1 or later](docs/devel
 
 ## Getting started
 
-1. Connect the Link by USB. If you plugged it in after launch, click **Refresh cameras**. Choose your camera from the list on the right.
+1. Connect the Link by USB. The app detects it automatically. If you have several cameras, choose one from the list on the right. Click **Refresh cameras** if a camera is missing.
 2. Select **Manual** below the preview. On motorized models, drag the preview to aim. Scroll over it to zoom. Use the format picker to change resolution, aspect ratio, or frame rate.
-3. Before a call, click **Pause** next to the format picker to free the video stream. You can still use the camera controls. After the call, click **Resume preview**.
+3. If your meeting app needs the camera to itself, click **Pause** next to the format picker to release the video stream. You can still use the camera controls. After the call, click **Resume preview**.
 
-If the preview says the camera is busy, stop video in the other app and click **Retry preview**.
+The app remembers the format for each camera it can identify. After an upgrade, the first identified camera inherits your previous settings. Other cameras start at 1080p30 with locking off. If the app can't identify a camera, your changes last for that session.
+
+On macOS, the preview follows format changes made by another app. When live video differs from your selection, the picker shows the live format. Click **Restore** to try your saved format again if the camera lists it as supported. A change in resolution or frame rate ends and saves an active recording.
+
+On macOS, select a format and click the padlock beside the format picker to keep a meeting app from rotating the Link. The padlock stays closed while the camera switches formats and dims if the switch takes longer than half a second. Hover over the padlock or format picker to confirm **Format locked**. You can still pan, tilt and zoom. To move the padlock into the format menu, open **Settings → General → Preview toolbar** and uncheck **Show format lock button**. This keeps your lock setting.
+
+The format lock is available on macOS only. It lasts while preview runs, including in compact mode. Turning it off, pausing, switching cameras, losing the stream or quitting releases it. The app remembers your choice per camera and tries again when preview starts. If another app holds the lock, Open 360 Link keeps showing the shared feed and retries briefly. **Lock unavailable** means other apps can still change the format. Turn the lock off if another app has trouble opening the camera.
+
+On the original Link, returning to the previous orientation in **Manual** restores pan, tilt and zoom if rotation reset them. Moving the camera, recalling a position, enabling tracking or pausing preview cancels the restore. The original Link supports native 4K in landscape only. Its padded portrait formats appear under **9:16** with their exact pixel dimensions.
+
+If the camera is briefly busy or live video stops, Open 360 Link retries automatically. If the camera remains busy, stop video in the other app and click **Retry preview**. After a USB disconnect, the app reconnects when it recognizes the same camera. A paused preview stays paused. If the app can't tell which camera returned, choose one from the list.
+
+Open **Settings → Camera logs** to check the incoming frame rate, automatic retries and frames skipped by the preview. On macOS you can also check whether the format lock is active. Viewing these details leaves the camera running.
 
 On supported cameras, the buttons below the preview also let you follow a person with **Tracking**, keep them in frame with **Auto frame**, show a whiteboard, or switch to **Desk view** or **Overhead** for a tabletop shot.
 

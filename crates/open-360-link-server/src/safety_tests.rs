@@ -243,3 +243,35 @@ async fn remote_retries_a_failed_release_before_reading_camera_state() {
         assert_eq!(events.try_recv().unwrap(), Transfer::Read);
     }
 }
+
+#[tokio::test]
+async fn cancelled_http_handlers_discard_queued_moves_but_keep_releases() {
+    for (command, expected) in [
+        (r#"{"pan_speed":7,"pan_dir":1}"#, vec![]),
+        (r#"{"stop":true}"#, vec![vec![0, 1, 0, 1]]),
+    ] {
+        let (release, resume) = std::sync::mpsc::channel();
+        let (app, mut events) = remote(false, Some(resume));
+        let state = || {
+            app.clone()
+                .oneshot(Request::get("/api/state").body(Body::empty()).unwrap())
+        };
+        let first = state();
+        tokio::pin!(first);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        while events.recv().await.unwrap() != Transfer::Blocked {}
+        let mut queued = Box::pin(app.clone().oneshot(ptz(command)));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        drop(queued);
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap().status(), StatusCode::OK);
+        assert_eq!(state().await.unwrap().status(), StatusCode::OK);
+        let mut writes = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let Transfer::Move(data) = event {
+                writes.push(data);
+            }
+        }
+        assert_eq!(writes, expected);
+    }
+}

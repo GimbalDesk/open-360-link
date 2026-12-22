@@ -42,9 +42,15 @@ struct Request {
 
 impl Request {
     fn disconnected(&self) -> bool {
-        self.client
-            .as_ref()
-            .is_some_and(|id| id.strong_count() == 0)
+        match &self.client {
+            Some(id) => id.strong_count() == 0,
+            // A dropped HTTP handler has no socket owner to stop its movement.
+            // Still deliver releases, even when nobody will read their replies.
+            None => {
+                self.reply.is_closed()
+                    && matches!(&self.command, WsClientMessage::Ptz(req) if req.moving() == Some(true))
+            }
+        }
     }
 }
 

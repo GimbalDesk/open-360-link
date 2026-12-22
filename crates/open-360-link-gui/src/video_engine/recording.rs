@@ -46,6 +46,8 @@ fn write_video(
     let scaled =
         |at: Instant| at.saturating_duration_since(started_at).as_nanos() * u128::from(mode.fps);
     let mut slot = 0;
+    // The writer owns the conversion buffer. RGB capture never needs to allocate it.
+    let mut scratch = Vec::new();
     for frame in frames {
         if frame.mode != mode {
             break;
@@ -56,9 +58,9 @@ fn write_video(
         }
         if next > slot {
             // Hold the most recent image across dropped frames instead of shortening the clip.
-            let rgb = current.pixels.rgb();
+            let rgb = current.pixels.rgb(&mut scratch);
             for _ in slot..next {
-                stdin.write_all(rgb.as_ref())?;
+                stdin.write_all(rgb)?;
             }
             slot = next;
         }
@@ -68,9 +70,9 @@ fn write_video(
         .lock()
         .unwrap()
         .map_or(0, |at| scaled(at).div_ceil(NANOS_PER_SECOND));
-    let rgb = current.pixels.rgb();
+    let rgb = current.pixels.rgb(&mut scratch);
     for _ in slot..end.max(slot + 1) {
-        stdin.write_all(rgb.as_ref())?;
+        stdin.write_all(rgb)?;
     }
     stdin.flush()
 }

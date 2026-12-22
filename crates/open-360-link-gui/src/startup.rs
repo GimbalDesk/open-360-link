@@ -696,7 +696,7 @@ mod tests {
             app.state.recording_dir = directory.path().join("recordings");
             app.state.recording_microphone = true;
             app.video_engine
-                .recording_fixture_frame(100, Duration::ZERO);
+                .recording_fixture_frame([200, 60, 30], Duration::ZERO);
             assert_eq!(app.video_engine.microphone_status(), MicrophoneStatus::Off);
             app.toggle_recording(&ctx);
             assert!(app.state.preparing_recording);
@@ -723,7 +723,7 @@ mod tests {
             assert!(app.video_engine.is_recording());
             // A capture stall must keep the original duration and audio timeline.
             app.video_engine
-                .recording_fixture_frame(120, Duration::from_millis(200));
+                .recording_fixture_frame([30, 60, 200], Duration::from_millis(200));
             app.state.ui_mode = crate::state::UiMode::Toolbar;
             let mut toolbar = |events| {
                 let input = RawInput {
@@ -799,6 +799,28 @@ mod tests {
                 .parse::<u32>()
                 .unwrap();
             assert!(video_frames >= 7, "{metadata}");
+            // Hold red through the capture gap, then switch to blue on the final write.
+            let video = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(["-frames:v", "7", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+                .output()
+                .unwrap();
+            assert!(
+                video.status.success(),
+                "{}",
+                String::from_utf8_lossy(&video.stderr)
+            );
+            let frames = video.stdout.chunks_exact(128 * 128 * 3);
+            assert_eq!(frames.len(), 7);
+            for (index, frame) in frames.enumerate() {
+                let expected = if index < 6 { [200, 60, 30] } else { [30, 60, 200] };
+                assert!(
+                    frame[..3].iter().zip(expected).all(|(&v, e)| v.abs_diff(e) < 15),
+                    "frame {index} starts with {:?}",
+                    &frame[..3]
+                );
+            }
             assert_eq!(
                 metadata.lines().any(|line| line == "codec_name=aac"),
                 !denied
@@ -837,7 +859,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _, _) = connected_fixture();
         app.state.recording_dir = directory.path().to_owned();
-        app.video_engine.recording_fixture_frame(100, Duration::ZERO);
+        app.video_engine.recording_fixture_frame([100; 3], Duration::ZERO);
         // The test runner accepts no FFmpeg options, so every encode fails on every platform.
         app.video_engine.set_recording_ffmpeg(|| {
             std::process::Command::new(std::env::current_exe().unwrap())

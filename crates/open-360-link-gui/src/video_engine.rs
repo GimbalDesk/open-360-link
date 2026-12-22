@@ -3,7 +3,6 @@ use crate::formats::FormatCatalog;
 use crate::state::{CameraAppState, FilterMode, MicrophoneSource};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use open_360_link_protocol::DiscoveredCamera;
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -369,17 +368,17 @@ impl Pixels {
         })
     }
 
-    fn rgb(&self) -> Cow<'_, [u8]> {
+    fn rgb<'a>(&'a self, _scratch: &'a mut Vec<u8>) -> &'a [u8] {
         match self {
             #[cfg(any(test, not(target_os = "macos")))]
-            Self::Rgb(rgb) => Cow::Borrowed(rgb),
+            Self::Rgb(rgb) => rgb,
             #[cfg(target_os = "macos")]
             Self::Bgra(bgra) => {
-                let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
-                for p in bgra.chunks_exact(4) {
-                    rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+                _scratch.resize(bgra.len() / 4 * 3, 0);
+                for (src, dst) in bgra.chunks_exact(4).zip(_scratch.chunks_exact_mut(3)) {
+                    dst.copy_from_slice(&[src[2], src[1], src[0]]);
                 }
-                Cow::Owned(rgb)
+                _scratch
             }
         }
     }
@@ -501,7 +500,7 @@ impl VideoPreviewEngine {
     }
 
     #[cfg(test)]
-    pub(super) fn recording_fixture_frame(&self, intensity: u8, elapsed: Duration) {
+    pub(super) fn recording_fixture_frame(&self, [r, g, b]: [u8; 3], elapsed: Duration) {
         let at = self
             .recording
             .as_ref()
@@ -512,7 +511,10 @@ impl VideoPreviewEngine {
                 height: 128,
                 fps: 30,
             },
-            Pixels::Rgb(vec![intensity; 128 * 128 * 3]),
+            #[cfg(target_os = "macos")]
+            Pixels::Bgra([b, g, r, 255].repeat(128 * 128)),
+            #[cfg(not(target_os = "macos"))]
+            Pixels::Rgb([r, g, b].repeat(128 * 128)),
             at,
         );
     }

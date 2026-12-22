@@ -161,7 +161,12 @@ impl Insta360App {
 
     pub(crate) fn discover_camera(&mut self, ctx: &Context, preferred: Option<DiscoveredCamera>) {
         self.discover_with(ctx, preferred, move |job, target, preferred, reusable| {
-            let connections = list_camera_connections().map_err(|error| error.to_string())?;
+            let reconnect = target.is_some();
+            let connections = job
+                .probe(reconnect, list_camera_connections, |devices| {
+                    devices.as_ref().is_ok_and(|list| !list.is_empty())
+                })?
+                .map_err(|error| error.to_string())?;
             let (cameras, devices): (Vec<_>, Vec<_>) = connections.into_iter().unzip();
             let keys = devices.iter().map(serial_key).collect();
             let inventory = Inventory { cameras, keys };
@@ -178,7 +183,14 @@ impl Insta360App {
                 selected.key,
             ));
             let camera = selected.cameras[selected.index].clone();
-            discover(job, selected.cameras, camera, selected.transport)
+            discover(
+                job,
+                selected.cameras,
+                camera,
+                selected.transport,
+                reconnect,
+                VideoPreviewEngine::discover_capture_devices,
+            )
         });
     }
 }
@@ -235,17 +247,22 @@ impl Inventory {
                 None
             };
             if self.keys[i].is_none() {
-                transport = transport.or_else(|| open(camera));
-                if let Some(device) = &transport {
-                    let ctrl = Insta360CameraController::new(InitialRead {
-                        device,
-                        job,
-                        received: AtomicBool::new(false),
-                    });
-                    self.keys[i] = ctrl.get_device_info().ok().and_then(|info| {
+                self.keys[i] = job.probe(
+                    target.is_some(),
+                    || {
+                        if transport.is_none() {
+                            transport = open(camera);
+                        }
+                        let ctrl = Insta360CameraController::new(InitialRead {
+                            device: transport.as_ref()?,
+                            job,
+                            received: AtomicBool::new(false),
+                        });
+                        let info = ctrl.get_device_info().ok()?;
                         crate::presets::camera_storage_key(&ctrl, &info.serial_number)
-                    });
-                }
+                    },
+                    Option::is_some,
+                )?;
             }
             if let Some(Target::Serial { key, .. }) = &target {
                 if self.keys[i].as_ref() != Some(key) {
@@ -346,6 +363,49 @@ mod tests {
         }
         let frame = paint(&mut app, &ctx, None);
         assert!(has_text(&frame, &format!("Use {}", other.name)));
+    }
+
+    #[test]
+    fn reconnect_waits_for_firmware_identity_and_the_video_interface() {
+        let ctx = Context::default();
+        let (mut app, camera, devices) = connected_fixture();
+        let info = camera.camera_info().clone();
+        app.state.preview_open = false;
+        app.startup.usb.key = Some(info.unique_id.clone());
+        app.usb_disconnected();
+        let inventory = Inventory {
+            cameras: vec![info.clone()],
+            keys: vec![None],
+        };
+        app.discover_with(&ctx, None, move |job, target, preferred, old| {
+            let ready = std::cell::Cell::new(false);
+            let Some(selected) = inventory.select(job, target, preferred, old, |_| {
+                ready
+                    .replace(true)
+                    .then(|| GuiTransport::Mock(camera.clone()))
+            })?
+            else {
+                return Ok(None);
+            };
+            let selected_camera = selected.cameras[selected.index].clone();
+            let mut scans = [vec![], devices].into_iter();
+            discover(
+                job,
+                selected.cameras,
+                selected_camera,
+                selected.transport,
+                true,
+                || Ok(scans.next().expect("stop once the device is ready")),
+            )
+        });
+        wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+        app.poll_discovery(&ctx);
+        assert!(app.has_camera_controls());
+        assert!(app
+            .video_engine
+            .capture_device_for(&info, &app.connected_cameras)
+            .is_some());
+        assert!(app.video_engine.active_capture_device().is_none());
     }
 
     #[test]

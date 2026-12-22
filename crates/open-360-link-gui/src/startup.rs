@@ -61,6 +61,29 @@ impl Reporter {
         Ok(())
     }
 
+    // A USB arrival can precede the firmware, control interface and UVC node.
+    // Retry only on the discovery worker, within its existing cancellation deadline.
+    fn probe<T>(
+        &self,
+        reconnect: bool,
+        mut read: impl FnMut() -> T,
+        ready: impl Fn(&T) -> bool,
+    ) -> Result<T, String> {
+        self.check()?;
+        let mut result = read();
+        for delay in [150, 350, 750].map(Duration::from_millis) {
+            self.check()?;
+            if !reconnect || ready(&result) || Instant::now() + delay >= self.deadline {
+                break;
+            }
+            std::thread::sleep(delay);
+            self.check()?;
+            result = read();
+        }
+        self.check()?;
+        Ok(result)
+    }
+
     fn send(&self, event: Event) {
         if self.events.send(event).is_ok() {
             self.ctx.request_repaint();
@@ -113,10 +136,14 @@ fn discover(
     cameras: Vec<DiscoveredCamera>,
     selected: DiscoveredCamera,
     reusable: Option<GuiTransport>,
+    reconnect: bool,
+    video_devices: impl FnMut() -> Result<Vec<CaptureDevice>, String>,
 ) -> Result<Option<Session>, String> {
-    job.check()?;
-    let video = VideoPreviewEngine::discover_capture_devices();
-    job.check()?;
+    let video = job.probe(reconnect, video_devices, |video| {
+        video.as_ref().is_ok_and(|devices| {
+            CaptureDevice::for_camera(devices, &selected, &cameras).is_some()
+        })
+    })?;
     job.send(Event::Devices(cameras, selected.clone(), video));
     let transport = match reusable {
         Some(transport) if transport.camera_info().unique_id == selected.unique_id => transport,

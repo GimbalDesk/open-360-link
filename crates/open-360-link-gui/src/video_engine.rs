@@ -301,7 +301,7 @@ impl CaptureDevice {
             })
     }
 
-    fn for_camera<'a>(
+    pub(super) fn for_camera<'a>(
         devices: &'a [Self],
         selected: &DiscoveredCamera,
         connected: &[DiscoveredCamera],

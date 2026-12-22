@@ -180,6 +180,9 @@ pub struct CameraAppState {
     pub pending_ptz_restore: Option<(Instant, i32, i32)>,
     pub ready_auto_track: bool,
     pub last_track_poll: Option<Instant>,
+    pub(crate) activate_tracking_at: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) camera_reads: crate::camera_sync::CameraReads,
     pub last_hw_sync: Option<Instant>,
     pub last_saved_settings: Option<PersistedAppSettings>,
 }
@@ -446,6 +449,9 @@ impl Default for CameraAppState {
             pending_ptz_restore: None,
             ready_auto_track: false,
             last_track_poll: None,
+            activate_tracking_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            camera_reads: Default::default(),
             last_hw_sync: None,
             last_saved_settings: None,
         }
@@ -462,11 +468,18 @@ impl CameraAppState {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
     }
 
+    pub(crate) fn cancel_camera_reads(&mut self) {
+        self.activate_tracking_at = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.camera_reads.cancel();
+    }
+
     pub fn cancel_framing_restore(&mut self) {
         self.ptz_presets.cancel_recall();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.rotation = Default::default();
+            self.camera_reads.cancel();
         }
     }
 

@@ -129,9 +129,9 @@ fn discover(
     job.send(Event::Devices(cameras, selected.clone(), video));
     let transport = match reusable {
         Some(transport) if transport.camera_info().unique_id == selected.unique_id => transport,
-        _ => GuiTransport::Usb(
+        _ => GuiTransport::Usb(Arc::new(
             NusbTransport::open_by_info(selected).map_err(|error| error.to_string())?,
-        ),
+        )),
     };
     job.check()?;
     read_session(transport, job).map(Some)

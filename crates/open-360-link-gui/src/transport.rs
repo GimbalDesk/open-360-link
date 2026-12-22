@@ -1,16 +1,16 @@
 use open_360_link_protocol::{
-    CameraModel, DiscoveredCamera, MockCameraTransport, TransportError,
-    UvcControlTransport, UvcRequest,
+    CameraModel, DiscoveredCamera, MockCameraTransport, TransportError, UvcControlTransport,
+    UvcRequest,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-use open_360_link_protocol::NusbTransport;
+use std::sync::Arc;
 
 /// Unified GUI transport wrapper allowing runtime switching between physical USB cameras
 /// (`NusbTransport`) and stateful in-memory camera simulators (`MockCameraTransport`).
 pub enum GuiTransport {
     #[cfg(not(target_arch = "wasm32"))]
-    Usb(NusbTransport),
+    Usb(Arc<dyn UvcControlTransport>),
     Mock(MockCameraTransport),
 }
 

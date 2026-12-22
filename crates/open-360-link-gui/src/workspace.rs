@@ -524,6 +524,7 @@ impl Insta360App {
             self.auto_select_insta360_video_feed();
         } else {
             self.state.preparing_recording = false;
+            self.state.cancel_camera_reads();
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.state.rotation = Default::default();

@@ -77,11 +77,15 @@ impl Insta360App {
         Some(portrait)
     }
 
-    pub(super) fn sync_rotation(&mut self, now: Instant, portrait: bool, pan: i32, tilt: i32) {
+    pub(super) fn sync_rotation(
+        &mut self,
+        now: Instant,
+        portrait: bool,
+        pan: i32,
+        tilt: i32,
+        zoom: u16,
+    ) {
         use RotationRestore::*;
-        let Ok(zoom @ 100..=400) = self.controller.get_zoom() else {
-            return;
-        };
         self.state.zoom_x = f32::from(zoom) / 100.;
         let current = Shot {
             portrait,
@@ -154,7 +158,7 @@ mod tests {
         // the last landscape frame. Several hardware polls see that zero.
         app.controller.set_pantilt_absolute(-39600, 0).unwrap();
         for ms in [1000, 1500] {
-            app.sync_camera_position(start + Duration::from_millis(ms));
+            app.poll_camera(&egui::Context::default(), start + Duration::from_millis(ms));
         }
         frame(&mut app, start, 2000, true);
         (app, camera)
@@ -164,7 +168,7 @@ mod tests {
         let now = start + Duration::from_millis(ms);
         let (w, h) = if portrait { (8, 16) } else { (16, 8) };
         app.video_engine.publish_fixture_frame_at(w, h, 30, now);
-        app.sync_camera_position(now);
+        app.poll_camera(&egui::Context::default(), now);
     }
 
     #[test]
@@ -215,7 +219,10 @@ mod tests {
                     .unwrap(),
                 "pause" => {
                     app.state.preview_open = false;
-                    app.sync_camera_position(start + Duration::from_millis(5050));
+                    app.poll_camera(
+                        &egui::Context::default(),
+                        start + Duration::from_millis(5050),
+                    );
                     app.state.preview_open = true;
                 }
                 _ => app.controller.set_pantilt_absolute(7200, 14400).unwrap(),

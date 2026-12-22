@@ -16,6 +16,9 @@ extern "C" {
         width: i32,
         height: i32,
         fps: i32,
+        recording_width: i32,
+        recording_height: i32,
+        recording_fps: i32,
         ctx: *mut c_void,
         stop: extern "C" fn(*mut c_void) -> bool,
         frame: extern "C" fn(*mut c_void, *const u8, usize, usize, usize, u32),
@@ -106,6 +109,13 @@ pub(super) fn run(
     }
     let uid =
         CString::new(device.input.as_str()).map_err(|e| CaptureFailure::Fatal(e.to_string()))?;
+    let recording = stream
+        .state
+        .lock()
+        .unwrap()
+        .recording
+        .as_ref()
+        .map(|(mode, _)| *mode);
     let mut error = [0i8; 512];
     // The delegate queue drains before link_av_capture returns. All callbacks
     // borrow the Stream for at most the duration of this call.
@@ -115,6 +125,9 @@ pub(super) fn run(
             mode.width as i32,
             mode.height as i32,
             mode.fps as i32,
+            recording.map_or(0, |f| f.width as i32),
+            recording.map_or(0, |f| f.height as i32),
+            recording.map_or(0, |f| f.fps as i32),
             (stream as *const Stream).cast_mut().cast(),
             stop,
             frame,

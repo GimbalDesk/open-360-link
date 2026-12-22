@@ -16,6 +16,7 @@ typedef struct {
     unsigned attempts;
     bool held;
     double retryAt;
+    int recordingWidth, recordingHeight, recordingFPS;
 } FormatLock;
 
 static NSNumber *numberProperty(io_service_t device, CFStringRef name) {
@@ -202,7 +203,6 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
                               AVCaptureVideoDataOutput *output, LinkFrameDelegate *delegate,
                               dispatch_queue_t queue, StopCallback stop, FormatLock *lock) {
     if (stop(delegate->context)) return nil;
-    CMVideoDimensions target = formatSize(format);
     NSError *error = nil;
     BOOL locked = [device lockForConfiguration:&error];
     if (!locked && !contended(error))
@@ -214,8 +214,29 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
     @try {
         // A configuration lock held by another client still permits reading
         // its stream. Never write properties or unlock on the other app's behalf.
-        if (locked) applyFormat(device, format, duration);
-        delegate->size = locked ? target : formatSize(device.activeFormat);
+        // The live feed may have belonged to another client when recording began.
+        // On recovery preserve that exact mode, never a nearest-mode fallback.
+        BOOL recording = lock->recordingFPS > 0;
+        CMVideoDimensions current = formatSize(device.activeFormat);
+        BOOL alreadyRecordingMode = recording && current.width == lock->recordingWidth &&
+            current.height == lock->recordingHeight && nominalFPS(device) == (uint32_t)lock->recordingFPS;
+        if (recording && locked) {
+            if (alreadyRecordingMode) {
+                format = device.activeFormat;
+                duration = device.activeVideoMinFrameDuration;
+            } else {
+                format = bestFormat(device, lock->recordingWidth, lock->recordingHeight,
+                                    lock->recordingFPS, &duration);
+                if (!format || formatSize(format).width != lock->recordingWidth ||
+                    formatSize(format).height != lock->recordingHeight ||
+                    llround(1.0 / CMTimeGetSeconds(duration)) != lock->recordingFPS)
+                    format = nil;
+            }
+        }
+        BOOL configure = locked && format;
+        CMVideoDimensions target = configure ? formatSize(format) : current;
+        if (configure && !alreadyRecordingMode) applyFormat(device, format, duration);
+        delegate->size = target;
         [output setSampleBufferDelegate:delegate queue:queue];
         if (stop(delegate->context)) return nil;
         // Hold the lock through start so macOS doesn't open the original Link in
@@ -224,7 +245,7 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
         if (stop(delegate->context)) return nil;
         if (!session.running) return @"The Link capture session could not start.";
         actual = formatSize(device.activeFormat);
-        corrected = locked && (actual.width != target.width || actual.height != target.height ||
+        corrected = configure && (actual.width != target.width || actual.height != target.height ||
                                CMTimeCompare(device.activeVideoMinFrameDuration, duration) != 0 ||
                                CMTimeCompare(device.activeVideoMaxFrameDuration, duration) != 0);
         if (corrected) {
@@ -238,8 +259,9 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
         fps = nominalFPS(device);
         if (!fps) return @"The Link did not report a usable frame duration.";
         if (lock->requested(delegate->context, false)) {
-            recordAttempt(lock, !locked);
             lock->held = locked && matchesRequest(device, lock);
+            // Defer a conflicting lock request until recording has ended.
+            if (!recording || lock->held) recordAttempt(lock, !locked);
         }
     } @finally {
         if (locked && !lock->held) [device unlockForConfiguration];
@@ -416,18 +438,20 @@ static NSString *capture(NSString *uid, void *context, StopCallback stop, FrameC
     }
     CMTime duration = kCMTimeInvalid;
     AVCaptureDeviceFormat *format = bestFormat(device, lock->width, lock->height, lock->fps, &duration);
-    if (!format) return @"The selected Link does not offer a video format in this orientation.";
+    if (!format && !lock->recordingFPS) return @"The selected Link does not offer a video format in this orientation.";
     return runSession(session, device, format, duration, output, delegate, queue, stop, retryable, lock);
 }
 
-bool link_av_capture(const char *uid, int width, int height, int fps, void *context,
+bool link_av_capture(const char *uid, int width, int height, int fps,
+                     int recordingWidth, int recordingHeight, int recordingFPS, void *context,
                      StopCallback stop, FrameCallback frame, LockRequest requested,
                      LockReport report, char *error, size_t capacity) {
     @autoreleasepool {
         NSString *failure;
         bool retryable = false;
         @try {
-            FormatLock lock = {requested, report, width, height, fps, 0, false, 0};
+            FormatLock lock = {requested, report, width, height, fps, 0, false, 0,
+                               recordingWidth, recordingHeight, recordingFPS};
             failure = capture([NSString stringWithUTF8String:uid], context, stop, frame,
                               &retryable, &lock);
         } @catch (NSException *exception) {

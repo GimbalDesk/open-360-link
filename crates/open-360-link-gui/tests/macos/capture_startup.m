@@ -340,6 +340,7 @@ typedef enum {
     PersistentContention,
     DisabledWhileWaiting,
     RecordingWhileWaiting,
+    ReopenDuringRecording,
 } LockScenario;
 
 static void checkContendedLock(LockScenario scenario) {
@@ -351,7 +352,12 @@ static void checkContendedLock(LockScenario scenario) {
     camera.lockedByOtherClient = YES;
     [camera overrideFormat:portrait];
     __weak TestCapture *weakCamera = camera;
-    camera.whenStarting = ^{ deliverSample(weakCamera, portrait); };
+    camera.whenStarting = ^{
+        if (scenario == ReopenDuringRecording) {
+            assert(weakCamera.activeFormat == portrait && nominalFPS((id)weakCamera) == 25);
+        }
+        deliverSample(weakCamera, portrait);
+    };
 
     Delivered delivered = {0};
     Delivered *live = &delivered;
@@ -364,6 +370,14 @@ static void checkContendedLock(LockScenario scenario) {
     wantLock = scenario != ReleasedAfterToggle;
     recording = reportedLock = stopRequested = false;
     FormatLock lock = {requested, report, 32, 18, 30, 0, false, 0};
+    if (scenario == ReopenDuringRecording) {
+        // The shared portrait feed stalled and the other app released the camera.
+        recording = true;
+        lock.recordingWidth = 18;
+        lock.recordingHeight = 32;
+        lock.recordingFPS = 25;
+        camera.lockedByOtherClient = NO;
+    }
     __block int ticks = 0;
     onTick = ^{
         ++ticks;
@@ -372,15 +386,20 @@ static void checkContendedLock(LockScenario scenario) {
         if (ticks == 1) {
             assert(live->width == 18 && live->fps == 25 && !reportedLock);
             wantLock = scenario != DisabledWhileWaiting;
-            recording = scenario == RecordingWhileWaiting;
+            recording = scenario == RecordingWhileWaiting || scenario == ReopenDuringRecording;
         }
         if (ticks == 4) {
             // No busy loop while the other client is configuring its preview.
             assert(camera.lockAttempts == (scenario == ReleasedAfterToggle ? 2 : 1));
         }
         if (ticks == 12 && scenario != PersistentContention) camera.lockedByOtherClient = NO;
+        if (scenario == ReopenDuringRecording && ticks == 50) {
+            assert(!reportedLock && !camera.formatWrites && live->width == 18 && live->fps == 25);
+            recording = false;
+        }
         if (ticks == 100) {
-            if (scenario == ReleasedAfterStartup || scenario == ReleasedAfterToggle) {
+            if (scenario == ReleasedAfterStartup || scenario == ReleasedAfterToggle ||
+                scenario == ReopenDuringRecording) {
                 assert(reportedLock && live->width == 32 && live->fps == 30);
                 assert(camera.formatWrites == 1);
             } else {
@@ -418,6 +437,7 @@ int main(void) {
         checkContendedLock(PersistentContention);
         checkContendedLock(DisabledWhileWaiting);
         checkContendedLock(RecordingWhileWaiting);
+        checkContendedLock(ReopenDuringRecording);
     }
     return 0;
 }

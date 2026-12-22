@@ -5,7 +5,7 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -24,6 +24,7 @@ struct Link {
     events: mpsc::UnboundedSender<Transfer>,
     fail_move: bool,
     stop_errors: AtomicUsize,
+    zoom: AtomicU16,
     polled: AtomicBool,
     hold_status: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
@@ -34,6 +35,12 @@ impl UvcControlTransport for Link {
     }
 
     fn set_cur(&self, unit: u8, selector: u8, data: &[u8]) -> Result<(), TransportError> {
+        if unit == self.info.unit_ids.input_terminal_id && selector == 0x0b {
+            self.zoom.store(
+                u16::from_le_bytes(data.try_into().unwrap()),
+                Ordering::Relaxed,
+            );
+        }
         if unit == self.info.unit_ids.extension_unit_id && selector == 0x16 {
             let _ = self.events.send(Transfer::Move(data.to_vec()));
             let stop = data == [0, 1, 0, 1];
@@ -57,6 +64,9 @@ impl UvcControlTransport for Link {
         selector: u8,
         len: usize,
     ) -> Result<Vec<u8>, TransportError> {
+        if unit == self.info.unit_ids.input_terminal_id && selector == 0x0b {
+            return Ok(self.zoom.load(Ordering::Relaxed).to_le_bytes().to_vec());
+        }
         if unit == self.info.unit_ids.extension_unit2_id && selector == 0x18 {
             let _ = self.events.send(Transfer::Poll);
             // Supply a tracking target on the next poll so we can also
@@ -103,6 +113,7 @@ fn remote_with_errors(
         events,
         fail_move,
         stop_errors: AtomicUsize::new(stop_errors),
+        zoom: AtomicU16::new(100),
         polled: AtomicBool::new(false),
         hold_status: Mutex::new(hold_status),
     };
@@ -274,4 +285,50 @@ async fn cancelled_http_handlers_discard_queued_moves_but_keep_releases() {
         }
         assert_eq!(writes, expected);
     }
+}
+
+#[tokio::test]
+async fn websocket_release_does_not_roll_back_an_earlier_zoom_reply() {
+    let (release, resume) = std::sync::mpsc::channel();
+    let (app, mut events) = remote(false, Some(resume));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut client, _) = connect_async(&url).await.unwrap();
+    while events.recv().await.unwrap() != Transfer::Blocked {}
+    for command in [
+        json!({"type":"ptz","zoom":250}),
+        json!({"type":"ptz","pan_speed":7,"pan_dir":1}),
+        json!({"type":"ptz","stop":true}),
+    ] {
+        client
+            .send(Message::Text(command.to_string().into()))
+            .await
+            .unwrap();
+    }
+    // Pong proves the server has queued all commands before we unblock the getter.
+    client
+        .send(Message::Ping(Default::default()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        Message::Pong(_)
+    ));
+    release.send(()).unwrap();
+    assert_eq!(
+        events.recv().await.unwrap(),
+        Transfer::Move(vec![0, 1, 0, 1])
+    );
+    for (status, zoom) in [(None, 100), (None, 250), (Some(409), 250), (None, 250)] {
+        let msg = client.next().await.unwrap().unwrap();
+        let reply: Value = serde_json::from_slice(&msg.into_data()).unwrap();
+        assert_eq!(reply["status"].as_u64(), status);
+        assert_eq!(reply.get("state").unwrap_or(&reply)["zoom"], zoom);
+    }
+    server.abort();
 }

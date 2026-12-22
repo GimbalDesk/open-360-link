@@ -785,10 +785,18 @@ async fn handle_ws_socket(socket: WebSocket, camera: Camera) {
         }
     };
     let write = async {
+        // Stops preempt queued settings. Keep command outcomes in request order,
+        // but never send a camera snapshot older than one already shown.
+        let mut latest: Option<worker::Capture> = None;
         while let Some(reply) = replies.recv().await {
-            let Ok((_, Json(reply))) = reply.await else {
+            let Ok((result, capture)) = reply.await else {
                 return;
             };
+            let current = latest.get_or_insert_with(|| capture.clone());
+            if capture.0 > current.0 {
+                *current = capture;
+            }
+            let (_, Json(reply)) = command_reply(result, (*current.1).clone());
             let Ok(json) = serde_json::to_string(&reply) else {
                 return;
             };

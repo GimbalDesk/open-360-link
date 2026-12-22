@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 pub(super) type Reply = (StatusCode, Json<CommandReply>);
-type ResponseTx = oneshot::Sender<Reply>;
+pub(super) type Capture = (u64, Arc<CameraStateSnapshot>);
+type ResponseTx = oneshot::Sender<(Outcome, Capture)>;
 type Outcome = Result<(), CommandError>;
 
 #[derive(Clone)]
@@ -92,6 +93,7 @@ impl Camera {
                 events,
                 pending: Vec::new(),
                 responses: Vec::new(),
+                revision: 0,
                 owner: None,
             };
             while let Some(event) = worker.next() {
@@ -119,7 +121,7 @@ impl Camera {
         &self,
         command: WsClientMessage,
         client: Option<&Client>,
-    ) -> Result<oneshot::Receiver<Reply>, StatusCode> {
+    ) -> Result<oneshot::Receiver<(Outcome, Capture)>, StatusCode> {
         // Reserve access for releases and disconnects even if the command
         // backlog has filled while the camera is unresponsive.
         let permit = if command.is_release() {
@@ -145,9 +147,11 @@ impl Camera {
     }
 
     pub async fn run(&self, command: WsClientMessage) -> Result<Reply, StatusCode> {
-        self.submit(command, None)?
+        let (result, (_, state)) = self
+            .submit(command, None)?
             .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok(command_reply(result, Arc::unwrap_or_clone(state)))
     }
 }
 
@@ -155,6 +159,7 @@ struct Worker {
     events: mpsc::Receiver<Event>,
     pending: Vec<Request>,
     responses: Vec<(ResponseTx, Outcome)>,
+    revision: u64,
     owner: Option<Weak<()>>,
 }
 
@@ -293,9 +298,11 @@ impl Worker {
                 }
             }
         };
+        self.revision += 1;
+        let capture = (self.revision, Arc::new(snapshot));
         for (reply, result) in self.responses.drain(..) {
-            let _ = reply.send(command_reply(result, snapshot.clone()));
+            let _ = reply.send((result, capture.clone()));
         }
-        let _ = first.send(command_reply(outcome, snapshot));
+        let _ = first.send((outcome, capture));
     }
 }

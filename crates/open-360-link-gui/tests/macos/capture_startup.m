@@ -340,6 +340,7 @@ typedef enum {
     PersistentContention,
     DisabledWhileWaiting,
     RecordingWhileWaiting,
+    RecordingEndedAfterRetryWasDue,
     ReopenDuringRecording,
 } LockScenario;
 
@@ -386,20 +387,23 @@ static void checkContendedLock(LockScenario scenario) {
         if (ticks == 1) {
             assert(live->width == 18 && live->fps == 25 && !reportedLock);
             wantLock = scenario != DisabledWhileWaiting;
-            recording = scenario == RecordingWhileWaiting || scenario == ReopenDuringRecording;
+            recording = scenario == RecordingWhileWaiting || scenario == ReopenDuringRecording ||
+                        scenario == RecordingEndedAfterRetryWasDue;
         }
         if (ticks == 4) {
             // No busy loop while the other client is configuring its preview.
             assert(camera.lockAttempts == (scenario == ReleasedAfterToggle ? 2 : 1));
         }
         if (ticks == 12 && scenario != PersistentContention) camera.lockedByOtherClient = NO;
-        if (scenario == ReopenDuringRecording && ticks == 50) {
+        if ((scenario == ReopenDuringRecording || scenario == RecordingEndedAfterRetryWasDue)
+            && ticks == 50) {
+            assert(camera.lockAttempts == 1);
             assert(!reportedLock && !camera.formatWrites && live->width == 18 && live->fps == 25);
             recording = false;
         }
         if (ticks == 100) {
             if (scenario == ReleasedAfterStartup || scenario == ReleasedAfterToggle ||
-                scenario == ReopenDuringRecording) {
+                scenario == ReopenDuringRecording || scenario == RecordingEndedAfterRetryWasDue) {
                 assert(reportedLock && live->width == 32 && live->fps == 30);
                 assert(camera.formatWrites == 1);
             } else {
@@ -438,6 +442,7 @@ int main(void) {
         checkContendedLock(DisabledWhileWaiting);
         checkContendedLock(RecordingWhileWaiting);
         checkContendedLock(ReopenDuringRecording);
+        checkContendedLock(RecordingEndedAfterRetryWasDue);
     }
     return 0;
 }

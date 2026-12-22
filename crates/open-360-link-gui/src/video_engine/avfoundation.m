@@ -280,21 +280,30 @@ static NSString *startCapture(AVCaptureSession *session, AVCaptureDevice *device
 }
 
 static void tryFormatLock(AVCaptureDevice *device, void *context, FormatLock *lock) {
-    lock->retryAt = 0;
+    // A recording temporarily prevents format changes. Leave a due retry
+    // pending until we can actually acquire and apply the requested format.
     if (!lock->requested(context, true)) return;
+    lock->retryAt = 0;
     NSError *error = nil;
     lock->held = [device lockForConfiguration:&error];
-    recordAttempt(lock, !lock->held && contended(error));
-    if (!lock->held || matchesRequest(device, lock)) return;
+    if (!lock->held || matchesRequest(device, lock)) {
+        recordAttempt(lock, !lock->held && contended(error));
+        return;
+    }
 
     CMTime duration = kCMTimeInvalid;
     AVCaptureDeviceFormat *format = bestFormat(device, lock->width, lock->height,
                                                lock->fps, &duration);
     // Recording may have started while waiting for configuration access.
+    if (!lock->requested(context, true)) {
+        releaseFormat(device, lock);
+        lock->retryAt = NSProcessInfo.processInfo.systemUptime;
+        return;
+    }
+    recordAttempt(lock, false);
     if (format && formatSize(format).width == lock->width &&
         formatSize(format).height == lock->height &&
-        llround(1.0 / CMTimeGetSeconds(duration)) == lock->fps &&
-        lock->requested(context, true))
+        llround(1.0 / CMTimeGetSeconds(duration)) == lock->fps)
         applyFormat(device, format, duration);
 }
 

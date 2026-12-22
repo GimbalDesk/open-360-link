@@ -29,7 +29,7 @@ futures-core = "0.3.34"
 [target.'cfg(target_os = "linux")'.dependencies]
 # eframe's wgpu-free feature set omits winit's Wayland title bar and dynamic loader.
 winit = "0.30.13"
-rustix = { version = "1.1.6", features = ["event"] }
+rustix = { version = "1.1.6", features = ["event", "process"] }
 x11rb = { version = "0.13.2", features = ["xkb"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -50,6 +50,8 @@ windows = { version = "0.101.0", features = [
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_Security",
+    "Win32_System_JobObjects",
     "Win32_System_Performance",
     "Win32_System_Threading",
     "Win32_System_Variant",

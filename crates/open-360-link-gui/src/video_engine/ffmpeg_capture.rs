@@ -1,11 +1,18 @@
 use super::{
     ffmpeg_command, CaptureDevice, CaptureFailure, Format, Pixels, Stream, FIRST_FRAME_TIMEOUT,
 };
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{
     io::{BufRead, BufReader, Read},
     process::{Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
+};
+#[cfg(windows)]
+use windows::Win32::{
+    Foundation::HANDLE,
+    System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject},
 };
 
 type InputOption = (Format, Option<String>, String);
@@ -416,6 +423,67 @@ fn device_busy(message: &str) -> bool {
         || message.contains("already in use")
 }
 
+// A launcher (such as a package manager shim) can leave its FFmpeg child
+// holding both pipes open. Stop only the process tree that we started.
+struct CaptureProcess {
+    child: std::process::Child,
+    #[cfg(windows)]
+    job: Option<OwnedHandle>,
+}
+
+impl CaptureProcess {
+    fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        #[cfg(windows)]
+        let job = Self::attach_job(&child)
+            .inspect_err(|error| {
+                tracing::warn!(%error, "Cannot supervise FFmpeg descendants");
+            })
+            .ok();
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            job,
+        })
+    }
+
+    #[cfg(windows)]
+    fn attach_job(child: &std::process::Child) -> windows::core::Result<OwnedHandle> {
+        // CreateJobObjectW transfers ownership of a new, unnamed handle. The
+        // process handle is borrowed from Child for this assignment only.
+        unsafe {
+            let job = CreateJobObjectW(None, None)?;
+            let owned = OwnedHandle::from_raw_handle(job.0);
+            AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()))?;
+            Ok(owned)
+        }
+    }
+
+    fn stop(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::process::{kill_process_group, Pid, Signal};
+            // The leader is not reaped until the watchdog has joined.
+            if kill_process_group(Pid::from_child(&self.child), Signal::KILL).is_ok() {
+                return;
+            }
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            // The job belongs exclusively to this capture attempt.
+            if unsafe { TerminateJobObject(HANDLE(job.as_raw_handle()), 1) }.is_ok() {
+                return;
+            }
+        }
+        let _ = self.child.kill();
+    }
+}
+
 fn capture_pipe(
     mut cmd: Command,
     mode: Format,
@@ -432,16 +500,12 @@ fn capture_pipe(
         "ppm",
         "pipe:1",
     ]);
-    let mut child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            CaptureFailure::Fatal(format!("Could not start FFmpeg for the selected Link: {e}"))
-        })?;
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    let stderr = child.stderr.take().unwrap();
-    let child = Mutex::new(child);
+    let mut process = CaptureProcess::spawn(&mut cmd).map_err(|e| {
+        CaptureFailure::Fatal(format!("Could not start FFmpeg for the selected Link: {e}"))
+    })?;
+    let mut reader = BufReader::new(process.child.stdout.take().unwrap());
+    let stderr = process.child.stderr.take().unwrap();
+    let child = Mutex::new(process);
     let progress = Mutex::new(Some(deadline));
     let fps = std::sync::atomic::AtomicU32::new(mode.fps);
     std::thread::scope(|scope| {
@@ -450,7 +514,7 @@ fn capture_pipe(
                 break;
             };
             if stream.stopped() || Instant::now() >= deadline {
-                let _ = child.lock().unwrap().kill();
+                child.lock().unwrap().stop();
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -495,11 +559,10 @@ fn capture_pipe(
             );
         };
         *progress.lock().unwrap() = None;
-        let mut process = child.lock().unwrap();
-        let _ = process.kill();
-        let _ = process.wait();
-        drop(process);
         let _ = watchdog.join();
+        let mut process = child.lock().unwrap();
+        process.stop();
+        let _ = process.child.wait();
         let detail = log.join().unwrap_or_default();
         if result.is_err() && !detail.is_empty() {
             result = Err(detail);
@@ -606,6 +669,21 @@ mod tests {
                     mode.fps, 60,
                     "started a fallback after the startup deadline"
                 );
+                // Package managers can put a launcher between us and FFmpeg.
+                // Its child inherits the video pipe and must also stop at the deadline.
+                #[cfg(target_os = "linux")]
+                let mut cmd = {
+                    let mut shim = Command::new("sh");
+                    shim.args(["-c", r#"ffmpeg "$@"; exit $?"#, "shim"]);
+                    shim
+                };
+                #[cfg(windows)]
+                let mut cmd = {
+                    let mut shim = Command::new("cmd.exe");
+                    shim.args(["/d", "/c", "ffmpeg"]);
+                    shim
+                };
+                #[cfg(target_os = "macos")]
                 let mut cmd = ffmpeg_command();
                 cmd.args([
                     "-nostdin",
@@ -614,7 +692,7 @@ mod tests {
                     "-f",
                     "lavfi",
                     "-i",
-                    "testsrc=size=16x8:rate=30",
+                    "testsrc=size=16x8:rate=30:duration=12",
                     "-vf",
                     "select=0",
                 ]);

@@ -230,16 +230,13 @@ impl Drop for Pending {
 }
 
 impl Insta360App {
-    pub(super) fn discover_camera(&mut self, ctx: &Context, preferred: Option<DiscoveredCamera>) {
-        self.scan_usb(ctx, preferred, None);
-    }
-
     fn discover_with(
         &mut self,
         ctx: &Context,
         preferred: Option<DiscoveredCamera>,
         find: impl FnOnce(
                 &Reporter,
+                Option<hotplug::Target>,
                 Option<DiscoveredCamera>,
                 Option<GuiTransport>,
             ) -> Result<Option<Session>, String>
@@ -273,6 +270,13 @@ impl Insta360App {
         } else {
             self.state.ptz_presets.disconnect();
         }
+        // Refresh and hotplug must agree on which camera may be opened.
+        // Only an explicit selection can override a missing camera's identity.
+        let target = if preferred.is_none() {
+            self.startup.usb.waiting.clone()
+        } else {
+            None
+        };
         let previous_serial = reuse.then(|| self.state.device_info.serial_number.clone());
         let placeholder = GuiTransport::Mock(MockCameraTransport::new(CameraModel::Link2));
         let outgoing = std::mem::replace(
@@ -293,7 +297,7 @@ impl Insta360App {
         self.startup.spawn(ctx, DISCOVERY_TIMEOUT, move |job| {
             active.finish(&outgoing);
             let reusable = reuse.then(move || outgoing.into_transport());
-            let mut session = find(job, preferred, reusable)?;
+            let mut session = find(job, target, preferred, reusable)?;
             if let (Some(session), Some(serial)) = (&mut session, previous_serial) {
                 if session.info.serial_number.is_empty() {
                     session.info.serial_number = serial;
@@ -320,8 +324,9 @@ impl Insta360App {
                     return;
                 }
                 Ok(Event::SelectionLost(cameras)) => {
+                    self.usb_disconnected();
                     self.connected_cameras = cameras;
-                    self.switch_to_simulator(CameraModel::Link2);
+                    return;
                 }
                 Ok(Event::Devices(cameras, selected, devices)) => {
                     self.selected_device = DeviceSelection::Usb(selected);
@@ -626,7 +631,7 @@ mod tests {
             }
             app.state.is_recording = preview_open;
             let (finish, gate) = mpsc::channel();
-            app.discover_with(&ctx, Some(info.clone()), move |job, preferred, old| {
+            app.discover_with(&ctx, Some(info.clone()), move |job, _, preferred, old| {
                 let info = preferred.unwrap();
                 job.send(Event::Devices(vec![info.clone()], info, Ok(devices)));
                 gate.recv_timeout(TEST_LIMIT).unwrap();
@@ -639,7 +644,7 @@ mod tests {
                 let other = MockCameraTransport::new(CameraModel::Link)
                     .camera_info()
                     .clone();
-                app.discover_with(&ctx, Some(other), |_, _, _| {
+                app.discover_with(&ctx, Some(other), |_, _, _, _| {
                     panic!("cannot switch while recording")
                 });
                 assert_eq!(app.selected_device, DeviceSelection::Usb(info));
@@ -695,7 +700,7 @@ mod tests {
             });
 
             let info = camera.camera_info().clone();
-            app.discover_with(&ctx, Some(info), |job, preferred, old| {
+            app.discover_with(&ctx, Some(info), |job, _, preferred, old| {
                 let selected = preferred.unwrap();
                 job.send(Event::Devices(vec![selected.clone()], selected, Ok(devices)));
                 read_session(old.unwrap(), job).map(Some)
@@ -929,7 +934,7 @@ mod tests {
         app.discover_with(
             &ctx,
             Some(selected.clone()),
-            move |job, preferred, reusable| {
+            move |job, _, preferred, reusable| {
                 assert!(reusable.is_none());
                 assert_eq!(preferred.as_ref(), Some(target.camera_info()));
                 gate.recv_timeout(TEST_LIMIT).unwrap();

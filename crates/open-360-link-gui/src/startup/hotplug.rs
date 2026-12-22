@@ -26,7 +26,7 @@ pub(super) struct Usb {
     watch: Option<(HotplugWatch, Waker)>,
     selected: Option<nusb::DeviceId>,
     key: Option<String>,
-    waiting: Option<Target>,
+    pub(super) waiting: Option<Target>,
     scan_at: Option<Instant>,
 }
 
@@ -138,20 +138,14 @@ impl Insta360App {
             ctx.request_repaint_after(delay);
         } else if self.startup.can_start() && !self.state.recording_busy() {
             self.startup.usb.scan_at = None;
-            let target = self.startup.usb.waiting.clone();
-            self.scan_usb(ctx, None, target);
+            self.discover_camera(ctx, None);
         } else {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 
-    pub(super) fn scan_usb(
-        &mut self,
-        ctx: &Context,
-        preferred: Option<DiscoveredCamera>,
-        target: Option<Target>,
-    ) {
-        self.discover_with(ctx, preferred, move |job, preferred, reusable| {
+    pub(crate) fn discover_camera(&mut self, ctx: &Context, preferred: Option<DiscoveredCamera>) {
+        self.discover_with(ctx, preferred, move |job, target, preferred, reusable| {
             let connections = list_camera_connections().map_err(|error| error.to_string())?;
             let (cameras, devices): (Vec<_>, Vec<_>) = connections.into_iter().unzip();
             let keys = devices.iter().map(serial_key).collect();
@@ -309,6 +303,37 @@ mod tests {
     }
 
     #[test]
+    fn refresh_while_disconnected_never_selects_a_replacement() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let (mut app, camera, _) = connected_fixture();
+        app.startup.usb.key = Some("original".into());
+        app.usb_disconnected();
+        let other = camera.camera_info().clone();
+        // Refresh with no device, then refresh with a replacement on the same port.
+        for cameras in [vec![], vec![other.clone()]] {
+            let inventory = Inventory {
+                keys: vec![Some("replacement".into()); cameras.len()],
+                cameras,
+            };
+            let replacement = camera.clone();
+            app.discover_with(&ctx, None, move |job, target, preferred, old| {
+                if let Some(selected) = inventory.select(job, target, preferred, old, |_| None)? {
+                    let info = selected.cameras[selected.index].clone();
+                    job.send(Event::Devices(selected.cameras, info, Ok(vec![])));
+                    return read_session(GuiTransport::Mock(replacement), job).map(Some);
+                }
+                Ok(None)
+            });
+            wait_until(|| app.startup.workers.load(Ordering::Acquire) == 0);
+            app.poll_discovery(&ctx);
+            assert!(!app.has_camera_controls());
+        }
+        let frame = paint(&mut app, &ctx, None);
+        assert!(has_text(&frame, &format!("Use {}", other.name)));
+    }
+
+    #[test]
     fn usb_reconnect_requires_a_unique_match_and_preserves_a_paused_preview() {
         let ctx = Context::default();
         crate::theme::configure(&ctx);
@@ -326,7 +351,6 @@ mod tests {
         returned.device_address += 1;
         returned.unique_id.push('b');
         for duplicate in [true, false] {
-            let target = app.startup.usb.waiting.clone();
             let at_old_port = if duplicate {
                 info.unique_id.clone()
             } else {
@@ -337,7 +361,7 @@ mod tests {
                 keys: vec![Some(at_old_port), None],
             };
             let probe = camera.clone();
-            app.discover_with(&ctx, None, move |job, preferred, old| {
+            app.discover_with(&ctx, None, move |job, target, preferred, old| {
                 let found = inventory.select(job, target, preferred, old, |_| {
                     Some(GuiTransport::Mock(probe.clone()))
                 })?;

@@ -38,6 +38,12 @@ struct WindowRestore {
 
 impl Insta360App {
     pub(crate) fn enter_compact_mode(&mut self, ctx: &Context) {
+        // A shortcut can hide the pad before it sees the pointer release.
+        if self.state.joystick_dragging {
+            crate::right_panel::release_joystick(ctx, &mut self.state, &self.controller);
+        }
+        self.state.preview_drag = None;
+        self.state.zoom_wheel.reset();
         self.state.show_deskview_pitch_pop = false;
         self.state.show_factory_reset_pop = false;
         self.state.ui_mode = UiMode::Toolbar;

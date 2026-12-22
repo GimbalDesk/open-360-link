@@ -966,6 +966,37 @@ fn dragging_the_simulated_joystick_moves_the_preview_until_release() {
 }
 
 #[test]
+fn switching_to_compact_controls_stops_a_held_joystick() {
+    use crate::{shortcut_actions::ShortcutAction, state::UiMode, transport::GuiTransport, Insta360App};
+    let dir = TestDir::new();
+    let mut view = ViewTest::new(dir.store(), CameraModel::Link, true);
+    let center = joystick_center(&mut view);
+    view.draw(vec![
+        Event::PointerMoved(center),
+        Event::PointerButton {
+            pos: center,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    view.draw(vec![Event::PointerMoved(center + Vec2::new(34., 0.))]);
+    let camera = view.controller.into_transport();
+    assert_eq!(camera.command_log().last().unwrap().3, [1, 6, 0, 1]);
+
+    let mut app = Insta360App::disconnected(view.state);
+    app.controller = Insta360CameraController::new(GuiTransport::Mock(camera.clone()));
+    view.ctx
+        .run_pass(RawInput::default(), |ctx| {
+            app.dispatch_shortcut(ctx, ShortcutAction::SwitchUiMode);
+        })
+        .drop_without_applying_deltas();
+    assert_eq!(app.state.ui_mode, UiMode::Toolbar);
+    assert_eq!(camera.command_log().last().unwrap().3, [0, 1, 0, 1]);
+    assert!(!app.state.joystick_dragging);
+}
+
+#[test]
 fn quick_simulator_joystick_drag_moves_even_when_release_arrives_before_the_next_frame() {
     for (touch, throttled) in [(false, false), (false, true), (true, false)] {
         let dir = TestDir::new();

@@ -1348,6 +1348,26 @@ fn sync_joystick_position<T: UvcControlTransport>(
     }
 }
 
+pub(crate) fn release_joystick<T: UvcControlTransport>(
+    ctx: &egui::Context,
+    state: &mut CameraAppState,
+    ctrl: &Insta360CameraController<T>,
+) {
+    state.joystick_dragging = false;
+    if state.last_ptz_cmd == (0, 0, 0, 0) {
+        return;
+    }
+    if ctrl.stop_pantilt_relative().is_err() {
+        // Retry on the next logic pass, even if the pad is no longer visible.
+        state.nudge_stop_at = Some(crate::clock::Instant::now());
+        ctx.request_repaint();
+        return;
+    }
+    state.nudge_stop_at = None;
+    state.last_ptz_cmd = (0, 0, 0, 0);
+    sync_joystick_position(state, ctrl);
+}
+
 fn joystick_command(offset: Vec2) -> (u8, i8, u8, i8) {
     let velocity = |axis: f32| -> (u8, i8) {
         if axis.abs() < 8.0 {
@@ -1472,7 +1492,6 @@ fn render_joystick_pad<T: UvcControlTransport>(
             }
         }
     } else if state.joystick_dragging || quick_release.is_some() {
-        state.joystick_dragging = false;
         if let Some(pos) = quick_release {
             let cmd @ (ps, pd, ts, td) = joystick_command(pos - center);
             if cmd != (0, 0, 0, 0) && ctrl.set_pantilt_relative_ext(ps, pd, ts, td).is_ok() {
@@ -1481,11 +1500,7 @@ fn render_joystick_pad<T: UvcControlTransport>(
                 sync_joystick_position(state, ctrl);
             }
         }
-        if state.last_ptz_cmd != (0, 0, 0, 0) {
-            let _ = ctrl.stop_pantilt_relative();
-            state.last_ptz_cmd = (0, 0, 0, 0);
-            sync_joystick_position(state, ctrl);
-        }
+        release_joystick(ui.ctx(), state, ctrl);
     } else {
         // A quick click may arrive with press and release in the same frame.
         let step = if response.clicked() {

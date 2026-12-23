@@ -1,3 +1,5 @@
+import { bindPopup, choice, createFormatPicker, styleSelect } from "./demo-pickers.js";
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const center = { pan: 0, tilt: 0, zoom: 1 };
 const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -36,12 +38,12 @@ const cameraSpecs = {
 
 const modeTextKey = {
   manual: "manual",
-  tracking: "tracking",
+  tracking: "aiTracking",
   "auto-frame": "autoFrame",
   whiteboard: "whiteboard",
   "smart-whiteboard": "smartWhiteboard",
   overhead: "overhead",
-  desk: "desk",
+  desk: "deskView",
 };
 
 function sanitizePreset(entry) {
@@ -168,6 +170,82 @@ function initializeInspectorScrollbar(root) {
   syncSize();
 }
 
+function initializeOverlays(element, text) {
+  const board = element("board");
+  const outline = board.querySelector("polygon");
+  const defaults = [[18, 16], [82, 16], [82, 78], [18, 78]];
+  let points;
+
+  function drawBoard() {
+    outline.setAttribute("points", points.join(" "));
+    points.forEach(([x, y], index) => {
+      handles[index].style.left = `${x}%`;
+      handles[index].style.top = `${y}%`;
+    });
+  }
+
+  const handles = defaults.map((_, index) => {
+    const handle = document.createElement("button");
+    handle.type = "button";
+    function move(x, y) {
+      points[index] = [clamp(x, 0, 100), clamp(y, 0, 100)];
+      drawBoard();
+    }
+    handle.addEventListener("pointerdown", event => {
+      if (event.isPrimary && event.button === 0) handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointermove", event => {
+      if (!handle.hasPointerCapture(event.pointerId)) return;
+      const bounds = board.getBoundingClientRect();
+      move((event.clientX - bounds.left) * 100 / bounds.width, (event.clientY - bounds.top) * 100 / bounds.height);
+    });
+    handle.addEventListener("keydown", event => {
+      if (!Object.hasOwn(arrows, event.key)) return;
+      event.preventDefault();
+      const [dx, dy] = arrows[event.key];
+      move(points[index][0] + dx, points[index][1] + dy);
+    });
+    board.append(handle);
+    return handle;
+  });
+  element("rescan").addEventListener("click", () => {
+    points = defaults.slice();
+    drawBoard();
+  });
+  element("adjust-board").addEventListener("click", () => handles[0].focus());
+
+  const zones = Array.from({ length: 4 }, () => {
+    const area = document.createElement("span");
+    const button = choice("", false, () => setActive(area.hidden));
+    function setActive(active) {
+      button.setAttribute("aria-pressed", String(active));
+      area.hidden = !active;
+    }
+    element("exclusion-area").append(area);
+    element("zones").append(button);
+    return { area, button, setActive };
+  });
+  element("clear-zones").addEventListener("click", () => zones.forEach(zone => zone.setActive(false)));
+
+  return {
+    localize() {
+      handles.forEach((handle, i) => {
+        handle.title = text("corner", "Board corner {n}. Drag or use arrow keys.", { n: i + 1 });
+        handle.setAttribute("aria-label", handle.title);
+      });
+      zones.forEach(({ button, area }, i) => {
+        button.textContent = area.textContent = text("zone", "Zone {n}", { n: i + 1 });
+      });
+    },
+    snapshot: () => ({ points, zones: zones.map(zone => !zone.area.hidden) }),
+    restore(saved) {
+      points = saved?.points ?? defaults.slice();
+      drawBoard();
+      zones.forEach((zone, i) => zone.setActive(saved?.zones[i] ?? false));
+    },
+  };
+}
+
 export function initializeDemo() {
   const root = document.getElementById("camera-demo");
   const element = name => document.getElementById(`demo-${name}`);
@@ -177,9 +255,15 @@ export function initializeDemo() {
   const cropBox = element("crop-box");
   const cropRect = element("crop-rect");
   const camera = element("camera");
+  const lockButton = element("format-lock");
+  const lockHint = element("lock-hint");
   const modes = Array.from(root.querySelectorAll("[data-demo-mode]"));
-  const modeSelect = element("mode");
   const modePicker = element("mode-picker");
+  const modeMenu = element("mode-menu");
+  const deskPitch = element("desk-pitch");
+  const mic = element("recording-mic");
+  const flicker = element("antiflicker");
+  const speeds = Array.from(root.querySelectorAll('[name="demo-speed"]'));
   const save = element("save");
   const presetFull = element("preset-full");
   const presetMenu = element("preset-menu");
@@ -205,7 +289,7 @@ export function initializeDemo() {
   const cameraSettings = new Map();
   const unsaved = new Set();
   const inspector = root.querySelector(".demo-inspector");
-  const fields = [element("format"), ...inspector.querySelectorAll("input, select")];
+  const fields = [element("group"), deskPitch, ...inspector.querySelectorAll("input, select")];
   const isToggle = field => field.type === "checkbox" || field.type === "radio";
   const readFields = () => fields.map(field => isToggle(field) ? field.checked : field.value);
   const defaults = readFields();
@@ -228,6 +312,9 @@ export function initializeDemo() {
     }
     return value;
   };
+  const formatPicker = createFormatPicker(root, element, text);
+  const syncSelects = Array.from(root.querySelectorAll(".demo-select select"), styleSelect);
+  const overlays = initializeOverlays(element, text);
   const closeMenus = (except = null) => {
     for (const menu of root.querySelectorAll("details.demo-preset-menu[open], details.demo-preset-card-menu[open], details.demo-profile-menu[open]")) {
       if (menu !== except) menu.open = false;
@@ -281,6 +368,38 @@ export function initializeDemo() {
     cropRect.style.top = `${topPct}%`;
   }
 
+  function updateMicrophone() {
+    for (const button of root.querySelectorAll(".demo-mic")) {
+      button.setAttribute("aria-pressed", String(mic.checked));
+      button.title = mic.checked ? text("micOn", "Microphone enabled for recording.") : text("micOff", "Microphone off.");
+      button.querySelector("use").setAttribute("href", `./demo-icons.svg#${mic.checked ? "mic" : "mic-off"}`);
+    }
+  }
+  for (const button of root.querySelectorAll(".demo-mic")) {
+    button.addEventListener("click", () => {
+      mic.checked = !mic.checked;
+      updateMicrophone();
+    });
+  }
+  mic.addEventListener("change", updateMicrophone);
+
+  function updateToolbarChoices() {
+    const speed = element("tb-speed");
+    const antiFlicker = element("tb-flicker");
+    const speedLabel = input => input.value === "quick" ? text("fast", "Fast") : input.parentElement.textContent;
+    speed.replaceChildren(...speeds.map(input => choice(speedLabel(input), input.checked, () => {
+      input.click();
+      updateToolbarChoices();
+      speed.querySelector('[aria-pressed="true"]').focus();
+    })));
+    antiFlicker.replaceChildren(...Array.from(flicker.options, option => choice(option.textContent, option.selected, () => {
+      flicker.value = option.value;
+      flicker.dispatchEvent(new Event("change", { bubbles: true }));
+      updateToolbarChoices();
+      antiFlicker.querySelector('[aria-pressed="true"]').focus();
+    })));
+  }
+
   function syncToolbarMirror() {
     const tbZoom = element("toolbar-zoom");
     if (tbZoom) tbZoom.value = String(view.zoom);
@@ -309,22 +428,25 @@ export function initializeDemo() {
     syncCheck("tb-l", element("gesture-l"));
     syncCheck("tb-mirror-h", element("mirror-h"));
     syncCheck("tb-mirror-v", element("mirror-v"));
+    syncCheck("tb-denoise", element("denoise"));
     for (const id of ["tb-palm", "tb-v", "tb-l"]) {
-      element(id).disabled = !element("gestures").checked;
+      element(id).parentElement.hidden = !element("gestures").checked;
     }
     for (const button of toolbar.querySelectorAll(".demo-toolbar-gimbal button")) {
       button.disabled = mode !== "manual";
     }
     const tbAe = element("tb-ae");
-    if (tbAe && hdrControl) tbAe.disabled = hdrControl.checked;
-    for (const name of ["brightness", "contrast", "saturation"]) {
+    tbAe.parentElement.hidden = hdrControl.checked;
+    element("tb-exposure").parentElement.hidden = hdrControl.checked || !tbAe.checked;
+    for (const name of ["exposure", "brightness", "contrast", "saturation"]) {
       const target = element(`tb-${name}`);
       if (target && controls[name]) target.value = controls[name].value;
     }
   }
 
   function draw() {
-    setFraming(scene.style, view);
+    setFraming(scene.style, mode === "desk" ? { ...view, tilt: deskPitch.valueAsNumber / -90 } : view);
+    element("desk-value").value = `${number(deskPitch.valueAsNumber)}°`;
     updateCropBox();
     element("zoom-value").value = `${number(view.zoom)}x`;
     element("zoom-in").disabled = view.zoom >= 4;
@@ -420,16 +542,11 @@ export function initializeDemo() {
     if (!container) return;
     container.replaceChildren();
     for (const m of spec().modes) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.setAttribute("aria-pressed", String(m === mode));
-      btn.textContent = strings[modeTextKey[m]] ?? m;
-      btn.addEventListener("click", () => {
+      container.append(choice(strings[modeTextKey[m]] ?? m, m === mode, () => {
         setMode(m);
         setToolbarTab(null);
         toolbar.querySelector('[data-toolbar-tab="mode"]').focus();
-      });
-      container.append(btn);
+      }));
     }
   }
 
@@ -439,17 +556,9 @@ export function initializeDemo() {
       const visible = currentSpec.wideButtons.includes(button.dataset.demoMode);
       button.hidden = !visible;
     }
-    const extraInWide = currentSpec.modes.filter(m => !currentSpec.wideButtons.includes(m));
-    if (modeSelect) {
-      for (const option of modeSelect.options) {
-        const supported = currentSpec.modes.includes(option.value);
-        option.hidden = option.disabled = !supported;
-      }
-    }
-    if (modePicker) {
-      // On Link 1, all 5 modes are direct buttons in wide layout (no extra items unless narrow).
-      modePicker.dataset.hasExtra = String(extraInWide.length > 0);
-    }
+    modePicker.dataset.hasExtra = String(camera.value !== "link" || mode === "desk");
+    modePicker.toggleAttribute("data-extra-active", !currentSpec.wideButtons.includes(mode));
+    element("mode-label").textContent = strings[modeTextKey[mode]] ?? mode;
     updateToolbarModes();
   }
 
@@ -457,11 +566,9 @@ export function initializeDemo() {
     if (!spec().modes.includes(value)) value = "manual";
     mode = value;
     root.dataset.mode = mode;
-    modePicker.toggleAttribute("data-extra-active", !spec().wideButtons.includes(mode));
-    if (modeSelect) modeSelect.value = mode;
     for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.demoMode === value));
-    updateToolbarModes();
-    syncToolbarMirror();
+    updateModeOptions();
+    draw();
     updatePresets();
   }
 
@@ -470,6 +577,7 @@ export function initializeDemo() {
     const label = paused ? text("resume", "Resume preview") : text("pause", "Pause preview");
     element("pause").setAttribute("aria-label", label);
     element("pause").title = label;
+    formatPicker.updateLock();
   }
 
   function setToolbarTab(tab) {
@@ -488,7 +596,10 @@ export function initializeDemo() {
     toolbar.hidden = !compact;
     element("compact").setAttribute("aria-pressed", String(compact));
     if (!compact) setToolbarTab(null);
-    else syncToolbarMirror();
+    else {
+      syncToolbarMirror();
+      updateToolbarChoices();
+    }
     element(compact ? "expand" : "compact").focus();
   }
 
@@ -835,6 +946,7 @@ export function initializeDemo() {
       else control.value = String(entry.values[field]);
     }
     draw();
+    for (const sync of syncSelects) sync();
     updateProfileError();
   }
 
@@ -1032,22 +1144,26 @@ export function initializeDemo() {
     profileEditor = null;
     profileError = "";
     setExclusion(false);
+    overlays.restore(settings.overlays);
+    for (const sync of syncSelects) sync();
     closeMenus();
     inspector.scrollTop = 0;
     element("gesture-actions").disabled = !element("gestures").checked;
     element("retouch-intensity-value").value = `${element("retouch-intensity").value}%`;
-    updateAvailableFormats();
+    formatPicker.restore(settings.format);
     if (element("serial")) element("serial").textContent = spec().serial;
     if (colorDetails) colorDetails.open = camera.value === "link";
-    updateModeOptions();
     setMode(settings.mode);
-    draw();
     updateProfiles();
   }
 
   function switchCamera() {
     const previous = root.dataset.camera;
-    if (previous) cameraSettings.set(previous, { values: readFields(), view, mode, selectedSlot });
+    if (previous) {
+      cameraSettings.set(previous, {
+        values: readFields(), view, mode, selectedSlot, format: formatPicker.snapshot(), overlays: overlays.snapshot(),
+      });
+    }
     root.dataset.camera = camera.value;
     restoreCamera(cameraSettings.get(camera.value) ?? { values: defaults, view: center, mode: "manual" });
   }
@@ -1256,7 +1372,8 @@ export function initializeDemo() {
   bindToolbarCheck("tb-l", element("gesture-l"));
   bindToolbarCheck("tb-mirror-h", element("mirror-h"));
   bindToolbarCheck("tb-mirror-v", element("mirror-v"));
-  for (const name of ["brightness", "contrast", "saturation"]) {
+  bindToolbarCheck("tb-denoise", element("denoise"));
+  for (const name of ["exposure", "brightness", "contrast", "saturation"]) {
     element(`tb-${name}`)?.addEventListener("input", event => {
       if (!controls[name]) return;
       controls[name].value = event.target.value;
@@ -1265,6 +1382,11 @@ export function initializeDemo() {
   }
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
+    if (root.querySelector(":popover-open, dialog[open]")) return;
+    if (!lockHint.hidden) {
+      lockHint.hidden = true;
+      return;
+    }
     const openMenu = root.querySelector("details.demo-preset-menu[open], details.demo-preset-card-menu[open], details.demo-profile-menu[open]");
     if (openMenu) {
       event.preventDefault();
@@ -1283,6 +1405,7 @@ export function initializeDemo() {
     }
   });
   document.addEventListener("pointerdown", event => {
+    if (!lockButton.contains(event.target)) lockHint.hidden = true;
     const insideMenu = event.target.closest?.("details.demo-preset-menu, details.demo-preset-card-menu, details.demo-profile-menu");
     closeMenus(insideMenu);
   });
@@ -1299,42 +1422,31 @@ export function initializeDemo() {
     setExclusion(false);
     closeMenus();
   });
-  const format = element("format");
-  const portrait = element("portrait");
-  const lowResolution = element("low-resolution");
-  const lowFormat = element("format-360");
-  const standardFormat = "1920:1080:30";
-
-  function updateAspectRatio() {
-    const [width, height] = format.value.split(":").map(Number);
-    if (width > 0 && height > 0) frame.style.setProperty("--demo-aspect", `${width} / ${height}`);
-    const level = element("level");
-    if (level) level.disabled = width >= 3840;
-  }
-
-  function updateAvailableFormats() {
-    const selected = format.selectedOptions[0];
-    for (const name of ["format-portrait", "format-60", "format-720-60", "format-360"]) {
-      const option = element(name);
-      if (!option) continue;
-      const allowed = name === "format-360" ? camera.value !== "link" && lowResolution.checked : portrait.checked;
-      option.hidden = option.disabled = !allowed;
-    }
-    if (!selected || selected.disabled) format.value = standardFormat;
-    updateAspectRatio();
-  }
-
-  format.addEventListener("change", updateAspectRatio);
-  portrait?.addEventListener("change", () => updateAvailableFormats());
-  lowResolution?.addEventListener("change", () => {
-    if (lowFormat) format.value = lowResolution.checked ? lowFormat.value : standardFormat;
-    updateAvailableFormats();
-  });
   for (const button of modes) {
     button.addEventListener("click", () => setMode(button.dataset.demoMode));
   }
-  modeSelect?.addEventListener("change", event => {
-    if (event.target.value) setMode(event.target.value);
+  bindPopup(modePicker, modeMenu, {
+    prepare() {
+      const wide = modes.some(button => button.offsetWidth);
+      const options = spec().modes.filter(value => !wide || !spec().wideButtons.includes(value));
+      element("mode-options").replaceChildren(...options.map(value => choice(strings[modeTextKey[value]], mode === value, () => {
+        modeMenu.hidePopover();
+        setMode(value);
+        if (!modePicker.offsetWidth) modes.find(button => button.dataset.demoMode === mode)?.focus();
+      })));
+      element("group").parentElement.hidden = camera.value !== "link2";
+      element("desk-angle").hidden = mode !== "desk";
+    },
+  });
+  element("desk-angle").addEventListener("click", () => {
+    modeMenu.hidePopover();
+    element("desk-dialog").showModal();
+  });
+  deskPitch.addEventListener("input", draw);
+  element("exit-board").addEventListener("click", () => setMode("manual"));
+  element("finish-zones").addEventListener("click", () => {
+    setExclusion(false);
+    element("exclusion").focus({ preventScroll: true });
   });
   element("pause").addEventListener("click", () => setPaused(!root.hasAttribute("data-paused")));
   element("resume")?.addEventListener("click", () => {
@@ -1343,7 +1455,12 @@ export function initializeDemo() {
   });
   element("compact").addEventListener("click", () => setCompact(!root.hasAttribute("data-compact")));
   element("expand")?.addEventListener("click", () => setCompact(false));
-  element("settings")?.addEventListener("click", () => element("settings-dialog").showModal());
+  element("settings").addEventListener("click", () => {
+    element("about-model").textContent = camera.selectedOptions[0].textContent;
+    element("about-serial").textContent = spec().serial;
+    element("about-firmware").textContent = element("firmware").textContent;
+    element("settings-dialog").showModal();
+  });
   element("exclusion")?.addEventListener("click", () => setExclusion(!root.hasAttribute("data-exclusion")));
 
   save.addEventListener("click", () => {
@@ -1383,6 +1500,7 @@ export function initializeDemo() {
   }
   element("reset-image")?.addEventListener("click", () => {
     if (hdrControl) hdrControl.checked = false;
+    formatPicker.refresh();
     resetFields(autoFields);
   });
   element("reset-color")?.addEventListener("click", () => resetFields(colorFields));
@@ -1421,6 +1539,11 @@ export function initializeDemo() {
   switchCamera();
   return translation => {
     if (translation) strings = translation;
+    for (const sync of syncSelects) sync();
+    updateMicrophone();
+    updateToolbarChoices();
+    overlays.localize();
+    formatPicker.refresh();
     setPaused(root.hasAttribute("data-paused"));
     draw();
     updateModeOptions();

@@ -69,21 +69,40 @@
                 <span class="demo-help-pointer" data-text="demoHelp">Drag to pan · Scroll to zoom</span>
                 <span class="demo-help-touch" data-text="demoHelpTouch">Swipe sideways to pan</span>
               </p>
+              <button class="demo-icon-button demo-mic" type="button" aria-pressed="true" data-label="microphone" aria-label="Recording microphone"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#mic"></use></svg></button>
               <button id="demo-compact" class="demo-icon-button" type="button" aria-pressed="false" data-label="compact" aria-label="Compact controls"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#compact"></use></svg></button>
             </div>
-            <div id="demo-frame" class="demo-frame" role="group" data-label="preview" aria-label="Demo preview" aria-describedby="demo-help">
-              <picture id="demo-scene" class="demo-scene" aria-hidden="true">
-                <source id="demo-night-avif" type="image/avif" media="(prefers-color-scheme: dark)" srcset="./demo-scene-night.avif">
-                <source id="demo-day-avif" type="image/avif" media="(prefers-color-scheme: light)" srcset="./demo-scene.avif">
-                <source id="demo-night-scene" media="(prefers-color-scheme: dark)" srcset="./demo-scene-night.webp">
-                <img src="./demo-scene.webp" alt="" width="1280" height="720" fetchpriority="high" draggable="false">
-              </picture>
-              <div class="demo-paused">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#offline"></use></svg>
-                <strong data-text="paused">Preview paused</strong>
-                <button id="demo-resume" type="button" data-text="resume">Resume preview</button>
+            <div class="demo-stage">
+              <div id="demo-frame" class="demo-frame" role="group" data-label="preview" aria-label="Demo preview" aria-describedby="demo-help">
+                <picture id="demo-scene" class="demo-scene" aria-hidden="true">
+                  <source id="demo-night-avif" type="image/avif" media="(prefers-color-scheme: dark)" srcset="./demo-scene-night.avif">
+                  <source id="demo-day-avif" type="image/avif" media="(prefers-color-scheme: light)" srcset="./demo-scene.avif">
+                  <source id="demo-night-scene" media="(prefers-color-scheme: dark)" srcset="./demo-scene-night.webp">
+                  <img src="./demo-scene.webp" alt="" width="1280" height="720" fetchpriority="high" draggable="false">
+                </picture>
+                <div class="demo-paused">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#offline"></use></svg>
+                  <strong data-text="paused">Preview paused</strong>
+                  <button id="demo-resume" type="button" data-text="resume">Resume preview</button>
+                </div>
+                <div id="demo-board" class="demo-board">
+                  <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                    <polygon fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"></polygon>
+                  </svg>
+                </div>
+                <div id="demo-exclusion-area" class="demo-exclusion-area" hidden></div>
               </div>
-              <div id="demo-exclusion-area" class="demo-exclusion-area" hidden></div>
+              <div class="demo-overlay-tools demo-board-tools">
+                <button id="demo-rescan" type="button" data-text="rescan">Rescan</button>
+                <button id="demo-adjust-board" type="button" data-text="adjustBoard">Manual Adjustment</button>
+                <button id="demo-exit-board" type="button" data-text="exit">Exit</button>
+              </div>
+              <div class="demo-overlay-tools demo-zone-tools">
+                <span data-text="trackAreas">Pause-Track Areas</span>
+                <div id="demo-zones"></div>
+                <button id="demo-clear-zones" type="button" data-text="clearAll">Clear all</button>
+                <button id="demo-finish-zones" type="button" data-text="done">Done</button>
+              </div>
             </div>
             <div class="demo-preview-footer">
               <div class="demo-preview-formats">
@@ -91,16 +110,40 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#pause"></use></svg>
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#play"></use></svg>
                 </button>
-                <label class="demo-select demo-format">
-                  <select id="demo-format" data-label="format" aria-label="Choose preview format">
-                    <option id="demo-format-60" value="1920:1080" selected>1080p 60fps</option>
-                    <option value="1920:1080:30">1080p 30fps</option>
-                    <option id="demo-format-720-60" value="1280:720">720p 60fps</option>
-                    <option value="3840:2160">4K 30fps</option>
-                    <option id="demo-format-portrait" value="1080:1920">1080p 30fps · 9:16</option>
-                    <option id="demo-format-360" value="640:360" hidden>360p 30fps</option>
-                  </select>
-                </label>
+                <button id="demo-format" type="button" class="demo-select demo-format"
+                  popovertarget="demo-format-menu" aria-haspopup="dialog" aria-describedby="demo-format-summary">1080p 60fps</button>
+                <div id="demo-format-menu" class="demo-popup demo-format-menu" popover role="dialog" data-label="format" aria-label="Choose preview format">
+                  <label id="demo-menu-lock-row" hidden>
+                    <input type="checkbox" id="demo-menu-lock">
+                    <span data-text="lockFormat">Lock video format</span>
+                    <small id="demo-menu-lock-inactive" data-text="lockInactive" hidden>Lock inactive</small>
+                  </label>
+                  <div class="demo-format-columns">
+                    <div role="group" aria-labelledby="demo-ratio-label">
+                      <span id="demo-ratio-label" data-text="ratio">Ratio</span>
+                      <div id="demo-ratios"></div>
+                    </div>
+                    <div role="group" aria-labelledby="demo-resolution-label">
+                      <span id="demo-resolution-label" data-text="resolution">Resolution</span>
+                      <div id="demo-resolutions"></div>
+                    </div>
+                    <div role="group" aria-labelledby="demo-rate-label">
+                      <span id="demo-rate-label" data-text="frameRate">Frame rate</span>
+                      <div id="demo-rates"></div>
+                    </div>
+                  </div>
+                  <small id="demo-format-hdr" data-text="hdrLimits" hidden>HDR limits resolution and frame rate.</small>
+                  <output id="demo-format-summary" aria-live="polite"></output>
+                </div>
+                <button id="demo-format-lock" class="demo-icon-button" type="button" aria-pressed="false" data-label="lockFormat" aria-label="Lock video format" aria-describedby="demo-lock-hint">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#unlocked"></use></svg>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#locked"></use></svg>
+                </button>
+                <div id="demo-lock-hint" class="demo-lock-hint" role="tooltip" hidden>
+                  <strong id="demo-lock-status"></strong>
+                  <span id="demo-lock-action"></span>
+                  <small id="demo-lock-detail"></small>
+                </div>
               </div>
               <div class="demo-modes" role="group" data-label="framingMode" aria-label="Camera framing mode">
                 <button type="button" class="demo-mode-button" data-demo-mode="manual" aria-pressed="true">
@@ -121,18 +164,15 @@
                 <button type="button" class="demo-mode-button" data-demo-mode="desk" aria-pressed="false">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#desk"></use></svg><span data-text="desk">Desk view</span>
                 </button>
-                <label class="demo-select demo-mode-select" id="demo-mode-picker">
-                  <select id="demo-mode" data-label="framingMode" aria-label="Camera framing mode">
-                    <option value="manual" data-text="manual">Manual</option>
-                    <option value="tracking" data-text="tracking">Tracking</option>
-                    <option value="auto-frame" data-text="autoFrame">Auto framing</option>
-                    <option value="whiteboard" data-text="whiteboard">Whiteboard</option>
-                    <option value="smart-whiteboard" data-text="smartWhiteboard">Smart whiteboard</option>
-                    <option value="overhead" data-text="overhead">Overhead</option>
-                    <option value="desk" data-text="desk">Desk view</option>
-                  </select>
+                <button class="demo-select demo-mode-select" id="demo-mode-picker" type="button" popovertarget="demo-mode-menu" aria-haspopup="dialog">
+                  <span id="demo-mode-label">Manual</span>
                   <span class="demo-more-label" data-text="more">More</span>
-                </label>
+                </button>
+                <div id="demo-mode-menu" class="demo-popup" popover role="dialog" data-label="framingMode" aria-label="Camera framing mode">
+                  <div id="demo-mode-options"></div>
+                  <label class="demo-check"><input id="demo-group" type="checkbox"><span data-text="trackGroup">Track a group</span></label>
+                  <button type="button" id="demo-desk-angle" data-text="deskAngle">Adjust desk angle</button>
+                </div>
               </div>
               <div class="demo-capture" role="group" data-label="captureHint" aria-label="Screenshots and recording are available in the desktop app.">
                 <button class="demo-icon-button" type="button" disabled data-label="screenshot" aria-label="Save a screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#shutter"></use></svg></button>
@@ -143,6 +183,7 @@
           <div id="demo-toolbar" class="demo-toolbar" role="region" data-label="compact" aria-label="Compact controls" hidden>
             <div class="demo-toolbar-row">
               <button type="button" id="demo-expand" data-text="fullWindow">Full window</button>
+              <button class="demo-icon-button demo-mic" type="button" aria-pressed="true" data-label="microphone" aria-label="Recording microphone"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#mic"></use></svg></button>
               <button type="button" data-toolbar-tab="mode"><span data-text="modePrefix">Mode</span> · <span id="demo-toolbar-mode-name" data-text="manual">Manual</span></button>
               <button type="button" data-toolbar-tab="image" data-text="image">Image</button>
               <button type="button" data-toolbar-tab="gestures" data-text="gesturesShort">Gestures</button>
@@ -175,33 +216,37 @@
                   <label><input type="checkbox" id="demo-tb-awb" checked> <span data-text="autoWb">Auto white balance</span></label>
                 </div>
                 <div class="demo-toolbar-sliders">
+                  <label><span data-text="exposure">Exposure compensation</span><input type="range" id="demo-tb-exposure" min="-3" max="3" step="0.3" value="0"></label>
                   <label><span data-text="brightness">Brightness</span><input type="range" id="demo-tb-brightness" min="0" max="100" value="50"></label>
                   <label><span data-text="contrast">Contrast</span><input type="range" id="demo-tb-contrast" min="0" max="100" value="50"></label>
                   <label><span data-text="saturation">Saturation</span><input type="range" id="demo-tb-saturation" min="0" max="100" value="50"></label>
                 </div>
               </div>
               <div data-toolbar-panel="gestures" class="demo-toolbar-toggles" hidden>
-                <label><input type="checkbox" id="demo-tb-gestures" checked> <span data-text="gestures">Gesture controls</span></label>
-                <label><input type="checkbox" id="demo-tb-palm" checked> <span data-text="palm">Toggle tracking with palm</span></label>
-                <label><input type="checkbox" id="demo-tb-v" checked> <span data-text="gestureV">Open whiteboard with V</span></label>
-                <label><input type="checkbox" id="demo-tb-l" checked> <span data-text="gestureL">Zoom with L shape</span></label>
+                <label><input type="checkbox" id="demo-tb-gestures" checked> <span data-text="compactGestures">Gesture control</span></label>
+                <label><input type="checkbox" id="demo-tb-palm" checked> <span data-text="compactPalm">Palm · Tracking</span></label>
+                <label><input type="checkbox" id="demo-tb-v" checked> <span data-text="compactV">V sign · Whiteboard</span></label>
+                <label><input type="checkbox" id="demo-tb-l" checked> <span data-text="compactL">L sign · Zoom</span></label>
               </div>
               <div data-toolbar-panel="more" class="demo-toolbar-toggles" hidden>
-                <label><input type="checkbox" id="demo-tb-mirror-h"> <span data-text="mirrorH">Mirror horizontally</span></label>
-                <label class="demo-link2-only"><input type="checkbox" id="demo-tb-mirror-v"> <span data-text="mirrorV">Mirror vertically</span></label>
+                <label><input type="checkbox" id="demo-tb-mirror-h"> <span data-text="flipH">Flip horizontally</span></label>
+                <label class="demo-link2-only"><input type="checkbox" id="demo-tb-mirror-v"> <span data-text="flipV">Flip vertically</span></label>
+                <label class="demo-link2-only"><input type="checkbox" id="demo-tb-denoise"> <span data-text="noiseReduction">Noise reduction</span></label>
+                <div class="demo-toolbar-modes demo-gimbal-only"><span data-text="trackingSpeed">Tracking speed</span><div id="demo-tb-speed"></div></div>
+                <div class="demo-toolbar-modes"><span data-text="antiFlicker">Anti-flicker</span><div id="demo-tb-flicker"></div></div>
               </div>
             </div>
           </div>
           <div class="demo-controls">
             <div class="demo-camera">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#camera"></use></svg>
-              <label class="demo-select">
+              <div class="demo-select">
                 <select id="demo-camera" data-label="selectCamera" aria-label="Select camera">
                   <option value="link2" data-text="cameraLink2">Insta360 Link 2 · Demo</option>
                   <option value="link" data-text="cameraLink">Insta360 Link · Demo</option>
                   <option value="link2c" data-text="cameraLink2C">Insta360 Link 2C · Demo</option>
                 </select>
-              </label>
+              </div>
             </div>
             <div class="demo-tabs" role="group" data-label="cameraSettings" aria-label="Camera settings">
               <label><input type="radio" name="camera-panel" value="framing" checked><span data-text="framing">Framing</span></label>
@@ -361,20 +406,25 @@
                     </label>
                     <div class="demo-setting">
                       <label for="demo-antiflicker" data-text="antiFlicker">Anti-flicker</label>
-                      <label class="demo-select demo-inline-select">
+                      <div class="demo-select demo-inline-select">
                         <select id="demo-antiflicker" data-label="antiFlicker" aria-label="Anti-flicker">
                           <option value="auto" data-text="auto">Auto</option>
                           <option value="50" data-text="hz50">50 Hz</option>
                           <option value="60" data-text="hz60">60 Hz</option>
                           <option value="off" data-text="off">Off</option>
                         </select>
-                      </label>
+                      </div>
                     </div>
+                    <label class="demo-setting demo-link-only">
+                      <span data-text="rememberStartup">Remember startup settings</span>
+                      <input type="checkbox" role="switch" id="demo-remember-startup">
+                    </label>
                   </details>
                 </div>
                 <div class="demo-control-group demo-filter">
-                  <h4 data-text="cameraFilter">Camera filter</h4>
-                  <label class="demo-select">
+                  <h4 data-text="cameraFilter" class="demo-link2-only">Camera filter</h4>
+                  <span data-text="colorFilter" class="demo-link-only">Color filter</span>
+                  <div class="demo-select">
                     <select id="demo-filter" data-label="cameraFilter" aria-label="Camera filter">
                       <option value="none" data-text="none">None</option>
                       <option value="neon" data-text="filterNeon">Neon</option>
@@ -386,7 +436,7 @@
                       <option value="cool" data-text="cool">Cool</option>
                       <option value="warm" data-text="warm">Warm</option>
                     </select>
-                  </label>
+                  </div>
                 </div>
                 <div class="demo-control-group demo-effects">
                   <h4 data-text="previewEffects">Preview effects</h4>
@@ -410,7 +460,8 @@
                   </label>
                   <fieldset id="demo-gesture-actions" data-label="gestures" aria-label="Gesture controls">
                     <label class="demo-setting">
-                      <span data-text="palm">Toggle tracking with palm</span>
+                      <span class="demo-gimbal-only" data-text="palm">Toggle tracking with palm</span>
+                      <span class="demo-fixed-only" data-text="palmFrame">Toggle framing with palm</span>
                       <input type="checkbox" role="switch" id="demo-palm" checked>
                     </label>
                     <label class="demo-setting">
@@ -445,11 +496,11 @@
                     <span data-text="mirrorV">Mirror vertically</span>
                     <input type="checkbox" role="switch" id="demo-mirror-v">
                   </label>
-                  <label class="demo-setting demo-link2-only">
+                  <label class="demo-setting demo-gimbal-only">
                     <span data-text="smartAdjustment">Smart adjustment</span>
                     <input type="checkbox" role="switch" id="demo-smart">
                   </label>
-                  <label class="demo-setting demo-gimbal-only">
+                  <label class="demo-setting demo-level-row">
                     <span data-text="levelHorizon">Level horizon</span>
                     <input type="checkbox" role="switch" id="demo-level">
                   </label>
@@ -465,6 +516,10 @@
                     <span data-text="portrait">Portrait &amp; 60 fps</span>
                     <input type="checkbox" role="switch" id="demo-portrait" checked>
                   </label>
+                  <label class="demo-setting demo-link-only demo-vertical-lock">
+                    <span data-text="lockVertical">Lock vertical shot</span>
+                    <input type="checkbox" role="switch" id="demo-lock-vertical">
+                  </label>
                   <label class="demo-setting demo-link2-only">
                     <span data-text="allow360">Allow 360p</span>
                     <input type="checkbox" role="switch" id="demo-low-resolution">
@@ -473,7 +528,7 @@
                 <div class="demo-control-group demo-device-extra">
                   <h4 data-text="deviceInformation">Device information</h4>
                   <dl>
-                    <div><dt data-text="firmware">Firmware version</dt><dd>v2.5.8.8_build1</dd></div>
+                    <div><dt data-text="firmware">Firmware version</dt><dd id="demo-firmware">v2.5.8.8_build1</dd></div>
                     <div><dt data-text="serial">Serial number</dt><dd id="demo-serial">INSTA360SIM0001</dd></div>
                   </dl>
                   <button type="button" id="demo-factory-reset" data-text="factoryReset">Factory reset</button>
@@ -485,6 +540,17 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="./demo-icons.svg#settings"></use></svg><span data-text="appSettings">App settings</span>
             </button>
           </div>
+          <dialog id="demo-desk-dialog" class="demo-settings-dialog demo-reset-dialog" aria-labelledby="demo-desk-heading">
+            <form method="dialog">
+              <h3 id="demo-desk-heading" data-text="deskTilt">DeskView tilt</h3>
+              <div class="demo-slider">
+                <label for="demo-desk-pitch" data-text="pitch">Pitch</label>
+                <output id="demo-desk-value" for="demo-desk-pitch">0°</output>
+                <input type="range" id="demo-desk-pitch" min="-90" max="0" step="0.1" value="0">
+              </div>
+              <button data-text="done">Done</button>
+            </form>
+          </dialog>
           <dialog id="demo-reset-dialog" class="demo-settings-dialog demo-reset-dialog" aria-labelledby="demo-reset-heading" aria-describedby="demo-reset-note">
             <form method="dialog">
               <h3 id="demo-reset-heading" data-text="resetHeading">Reset this simulated camera?</h3>
@@ -515,18 +581,54 @@
                     <label><input type="radio" name="demo-theme" value="light"><span data-text="light">Light</span></label>
                     <label><input type="radio" name="demo-theme" value="dark"><span data-text="dark">Dark</span></label>
                   </div>
+                  <h4 data-text="previewToolbar">Preview toolbar</h4>
+                  <label class="demo-check">
+                    <input type="checkbox" id="demo-show-lock" checked aria-describedby="demo-show-lock-note">
+                    <span data-text="showFormatLock">Show format lock button</span>
+                  </label>
+                  <p id="demo-show-lock-note" data-text="moveLock">Hiding the button moves it to the format menu without changing the lock.</p>
+                  <h4 data-text="recording">Recording</h4>
+                  <label class="demo-check">
+                    <input type="checkbox" id="demo-recording-mic" checked>
+                    <span data-text="useMic">Use microphone for new recordings</span>
+                  </label>
+                  <p data-text="captureHint">Screenshots and recording are available in the desktop app.</p>
                 </div>
                 <div class="demo-settings-section demo-settings-controls">
-                  <h4 data-text="controls">Controls</h4>
-                  <p data-text="joystick">Pan and tilt with arrow keys</p>
+                  <h4 data-text="shortcuts">Camera shortcuts</h4>
+                  <p data-text="shortcutHint">Use these keys while the corresponding control has focus.</p>
+                  <dl>
+                    <dt data-text="panLeft">Pan left</dt><dd><kbd>←</kbd></dd>
+                    <dt data-text="panRight">Pan right</dt><dd><kbd>→</kbd></dd>
+                    <dt data-text="tiltUp">Tilt up</dt><dd><kbd>↑</kbd></dd>
+                    <dt data-text="tiltDown">Tilt down</dt><dd><kbd>↓</kbd></dd>
+                    <dt data-text="navigateFormat">Navigate format choices</dt><dd><kbd>← ↑ ↓ →</kbd></dd>
+                    <dt data-text="selectOption">Select an option</dt><dd><kbd>Enter</kbd></dd>
+                    <dt data-text="closeMenu">Close menu</dt><dd><kbd>Esc</kbd></dd>
+                  </dl>
                 </div>
                 <div class="demo-settings-section demo-settings-logs">
+                  <h4 data-text="diagnostics">Preview diagnostics</h4>
+                  <dl>
+                    <dt data-text="nominalFormat">Nominal format</dt><dd id="demo-nominal-format"></dd>
+                    <dt data-text="incomingRate">Incoming frame rate</dt><dd>—</dd>
+                    <dt data-text="retries">Automatic retries</dt><dd>—</dd>
+                    <dt data-text="skipped">Frames skipped by preview</dt><dd>—</dd>
+                    <dt data-text="formatLock">Format lock</dt><dd id="demo-diagnostic-lock"></dd>
+                  </dl>
                   <h4 data-text="logs">Camera logs</h4>
+                  <button type="button" disabled data-text="usbLogs">Restart camera in USB log mode</button>
                   <p data-text="connectLogs">Open the desktop app and connect a Link by USB to access camera logs.</p>
                 </div>
                 <div class="demo-settings-section demo-settings-about">
                   <h4>Open 360 Link</h4>
                   <a href="https://github.com/GimbalDesk/open-360-link">GitHub ↗</a>
+                  <h4 data-text="camera">Camera</h4>
+                  <dl>
+                    <dt data-text="model">Model</dt><dd id="demo-about-model"></dd>
+                    <dt data-text="firmware">Firmware version</dt><dd id="demo-about-firmware"></dd>
+                    <dt data-text="serial">Serial number</dt><dd id="demo-about-serial"></dd>
+                  </dl>
                 </div>
               </div>
             </div>

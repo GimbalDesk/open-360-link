@@ -189,9 +189,9 @@ h1 {
 .install-guide:hover { text-decoration: underline; text-underline-offset: .2em; }
 .install-guide span[aria-hidden] { color: var(--accent); }
 
-.brew-install { font-size: .82rem; line-height: 1.5; }
-.brew-install summary { color: var(--accent); cursor: pointer; text-align: center; }
-.brew-install div {
+.hero-download details { font-size: .82rem; line-height: 1.5; }
+.hero-download summary { color: var(--accent); cursor: pointer; text-align: center; }
+.hero-download details div {
   display: grid;
   gap: 9px;
   margin-top: 10px;
@@ -210,7 +210,9 @@ h1 {
   overflow-wrap: anywhere;
   user-select: all;
 }
-.brew-install a { text-decoration: underline; text-underline-offset: .2em; }
+.hero-download details a { text-decoration: underline; text-underline-offset: .2em; }
+.mac-first-launch ol { margin: 0; padding-inline-start: 1.4em; color: var(--text); }
+.mac-first-launch li + li { margin-top: 6px; }
 
 .demo {
   position: relative;
@@ -324,7 +326,7 @@ h1 {
   .site-header { min-height: 65px; }
   .hero { grid-template-columns: 1fr; gap: 21px; }
   .hero-download { justify-self: start; justify-items: start; }
-  .brew-install summary { text-align: start; }
+  .hero-download summary { text-align: start; }
   .site-footer { margin-top: 32px; }
 }
 

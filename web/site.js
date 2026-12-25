@@ -12,6 +12,13 @@ const russian = {
   brewHint: "Выполните команду в Терминале, чтобы установить приложение в папку «Программы».",
   brewRecording: "Для записи видео в MP4 отдельно установите FFmpeg.",
   brewSwitch: "Переход с прежней формулы ↗",
+  macBlocked: "Если macOS блокирует запуск",
+  macWarning: "Приложение пока не прошло проверку Apple. Если при первом запуске macOS не удаётся проверить Open 360 Link, продолжайте только в том случае, если доверяете источнику загрузки.",
+  macDismiss: "Нажмите «Готово», чтобы сохранить приложение.",
+  macSettings: "Откройте «Системные настройки» → «Конфиденциальность и безопасность». В разделе «Безопасность» нажмите «Подтвердить вход» рядом с Open 360 Link.",
+  macConfirm: "Подтвердите открытие приложения. При необходимости введите пароль или используйте Touch ID.",
+  macScreenshots: "Все три шага на снимках экрана ↗",
+  appleGuide: "Инструкция Apple по безопасности ↗",
   download: "Скачать последнюю версию",
   demo: "Интерактивное демо",
   simulation: "Симулятор без доступа к камере",
@@ -350,6 +357,8 @@ function applyLanguage(language) {
   document.querySelector('meta[name="description"]').content = translation.description;
   for (const element of labels) element.setAttribute("aria-label", translation[element.dataset.label]);
   for (const element of copy) element.textContent = translation[element.dataset.text];
+  document.querySelector('[data-text="appleGuide"]').href =
+    `https://support.apple.com/${language === "ru" ? "ru-ru" : "en-us"}/102445`;
   for (const button of demoWorkspace.querySelectorAll(".demo-icon-button:not([aria-describedby])")) {
     button.title = button.disabled ? translation.captureHint : button.getAttribute("aria-label");
   }

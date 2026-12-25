@@ -16,7 +16,7 @@ Compatible with **Insta360 Link**, **Link 2**, **Link 2C**, **Link 2 Pro**, and 
 
 Use the **Downloads** table on the [latest release page](https://github.com/GimbalDesk/open-360-link/releases/latest) to pick the build for your computer.
 
-- **macOS** — Choose the file ending in `macos-arm64.dmg` for Apple Silicon or `macos-x86_64.dmg` for Intel. Open it, drag **Open 360 Link** to **Applications**, then launch it. If macOS blocks it on first launch, follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445). Allow Camera access for preview and Microphone access to record sound.
+- **macOS** — Choose the file ending in `macos-arm64.dmg` for Apple Silicon or `macos-x86_64.dmg` for Intel. Open it, drag **Open 360 Link** to **Applications**, then launch it from there. If macOS blocks the app, see [first-launch instructions](#if-macos-blocks-open-360-link).
 - **Windows** — Extract the `windows-x86_64.zip` file and run `open-360-link-gui.exe`. Allow desktop apps to use the camera in **Settings → Privacy & security → Camera**.
 - **Linux** — Extract the `linux-x86_64.tar.gz` or `linux-arm64.tar.gz` file for your processor. Run `./open-360-link-gui` from the extracted folder.
 
@@ -30,7 +30,19 @@ For the desktop app in **Applications**, run `brew install --cask gimbaldesk/tap
 - For the CLI and server alongside the app, run `brew install gimbaldesk/tap/open-360-link-tools`.
 - Already using the original `gimbaldesk/tap/open-360-link` formula? Keep updating through Homebrew or [switch to the cask](https://github.com/GimbalDesk/homebrew-tap#switch-from-the-original-formula) to put the app in Applications.
 
+### If macOS blocks Open 360 Link
+
+The DMG and Homebrew cask install the same app. Apple hasn’t notarized it, so you may see **“Open 360 Link” Not Opened** on first launch. These steps apply only when Apple says it couldn’t verify the app. If macOS reports damage or malware, stop and follow [Apple’s security guide](https://support.apple.com/en-us/102445).
+
+1. Click **Done** to keep the app in Applications.
+2. If you trust the download, open **System Settings → Privacy & Security**. Under **Security**, click **Open Anyway** next to **Open 360 Link**.
+3. Click **Open Anyway** again (or **Open**) and authenticate if asked.
+
+[See all three prompts and what to do if the button is missing](https://github.com/GimbalDesk/open-360-link/blob/master/docs/macos-first-launch.md)
+
 ## Getting started
+
+On macOS, allow **Camera** access for preview and **Microphone** access to record sound.
 
 1. Connect the Link by USB. The app detects it automatically. If you have several cameras, choose one from the list on the right. Click **Refresh cameras** if a camera is missing.
 2. Select **Manual** below the preview. On motorized models, drag the preview to aim. Scroll over it to zoom. Use the format picker to change resolution, aspect ratio, or frame rate.

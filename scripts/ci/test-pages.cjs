@@ -488,14 +488,22 @@ test("saved profiles survive reload and deleting requires an explicit choice", a
   assert.ok(await page.locator(".demo-inspector").evaluate(node => node.scrollWidth <= node.clientWidth));
 });
 
-test("Mac installation offers the desktop cask and migration guide in both languages", async t => {
+test("Mac installation shows the cask, migration and first-launch help in both languages", async t => {
   const page = await openDemo(t, 360);
   const panel = page.locator(".brew-install");
   await panel.getByText("Install with Homebrew on macOS").click();
   assert.equal(await panel.locator("code").innerText(), "brew install --cask gimbaldesk/tap/open-360-link-app");
   assert.equal(await panel.locator("a").getAttribute("href"), "https://github.com/GimbalDesk/homebrew-tap#switch-from-the-original-formula");
+  const help = page.locator(".mac-first-launch");
+  await help.getByText("If macOS blocks the app").click();
+  assert.match(await help.innerText(), /Done.*Privacy & Security.*Open Anyway.*Open Anyway/s);
+  assert.equal(await help.getByRole("link", { name: /screenshots/ }).getAttribute("href"), "https://github.com/GimbalDesk/open-360-link/blob/master/docs/macos-first-launch.md");
+  assert.equal(await help.getByRole("link", { name: /Apple/ }).getAttribute("href"), "https://support.apple.com/en-us/102445");
   await page.locator('.languages a[lang="ru"]').click();
   assert.match(await panel.innerText(), /Программы/);
   assert.match(await panel.innerText(), /FFmpeg/);
   assert.equal(await panel.evaluate(el => el.getBoundingClientRect().right <= innerWidth), true);
+  assert.match(await help.innerText(), /Готово.*Конфиденциальность и безопасность.*Подтвердить вход/s);
+  assert.equal(await help.getByRole("link", { name: /Apple/ }).getAttribute("href"), "https://support.apple.com/ru-ru/102445");
+  assert.equal(await help.evaluate(el => el.getBoundingClientRect().right <= innerWidth), true);
 });

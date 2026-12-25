@@ -33,8 +33,9 @@ def download_notes(repo, tag, names):
     table = "\n".join(rows)
     return f"""{table}
 
-On macOS, choose the `.dmg` or [install the desktop app with Homebrew](https://github.com/GimbalDesk/homebrew-tap#install-the-mac-app).
-Install FFmpeg separately for MP4 recording on Mac.
+On macOS, choose the `.dmg` or [install the desktop app with Homebrew](https://github.com/GimbalDesk/homebrew-tap#install-the-mac-app). Install FFmpeg separately for MP4 recording.
+If Apple could not verify Open 360 Link, click **Done** and [follow the first-launch guide with screenshots](https://github.com/{repo}/blob/master/docs/macos-first-launch.md).
+
 On Windows or Linux, extract the archive and run `open-360-link-gui.exe` or `./open-360-link-gui`.
 
 [Installation guide](https://github.com/{repo}#install) · [SHA-256 checksums]({base}/{MANIFEST})"""

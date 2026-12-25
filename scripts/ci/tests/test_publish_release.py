@@ -117,6 +117,9 @@ class DraftTests(unittest.TestCase):
             )
         self.assertIn("Apple Silicon", body)
         self.assertIn("Intel", body)
+        self.assertIn(
+            f"https://github.com/{REPO}/blob/master/docs/macos-first-launch.md", body
+        )
         self.assertIn("CLI and server", body)
 
         self.release["body"] = "My edits\n\n" + NOTES

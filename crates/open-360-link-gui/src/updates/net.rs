@@ -1,0 +1,129 @@
+//! One bounded call to GitHub. Keep the system's TLS and proxy settings.
+//! The caller only invokes this on a short-lived worker.
+use std::io::{self, Read};
+use std::process::{Command, Stdio};
+
+const LATEST: &str = "https://api.github.com/repos/GimbalDesk/open-360-link/releases/latest";
+const LIMIT: u64 = 512 * 1024;
+
+#[cfg(target_os = "windows")]
+fn system_tool(name: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut command = Command::new(std::path::PathBuf::from(root).join("System32").join(name));
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    command
+}
+
+pub(super) fn fetch(etag: Option<&str>) -> io::Result<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    let mut curl = system_tool("curl.exe");
+    #[cfg(target_os = "macos")]
+    let mut curl = Command::new("/usr/bin/curl");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut curl = Command::new("curl");
+
+    // -q must be first. Do not load a user's curlrc or follow redirects.
+    curl.args([
+        "-q",
+        "--silent",
+        "--proto",
+        "=https",
+        "--connect-timeout",
+        "4",
+        "--max-time",
+        "10",
+        "--include",
+        "--suppress-connect-headers",
+        "--user-agent",
+        "Open-360-Link",
+        "--header",
+        "Accept: application/vnd.github+json",
+    ]);
+    if let Some(value) = etag.filter(|s| valid_etag(s)) {
+        curl.arg("--header").arg(format!("If-None-Match: {value}"));
+    }
+    let mut child = curl
+        .arg(LATEST)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut raw = Vec::new();
+    let result = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(LIMIT + 1)
+        .read_to_end(&mut raw);
+    if result.is_err() || raw.len() as u64 > LIMIT {
+        let _ = child.kill();
+        let _ = child.wait();
+        result?;
+        return Err(io::Error::other("Release response too large"));
+    }
+    if !child.wait()?.success() {
+        return Err(io::Error::other("Release request failed"));
+    }
+    Ok(raw)
+}
+
+fn valid_etag(value: &str) -> bool {
+    let quoted = value.strip_prefix("W/").unwrap_or(value);
+    (2..=256).contains(&quoted.len())
+        && quoted.starts_with('"')
+        && quoted.ends_with('"')
+        && quoted.bytes().all(|b| b.is_ascii_graphic())
+}
+
+pub(super) struct Response<'a> {
+    pub code: u16,
+    pub etag: Option<String>,
+    pub retry_at: u64,
+    pub body: &'a str,
+}
+
+pub(super) fn parse(raw: &[u8], now: u64) -> Option<Response<'_>> {
+    let (headers, body) = std::str::from_utf8(raw).ok()?.split_once("\r\n\r\n")?;
+    let mut lines = headers.lines();
+    let status = lines.next()?.strip_prefix("HTTP/")?;
+    let code = status.split_ascii_whitespace().nth(1)?.parse().ok()?;
+    let mut etag = None;
+    let mut retry_at = 0;
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("etag") && valid_etag(value) {
+            etag = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("retry-after") {
+            if let Ok(seconds) = value.parse::<u64>() {
+                retry_at = now.saturating_add(seconds);
+            }
+        } else if name.eq_ignore_ascii_case("x-ratelimit-reset") && retry_at == 0 {
+            retry_at = value.parse().unwrap_or(0);
+        }
+    }
+    Some(Response {
+        code,
+        etag,
+        retry_at,
+        body,
+    })
+}
+
+pub(super) fn open(url: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    let mut opener = Command::new("/usr/bin/open");
+    #[cfg(target_os = "windows")]
+    let mut opener = system_tool("rundll32.exe");
+    #[cfg(target_os = "windows")]
+    opener.arg("url.dll,FileProtocolHandler");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut opener = Command::new("xdg-open");
+    opener
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}

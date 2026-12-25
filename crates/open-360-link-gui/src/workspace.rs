@@ -164,7 +164,7 @@ impl Insta360App {
         });
     }
 
-    fn app_settings_footer(&mut self, ui: &mut Ui, theme: &InsTheme) {
+    pub(super) fn app_settings_footer(&mut self, ui: &mut Ui, theme: &InsTheme) {
         egui::Panel::bottom("workspace.preferences")
             .exact_size(38.0)
             .frame(Frame::NONE)
@@ -176,8 +176,17 @@ impl Insta360App {
                     egui::Stroke::new(1.0_f32, theme.border02),
                 );
                 ui.add_space(4.0);
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+                let (id, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 34.0));
+                #[cfg(not(target_arch = "wasm32"))]
+                let mut rect = rect;
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(updates) = &self.state.updates {
+                    if updates.footer(ui, theme, &mut rect, id.with("update")) {
+                        self.state.preference_tab = crate::state::PreferenceTab::About;
+                        self.state.show_preferences = true;
+                    }
+                }
+                let response = ui.interact(rect, id, Sense::click());
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,

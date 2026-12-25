@@ -38,6 +38,9 @@ if [[ "$EXT" == zip ]]; then exe=.exe; fi
 for tool in gui ctl server; do
   cp "$bin_dir/open-360-link-$tool$exe" "$STAGE_DIR/"
 done
+if [[ "$ASSET_SUFFIX" != macos-* ]]; then
+  printf 'standalone\n' > "$STAGE_DIR/install-source"
+fi
 cp README.md "$STAGE_DIR/"
 mkdir -p "$STAGE_DIR/docs/images"
 cp docs/images/open-360-link.webp "$STAGE_DIR/docs/images/"
@@ -60,6 +63,9 @@ else
   tar -xzf "$archive" -C "$stage/check"
 fi
 unpacked="$stage/check/$STAGE_NAME"
+if [[ "$ASSET_SUFFIX" != macos-* ]]; then
+  cmp "$STAGE_DIR/install-source" "$unpacked/install-source"
+fi
 cmp docs/images/open-360-link.webp "$unpacked/docs/images/open-360-link.webp"
 for guide in development recording shortcuts vendor-controls vendor-shortcuts PROTOCOL; do
   cmp "docs/$guide.md" "$unpacked/docs/$guide.md"
@@ -83,6 +89,16 @@ fi
 echo "Verified $archive"
 
 if [[ "$TARGET" == *-apple-darwin ]]; then
-  "$python" scripts/ci/build-macos-app.py --target "$TARGET" --output "dist/${STAGE_NAME}.dmg" \
-    --prebuilt "$unpacked/open-360-link-gui" "$VERSION"
+  args=(--target "$TARGET" --output "dist/${STAGE_NAME}.dmg" --prebuilt "$unpacked/open-360-link-gui" "$VERSION")
+  if [[ "${OPEN360_SPARKLE_ENABLED:-}" == true ]]; then
+    archive_path=${OPEN360_SPARKLE_ARCHIVE:-}
+    if [[ -z "$archive_path" ]]; then
+      # sparkle_update.py checks the pinned digest before extracting anything.
+      archive_path="$stage/Sparkle-2.11.1.tar.xz"
+      curl -q --proto '=https' --fail --location --retry 2 --max-time 120 \
+        -o "$archive_path" https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-2.11.1.tar.xz
+    fi
+    args+=(--sparkle-archive "$archive_path" --sparkle-production)
+  fi
+  "$python" -B scripts/ci/build-macos-app.py "${args[@]}"
 fi

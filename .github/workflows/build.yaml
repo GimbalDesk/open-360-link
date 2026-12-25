@@ -218,6 +218,8 @@ jobs:
 
       - name: Build and verify the release packages
         if: inputs.full
+        env:
+          OPEN360_SPARKLE_ENABLED: ${{ vars.OPEN360_SPARKLE_ENABLED }}
         run: bash scripts/ci/package-release.sh "$TARGET" "$RELEASE_VERSION"
 
       # upload-artifact stops on DNS errors. Retry the upload once before discarding the build.

@@ -17,16 +17,21 @@ fn main() {
     }
     let source = "src/video_engine/avfoundation.m";
     let microphone = "src/video_engine/microphone.m";
+    let progress = "src/updates/progress.m";
+    println!("cargo:rerun-if-changed={progress}");
+    println!("cargo:rerun-if-changed=src/updates/progress.h");
     println!("cargo:rerun-if-changed={source}");
     println!("cargo:rerun-if-changed={microphone}");
     cc::Build::new()
         .file(source)
         .file(microphone)
+        .file(progress)
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("link_avfoundation");
     for framework in [
         "AVFoundation",
+        "AppKit",
         "Foundation",
         "IOKit",
         "CoreMedia",

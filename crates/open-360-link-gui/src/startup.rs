@@ -579,8 +579,19 @@ mod tests {
             job.send(Event::Devices(vec![info.clone()], info, Ok(vec![])));
             read_session(GuiTransport::Mock(late_camera), job).map(Some)
         });
+        let directory = tempfile::tempdir().unwrap();
+        let requests = crate::updates::tests::enabled(&mut app, directory.path());
+        app.poll_updates(&ctx);
+        assert!(matches!(
+            requests.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
         app.poll_discovery(&ctx);
         assert!(app.startup.timed_out());
+        app.poll_updates(&ctx);
+        crate::updates::tests::deliver(&requests);
+        app.poll_updates(&ctx);
+        assert!(has_text(&paint(&mut app, &ctx, None), "Update available"));
         assert!(has_text(&paint(&mut app, &ctx, None), "Camera unavailable"));
         let (finish_second, second_gate) = mpsc::channel();
         app.startup.spawn(&ctx, Duration::ZERO, move |_| {
@@ -720,13 +731,41 @@ mod tests {
             app.video_engine
                 .recording_fixture_frame([200, 60, 30], Duration::ZERO);
             assert_eq!(app.video_engine.microphone_status(), MicrophoneStatus::Off);
-            app.toggle_recording(&ctx);
+            let requests = crate::updates::tests::enabled(&mut app, directory.path());
+            app.poll_updates(&ctx);
+            if denied {
+                // This copy has an approved update already waiting before capture.
+                #[cfg(target_os = "macos")]
+                crate::updates::tests::enable_install(&mut app, directory.path());
+                crate::updates::tests::deliver(&requests);
+                app.poll_updates(&ctx);
+                app.toggle_recording(&ctx);
+            } else {
+                app.toggle_recording(&ctx);
+                crate::updates::tests::deliver(&requests);
+            }
+            let check_footer = |app: &mut Insta360App, expected| {
+                app.poll_updates(&ctx);
+                let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                    app.app_settings_footer(ui, &InsTheme::new(false));
+                });
+                out.textures_delta.clear();
+                assert_eq!(
+                    has_text(&out, "Update available"),
+                    expected,
+                    "recording busy = {}, saving MP4 = {}",
+                    app.state.recording_busy(),
+                    app.video_engine.is_saving_recording()
+                );
+            };
+            check_footer(&mut app, false);
             assert!(app.state.preparing_recording);
             assert!(!app.state.is_recording);
             app.video_engine
                 .recording_fixture_microphone(denied.then_some("Microphone permission denied."));
             wait_for_recording_setup(&mut app, &ctx);
             assert!(app.state.is_recording, "{:?}", app.state.toast_message);
+            check_footer(&mut app, false);
             assert!(match app.video_engine.microphone_status() {
                 MicrophoneStatus::Unavailable(reason) =>
                     denied && reason.contains("permission denied"),
@@ -781,10 +820,18 @@ mod tests {
                 ]).drop_without_applying_deltas();
             }
             assert!(!app.video_engine.is_recording());
+            assert!(!app.state.recording_busy());
+            assert!(app.video_engine.is_saving_recording());
+            check_footer(&mut app, false);
+            #[cfg(target_os = "macos")]
+            if denied {
+                crate::updates::tests::assert_no_install_during_save(&mut app);
+            }
             wait_until(|| {
                 app.poll_saved_recording();
                 !app.video_engine.is_saving_recording()
             });
+            check_footer(&mut app, true);
             let (toast, _, warning) = app.state.toast_message.as_ref().unwrap();
             assert!(toast.starts_with("Saved "), "{toast}");
             assert_eq!(*warning, denied, "{toast}");

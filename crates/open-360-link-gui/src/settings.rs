@@ -772,12 +772,22 @@ fn section(
             }
         }
         PreferenceTab::About => {
-            heading(ui, "Open 360 Link", theme);
-            ui.label(tr_format!(
-                "Version {}",
-                "Версия {}",
-                env!("CARGO_PKG_VERSION")
-            ));
+            let installed = |ui: &mut Ui| {
+                heading(ui, "Open 360 Link", theme);
+                ui.label(tr_format!(
+                    "Version {}",
+                    "Версия {}",
+                    env!("CARGO_PKG_VERSION")
+                ));
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(updates) = &mut state.updates {
+                updates.about(ui, theme, installed);
+            } else {
+                installed(ui);
+            }
+            #[cfg(target_arch = "wasm32")]
+            installed(ui);
             ui.add_space(16.0);
             heading(ui, tr("Camera"), theme);
             if connected {

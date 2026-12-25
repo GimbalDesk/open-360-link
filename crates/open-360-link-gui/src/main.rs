@@ -36,6 +36,8 @@ mod store_lock;
 mod theme;
 mod transport;
 #[cfg(not(target_arch = "wasm32"))]
+mod updates;
+#[cfg(not(target_arch = "wasm32"))]
 mod video_engine;
 #[cfg(target_arch = "wasm32")]
 use browser::video as video_engine;
@@ -108,12 +110,13 @@ pub struct Insta360App {
 
 impl Insta360App {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> std::io::Result<Self> {
         let mut app = Self::disconnected(CameraAppState::load());
+        app.state.updates = Some(updates::Updates::load()?);
         app_icon::init_window_chrome(cc);
         app.startup.watch_usb(&cc.egui_ctx);
         app.begin_discovery(&cc.egui_ctx);
-        app
+        Ok(app)
     }
 
     fn disconnected(state: CameraAppState) -> Self {
@@ -837,6 +840,8 @@ impl Insta360App {
 
 impl eframe::App for Insta360App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(target_os = "macos")]
+        self.handoff_update();
         self.clear_camera_interaction().finish(&self.controller);
     }
 
@@ -937,6 +942,8 @@ impl eframe::App for Insta360App {
 
         self.poll_camera(ctx, Instant::now());
         self.update_background_shortcuts(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_updates(ctx);
     }
 
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -969,6 +976,10 @@ fn main() {}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
+    #[cfg(target_os = "macos")]
+    if updates::mac::run_worker() {
+        return Ok(());
+    }
     tracing_subscriber::fmt::init();
     let app_icon = AppIcon::load();
 
@@ -990,7 +1001,7 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| {
             theme::configure(&cc.egui_ctx);
-            let mut app = Insta360App::new(cc);
+            let mut app = Insta360App::new(cc)?;
             app.state.appearance = settings::Appearance::load();
             app.state.app_icon = app_icon;
             #[cfg(target_os = "windows")]

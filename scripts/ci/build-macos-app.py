@@ -165,7 +165,31 @@ def main():
         metavar=("EXECUTABLE", "VERSION"),
         help="package the GUI and version already verified by the release build",
     )
+    parser.add_argument("--sparkle-archive", type=Path)
+    parser.add_argument("--sparkle-public-key")
+    parser.add_argument("--sparkle-feed")
+    parser.add_argument(
+        "--sparkle-production",
+        action="store_true",
+        help="Embed the repository’s public key and official feed for the target architecture",
+    )
     args = parser.parse_args()
+    if args.sparkle_production:
+        if args.sparkle_feed is not None or args.sparkle_public_key is not None:
+            parser.error("Production Sparkle settings cannot be overridden.")
+        from sparkle_update import FEEDS, PUBLIC_KEY
+
+        args.sparkle_feed = FEEDS[
+            MAC_ARCH[args.target] if args.target else platform.machine()
+        ]
+        args.sparkle_public_key = PUBLIC_KEY
+    sparkle = (args.sparkle_archive, args.sparkle_public_key, args.sparkle_feed)
+    if any(value is not None for value in sparkle) and not (
+        all(sparkle) and args.prebuilt
+    ):
+        parser.error(
+            "Sparkle requires a prebuilt GUI, archive, public key and HTTPS feed."
+        )
     output = args.output.expanduser().absolute()
     if sys.platform != "darwin" or output.suffix not in {".app", ".dmg"}:
         parser.error("Build on macOS and choose an output path ending in .app or .dmg.")
@@ -200,6 +224,8 @@ def main():
         shutil.copy2(ROOT / "assets/orbit-lens.icns", contents / "Resources")
         # The Homebrew formula also installs the combined font notices by this name.
         shutil.copy2(ROOT / "assets/fonts/Inter-LICENSE.txt", contents / "Resources")
+        if args.prebuilt:
+            (contents / "Resources" / "install-source").write_text("standalone\n")
         metadata = {
             "CFBundleExecutable": EXECUTABLE,
             "CFBundleIdentifier": BUNDLE_ID,
@@ -212,6 +238,10 @@ def main():
             "NSMicrophoneUsageDescription": "Include microphone audio in your video recordings.",
             "NSHighResolutionCapable": True,
         }
+        if all(sparkle):
+            from sparkle_update import embed
+
+            embed(contents, metadata, arch, *sparkle)
         if revision:
             metadata["GimbalDeskSourceRevision"] = revision
         with (contents / "Info.plist").open("wb") as handle:

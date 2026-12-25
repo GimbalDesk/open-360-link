@@ -75,6 +75,8 @@ pub struct CameraAppState {
     pub right_tab: RightSidebarTab,
     pub toolbar_popup: ToolbarPopup,
     pub show_preferences: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) updates: Option<crate::updates::Updates>,
     pub preference_tab: PreferenceTab,
     pub(crate) shortcut_bindings: crate::shortcuts::ShortcutBindings,
     pub(crate) shortcut_capture: Option<crate::shortcut_actions::ShortcutAction>,
@@ -361,6 +363,8 @@ impl Default for CameraAppState {
             right_tab: RightSidebarTab::View,
             toolbar_popup: ToolbarPopup::None,
             show_preferences: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            updates: None,
             preference_tab: PreferenceTab::General,
             shortcut_bindings: Default::default(),
             shortcut_capture: None,

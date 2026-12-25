@@ -1,0 +1,78 @@
+name: Publish signed Mac updates
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - .github/workflows/sparkle.yaml
+      - scripts/ci/publish-sparkle.py
+      - scripts/ci/sparkle_update.py
+      - scripts/ci/sparkle-public-key.txt
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Leave blank to verify setup only. To retry publication, enter the latest stable tag including v.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check-setup:
+    name: Verify signing setup without publishing
+    if: >-
+      github.repository == 'GimbalDesk/open-360-link' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == ''))
+    environment: sparkle-signing
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check that the environment secret matches the app
+        env:
+          OPEN360_SPARKLE_ENABLED: ${{ vars.OPEN360_SPARKLE_ENABLED }}
+          OPEN360_SPARKLE_PRIVATE_KEY: ${{ secrets.OPEN360_SPARKLE_PRIVATE_KEY }}
+        run: python3 -B scripts/ci/publish-sparkle.py check-setup
+
+  publish:
+    if: >-
+      github.repository == 'GimbalDesk/open-360-link' &&
+      vars.OPEN360_SPARKLE_ENABLED == 'true' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.tag != ''))
+    concurrency:
+      group: sparkle-updates
+      cancel-in-progress: false
+    environment: sparkle-signing
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the published Mac downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/publish-sparkle.py prepare
+      - name: Sign both disk images and update feeds
+        env:
+          OPEN360_SPARKLE_PRIVATE_KEY: ${{ secrets.OPEN360_SPARKLE_PRIVATE_KEY }}
+        run: python3 -B scripts/ci/publish-sparkle.py sign
+      - name: Publish both feeds in one commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/publish-sparkle.py publish

@@ -33,7 +33,8 @@ def download_notes(repo, tag, names):
     table = "\n".join(rows)
     return f"""{table}
 
-For the desktop app on macOS, choose the `.dmg`.
+On macOS, choose the `.dmg` or [install the desktop app with Homebrew](https://github.com/GimbalDesk/homebrew-tap#install-the-mac-app).
+Install FFmpeg separately for MP4 recording on Mac.
 On Windows or Linux, extract the archive and run `open-360-link-gui.exe` or `./open-360-link-gui`.
 
 [Installation guide](https://github.com/{repo}#install) · [SHA-256 checksums]({base}/{MANIFEST})"""

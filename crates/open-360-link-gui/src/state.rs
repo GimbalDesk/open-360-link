@@ -95,6 +95,7 @@ pub struct CameraAppState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) preview_diagnostics: Option<crate::video_engine::PreviewDiagnostics>,
     pub(crate) preparing_recording: bool,
+    pub(crate) show_recording_setup: bool,
     pub is_recording: bool,
     pub recording_started: Option<Instant>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -382,6 +383,7 @@ impl Default for CameraAppState {
             #[cfg(not(target_arch = "wasm32"))]
             preview_diagnostics: None,
             preparing_recording: false,
+            show_recording_setup: false,
             is_recording: false,
             recording_started: None,
             #[cfg(not(target_arch = "wasm32"))]

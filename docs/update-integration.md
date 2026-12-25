@@ -10,12 +10,12 @@ For a local Mac build with the standalone marker, run these commands from the co
 
 ```sh
 cargo build --locked --release -p open-360-link-gui
-python3 scripts/ci/build-macos-app.py --prebuilt target/release/open-360-link-gui 1.3.0 --output "dist/updates/Open 360 Link.app"
+python3 scripts/ci/build-macos-app.py --prebuilt target/release/open-360-link-gui 1.4.1 --output "dist/updates/Open 360 Link.app"
 ```
 
 To enable signed updates in this local build, append `--sparkle-archive "$OPEN360_SPARKLE_ARCHIVE" --sparkle-production` to the Python command. Set the archive path to the official Sparkle 2.11.1 tar.xz file. The build needs only the public key. It cannot install a standalone release until signed feeds have been published.
 
-The [packager](../scripts/ci/build-macos-app.py) writes the marker for prebuilt apps before signing. [Windows and Linux packages](../scripts/ci/package-release.sh) carry it beside the executable. Bare source builds have manual checks only. The existing tap has no explicit marker. The app recognizes the default formula by its FFmpeg resource and exact versioned directory under `Cellar/open-360-link`. Versioned formulas, HEAD and unrecognized layouts keep manual checks. The [Homebrew workflow](../.github/workflows/homebrew.yaml) updates the tap independently when a stable release is published.
+The [packager](../scripts/ci/build-macos-app.py) writes the marker for prebuilt apps before signing. [Windows and Linux packages](../scripts/ci/package-release.sh) carry it beside the executable. Bare source builds have manual checks only. The original Homebrew formula has no explicit marker. Its FFmpeg path file remains a lookup hint even when FFmpeg is absent. The app recognizes the default formula by its FFmpeg resource and exact versioned directory under `Cellar/open-360-link`. Versioned formulas, HEAD and unrecognized layouts keep manual checks. The [Homebrew workflow](../.github/workflows/homebrew.yaml) updates the tap independently when a stable release is published.
 
 ## Installing on macOS
 
@@ -25,13 +25,15 @@ Manual installation opens a progress panel. Homebrew shows the refresh, version 
 
 The app defers while capture is starting, recording, saving video or saving a screenshot. A second running copy blocks replacement. Automatic installation requires a validated result less than 24 hours old, no pending check and no skip for that version. To retry after a failure, check again and confirm the install manually.
 
-**Homebrew.** About shows a newer stable release as available. The app must be the current stable, unpinned `gimbaldesk/tap/open-360-link` formula under `/opt/homebrew` or `/usr/local`. The app checks the receipt, active symlink, keg name and pin before proceeding. After the GUI exits, the worker refreshes Homebrew metadata, then checks the linked version, tap, pin and available version in `brew info --json=v2`. The upgrade proceeds only if Homebrew offers the approved version. Only `brew upgrade --formula gimbaldesk/tap/open-360-link` is requested. Homebrew can also upgrade dependencies. The worker verifies the resulting bundle and signature before reopening it. There is no separate Sparkle download for Homebrew users.
+**Homebrew formula.** About shows a newer stable release as available. The app must be the current stable, unpinned `gimbaldesk/tap/open-360-link` formula under `/opt/homebrew` or `/usr/local`. The app checks the receipt, active symlink, keg name and pin before proceeding. After the GUI exits, the worker refreshes Homebrew metadata, then checks the linked version, tap, pin and available version in `brew info --json=v2`. The upgrade proceeds only if Homebrew offers the approved version. Only `brew upgrade --formula gimbaldesk/tap/open-360-link` is requested. Homebrew can also upgrade dependencies. The worker verifies the resulting bundle and signature before reopening it. The formula uses Homebrew for installation.
+
+**Homebrew cask.** The `open-360-link-app` cask installs the unmodified desktop DMG bundle in Applications and declares `auto_updates true`. The app uses the standalone Sparkle channel. The optional `open-360-link-tools` formula updates the CLI and server independently. [Migration guide](https://github.com/GimbalDesk/homebrew-tap#switch-from-the-original-formula).
 
 **Standalone.** The [Sparkle helper](../crates/open-360-link-gui/src/updates/sparkle.m) runs after the GUI exits on macOS 12 or later. It requires a signed feed, the approved version, the architecture-specific GitHub DMG and archive validation before extraction. It refuses delta updates, packages and information-only entries. Apps running from a mounted image or App Translocation use manual installation. Existing releases require a one-time upgrade into a build that includes the updater.
 
 ### Enabling standalone distribution
 
-The [checked-in public key](../scripts/ci/sparkle-public-key.txt) belongs to the Sparkle account `org.gimbaldesk.open-360-link.sparkle` in the signing Mac’s login Keychain. Keep this identity for subsequent releases. The [packager](../scripts/ci/package-release.sh) enables Sparkle only when the repository variable `OPEN360_SPARKLE_ENABLED` is exactly `true`. Homebrew upgrades are independent of this setting.
+The [checked-in public key](../scripts/ci/sparkle-public-key.txt) belongs to the Sparkle account `org.gimbaldesk.open-360-link.sparkle` in the signing Mac’s login Keychain. Keep this identity for subsequent releases. The [packager](../scripts/ci/package-release.sh) enables Sparkle only when the repository variable `OPEN360_SPARKLE_ENABLED` is exactly `true`. Homebrew formula upgrades are independent of this setting.
 
 #### One-time setup in the GitHub web interface
 

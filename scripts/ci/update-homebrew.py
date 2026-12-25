@@ -55,7 +55,7 @@ def publish(tag):
         if run["conclusion"] == "success" and any(
             job["name"] == "publish" and job["conclusion"] == "success" for job in jobs
         ):
-            print(f"Homebrew formulas for {tag} verified and published.")
+            print(f"Homebrew recipes for {tag} verified and published.")
             return
         if fallback or run["conclusion"] != "failure" or not arm_unavailable(jobs):
             raise SystemExit(f"Homebrew publication for {tag} did not succeed: {url}")

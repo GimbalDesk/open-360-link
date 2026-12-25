@@ -1,6 +1,7 @@
 use super::{
     microphone::{MicrophoneCapture, MicrophoneTrack, SAMPLE_RATE},
     recording_command, wait_for_process, Frame, MicrophoneStatus, RecordingCodec, RecordingEncoder,
+    RecordingError,
 };
 use std::{
     fs,
@@ -100,7 +101,7 @@ impl Recording {
         encoder: RecordingEncoder,
         microphone: Option<MicrophoneCapture>,
         ffmpeg: fn() -> Command,
-    ) -> Result<(Self, RecordingInput), String> {
+    ) -> Result<(Self, RecordingInput), RecordingError> {
         let directory = path.parent().expect("recording path has a parent");
         fs::create_dir_all(directory)
             .map_err(|e| format!("Failed to create video directory: {e}"))?;
@@ -114,8 +115,8 @@ impl Recording {
             .stderr(log)
             .spawn()
             .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => format!("FFmpeg was not found. {}", codec.requirement()),
-                _ => format!("Could not start the FFmpeg recorder: {error}"),
+                io::ErrorKind::NotFound => RecordingError::MissingFfmpeg,
+                _ => RecordingError::Other(format!("Could not start the FFmpeg recorder: {error}")),
             })?;
         let stdin = process.stdin.take().expect("FFmpeg stdin was piped");
 

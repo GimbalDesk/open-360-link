@@ -22,6 +22,14 @@ Use the **Downloads** table on the [latest release page](https://github.com/Gimb
 
 On **Windows and Linux**, live preview requires [FFmpeg 5.1 or later](docs/development.md#platform-notes). Check that `ffmpeg -version` works in a new terminal, then restart Open 360 Link. On **macOS**, preview works without FFmpeg. [MP4 recording](docs/recording.md) requires FFmpeg on all three platforms.
 
+### Install with Homebrew on macOS
+
+For the desktop app in **Applications**, run `brew install --cask gimbaldesk/tap/open-360-link-app`. This installs the same app as the Mac disk image. Choose either method for a single copy. Use **App settings → About** to check for updates and optionally install them on quit on macOS 12 or later.
+
+- For MP4 recording, run `brew install ffmpeg` if needed. Camera controls, screenshots and preview work without it.
+- For the CLI and server alongside the app, run `brew install gimbaldesk/tap/open-360-link-tools`.
+- Already using the original `gimbaldesk/tap/open-360-link` formula? Keep updating through Homebrew or [switch to the cask](https://github.com/GimbalDesk/homebrew-tap#switch-from-the-original-formula) to put the app in Applications.
+
 ## Getting started
 
 1. Connect the Link by USB. The app detects it automatically. If you have several cameras, choose one from the list on the right. Click **Refresh cameras** if a camera is missing.
@@ -59,14 +67,6 @@ In **1.2.0 and later**, **Color → Reset sliders** restores the camera’s defa
 - **Capture video and stills.** Save PNG screenshots or record MP4s in H.264 or H.265 (HEVC) with a microphone of your choice. To find your files, go to **App settings → General → Capture folders** and click **Open folder** next to **Screenshots** or **Recordings**. [Recording setup and FFmpeg requirements](docs/recording.md)
 - **Keep controls handy during a call.** Switch to the compact toolbar or customize your keyboard shortcuts under **App settings → Controls**. [Keyboard shortcuts](docs/shortcuts.md)
 - **Tune the camera itself.** On supported models, the **Device** tab offers gesture controls, microphone modes, mirroring, and horizon leveling.
-- **Install with Homebrew.** The tap packages the Mac app and command-line tools together.
-
-  ```sh
-  brew install gimbaldesk/tap/open-360-link
-  open "$(brew --prefix gimbaldesk/tap/open-360-link)/Open 360 Link.app"
-  ```
-
-  Update with `brew upgrade gimbaldesk/tap/open-360-link`. See [GimbalDesk Homebrew tap](https://github.com/GimbalDesk/homebrew-tap) for versioned installs.
 - **Automate your camera.** Use the CLI or local HTTP/WebSocket server with scripts, Stream Deck, or OBS. [CLI and server guide](docs/development.md#cli-and-server-usage)
 - **Build from source.** [Developer guide](docs/development.md#building-from-source)
 

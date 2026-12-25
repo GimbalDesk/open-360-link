@@ -4,6 +4,14 @@ With a live camera preview, click **Record video** and then **Stop recording**. 
 
 Switching to **Compact controls** keeps recording. The toolbar shows the elapsed time and **Stop recording**. During setup, **Cancel recording setup** stops the attempt before recording starts. You can also return to **Full window** at any time.
 
+## Set up FFmpeg
+
+On macOS, preview, camera controls and screenshots work without FFmpeg. To record MP4 video, install FFmpeg separately. The app looks for it in your Homebrew installation and on your PATH.
+
+If you choose **Record video** without FFmpeg, click **Copy install command**, paste `brew install ffmpeg` into Terminal and run it. Return to the app and click **Retry recording** when installation finishes. Copying the command leaves the preview running and does not start a recording. If you have the app in compact mode, it returns to the full window for setup.
+
+On Windows and Linux, live preview also requires FFmpeg. See [platform setup](development.md#platform-notes). If FFmpeg is installed but cannot encode the selected format, check codec support or try a lower resolution.
+
 ## Recording codec
 
 - **H.264** is the default for new and existing installations. It requires FFmpeg with `libx264`.

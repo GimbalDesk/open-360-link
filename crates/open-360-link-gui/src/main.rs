@@ -39,6 +39,8 @@ mod transport;
 mod updates;
 #[cfg(not(target_arch = "wasm32"))]
 mod video_engine;
+#[cfg(not(target_arch = "wasm32"))]
+mod recording_setup;
 #[cfg(target_arch = "wasm32")]
 use browser::video as video_engine;
 mod wheel_zoom;
@@ -712,6 +714,12 @@ impl Insta360App {
             return;
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.state.show_recording_setup {
+            self.recording_setup(ctx);
+            return;
+        }
+
         if self.state.show_factory_reset_pop {
             let modal = egui::Modal::new(egui::Id::unique("factory-reset"))
                 .show(ctx, |ui| {
@@ -794,6 +802,7 @@ impl Insta360App {
         let state = &self.state;
         let sidebar_visible = state.ui_mode == UiMode::MainWindow;
         state.show_preferences
+            || state.show_recording_setup
             || state.show_factory_reset_pop
             || state.show_deskview_pitch_pop
             || state.show_pause_track_overlay

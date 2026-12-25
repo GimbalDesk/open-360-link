@@ -903,8 +903,7 @@ impl Insta360App {
             RecordingAvailability::Checking => return,
             RecordingAvailability::Unavailable(reason) => {
                 self.state.preparing_recording = false;
-                self.video_engine.cancel_recording_microphone();
-                self.state.show_toast(reason, true);
+                self.recording_setup_error(ctx, reason);
                 return;
             }
             RecordingAvailability::Available => {}
@@ -913,7 +912,7 @@ impl Insta360App {
             return;
         }
         self.state.preparing_recording = false;
-        self.begin_recording(codec);
+        self.begin_recording(ctx, codec);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -935,7 +934,7 @@ impl Insta360App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn begin_recording(&mut self, codec: RecordingCodec) {
+    fn begin_recording(&mut self, ctx: &egui::Context, codec: RecordingCodec) {
         match self
             .video_engine
             .start_recording(&self.state.recording_dir, codec)
@@ -951,10 +950,7 @@ impl Insta360App {
                     );
                 }
             }
-            Err(message) => {
-                self.video_engine.cancel_recording_microphone();
-                self.state.show_toast(message, true);
-            }
+            Err(error) => self.recording_setup_error(ctx, error),
         }
     }
 }

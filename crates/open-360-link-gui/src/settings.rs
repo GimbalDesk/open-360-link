@@ -554,7 +554,7 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme, options: R
             }
             let explanation = match &hevc {
                 RecordingAvailability::Checking => "Checking H.265 support…",
-                RecordingAvailability::Unavailable(reason) => reason,
+                RecordingAvailability::Unavailable(reason) => reason.message(),
                 RecordingAvailability::Available => return,
             };
             ui.label(RichText::new(explanation).small().color(theme.text02));
@@ -563,6 +563,13 @@ fn general(ui: &mut Ui, state: &mut CameraAppState, theme: &InsTheme, options: R
                 ui.ctx().request_repaint();
             }
         });
+
+        if matches!(
+            hevc,
+            RecordingAvailability::Unavailable(crate::video_engine::RecordingError::MissingFfmpeg)
+        ) {
+            crate::recording_setup::install_instructions(ui);
+        }
 
         ui.add_space(8.0);
         let mut microphone = state.recording_microphone;

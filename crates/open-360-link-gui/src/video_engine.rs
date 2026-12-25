@@ -161,7 +161,34 @@ impl RecordingCodec {
 pub enum RecordingAvailability {
     Checking,
     Available,
-    Unavailable(String),
+    Unavailable(RecordingError),
+}
+
+#[derive(Clone, Debug)]
+pub enum RecordingError {
+    MissingFfmpeg,
+    Other(String),
+}
+
+impl RecordingError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::MissingFfmpeg => "MP4 recording requires FFmpeg.",
+            Self::Other(message) => message,
+        }
+    }
+}
+
+impl From<String> for RecordingError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for RecordingError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -172,7 +199,7 @@ enum RecordingEncoder {
     VideoToolbox,
 }
 
-type EncoderResult = Result<RecordingEncoder, String>;
+type EncoderResult = Result<RecordingEncoder, RecordingError>;
 
 enum EncoderProbe {
     Checking(mpsc::Receiver<EncoderResult>),
@@ -268,20 +295,20 @@ fn probe_encoder(codec: RecordingCodec, mode: Format, ffmpeg: fn() -> Command) -
             .stdin(Stdio::from(frame))
             .spawn()
             .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => {
-                    format!("FFmpeg was not found. {}", codec.requirement())
-                }
-                _ => format!("Could not run FFmpeg to check {}: {e}", codec.name()),
+                std::io::ErrorKind::NotFound => RecordingError::MissingFfmpeg,
+                _ => RecordingError::Other(format!(
+                    "Could not run FFmpeg to check {}: {e}", codec.name()
+                )),
             })?;
         if wait_for_process(&mut child, Duration::from_secs(5)).is_ok_and(|status| status.success())
         {
             return Ok(encoder);
         }
     }
-    Err(format!(
+    Err(RecordingError::Other(format!(
         "FFmpeg could not encode {} at {}×{} ({} fps). {}",
         codec.name(), mode.width, mode.height, mode.fps, codec.requirement(),
-    ))
+    )))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1173,7 +1200,7 @@ impl VideoPreviewEngine {
         &mut self,
         save_dir: &Path,
         codec: RecordingCodec,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<PathBuf, RecordingError> {
         if self.recording.is_some() || self.saving_recording.is_some() {
             return Err("Finish the current recording before starting another one.".into());
         }

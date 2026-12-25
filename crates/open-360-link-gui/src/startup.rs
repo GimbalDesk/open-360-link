@@ -927,6 +927,66 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_ffmpeg_offers_copy_and_retry_without_interrupting_preview() {
+        let ctx = Context::default();
+        crate::theme::configure(&ctx);
+        let (mut app, _, _) = connected_fixture();
+        let directory = tempfile::tempdir().unwrap();
+        app.state.recording_dir = directory.path().to_owned();
+        app.state.recording_microphone = false;
+        app.state.recording_codec = Some(RecordingCodec::H264);
+        app.video_engine.recording_fixture_frame([100; 3], Duration::ZERO);
+        app.video_engine.set_recording_ffmpeg(|| {
+            std::process::Command::new("/nonexistent/open-360-link-test/ffmpeg")
+        });
+        app.toggle_recording(&ctx);
+        wait_for_recording_setup(&mut app, &ctx);
+        let click = |app: &mut Insta360App, label: &str| {
+            paint(app, &ctx, None);
+            let output = paint(app, &ctx, None);
+            assert!(has_text(&output, "brew install ffmpeg"));
+            let pos = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let bounds = t.visual_bounding_rect();
+                    assert!(s.clip_rect.expand(1.).contains_rect(bounds));
+                    Some(bounds.center())
+                }
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing button {label}"));
+            let mut commands = Vec::new();
+            for pressed in [true, false] {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 700.))),
+                    events: vec![
+                        InputEvent::PointerMoved(pos),
+                        InputEvent::PointerButton {
+                            pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| app.render_modals(ui.ctx(), &InsTheme::new(false)));
+                out.textures_delta.clear();
+                commands.extend(out.platform_output.commands);
+            }
+            commands
+        };
+        let commands = click(&mut app, "Copy install command");
+        assert!(commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(s) if s == "brew install ffmpeg")));
+        assert!(!app.state.preparing_recording);
+        click(&mut app, "Retry recording");
+        assert!(app.state.preparing_recording);
+        wait_for_recording_setup(&mut app, &ctx);
+        assert!(has_text(&paint(&mut app, &ctx, None), "brew install ffmpeg"));
+        paint(&mut app, &ctx, Some(Key::Escape));
+        assert!(!has_text(&paint(&mut app, &ctx, None), "brew install ffmpeg"));
+        assert!(!app.state.is_recording);
+        assert!(app.video_engine.has_live_physical_frame());
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+    }
+
     #[test]
     fn unavailable_recording_encoders_report_failure_without_disturbing_the_live_preview() {
         let ctx = Context::default();

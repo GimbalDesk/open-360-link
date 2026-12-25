@@ -128,13 +128,19 @@ Allow desktop app access under **Settings → Privacy & security → Camera**. U
 
 ### macOS
 
-On macOS, preview uses AVFoundation directly without requiring FFmpeg. Launch the app bundle installed from the DMG or Homebrew for its camera and microphone permission metadata. Allow Camera access for preview and Microphone access to record audio. On Apple Silicon, the Homebrew formula also installs FFmpeg. On Intel Macs, install FFmpeg separately if you want MP4 recording.
+On macOS, preview uses AVFoundation directly without requiring FFmpeg. Launch the app bundle installed from the DMG or Homebrew for its camera and microphone permission metadata. Allow Camera access for preview and Microphone access to record audio. On Apple Silicon and Intel, run `brew install ffmpeg` for MP4 recording if needed. See [recording setup](recording.md#set-up-ffmpeg).
 
 The preview format picker applies each change to aspect ratio, resolution, or frame rate immediately. If the requested format fails, the app looks for a supported format in the selected orientation. In **App settings → General**, changing the icon updates the Dock and Command-Tab while the app runs. Finder displays the bundled Orbit Lens icon.
 
+#### Native recording experiment
+
+Run `swift scripts/ci/probe-macos-recording.swift` on a Mac with the Command Line Tools installed. The probe sends synthetic 1280×720 BGRA frames to AVAssetWriter, writes H.264 and HEVC MP4 files, and decodes each with AVAssetReader. It checks presentation timestamps across a 200 ms gap without a camera, microphone or FFmpeg. The probe runs outside the app.
+
+The native writer can accept the same pixel format as the AVFoundation preview. A production backend would need a bounded queue on the recording worker to avoid blocking preview, a common clock for video and 48 kHz microphone samples, and AAC encoding. Before changing the default, verify audio sync, failed microphone fallback, variable capture rates, reconnects, and finalization after a format change or quit. Keep the existing FFmpeg path available on Macs without the selected native encoder.
+
 ## CLI and Server Usage
 
-Homebrew and the release archives include the GUI, CLI, and server. Add `--HEAD` to the Homebrew install command to compile the current `master` from source. The Mac disk image contains the GUI. If you installed the CLI or server, substitute `open-360-link-ctl` or `open-360-link-server` for the corresponding `cargo run -p … --` prefix below.
+The Mac disk image and Homebrew cask contain the GUI. Install `gimbaldesk/tap/open-360-link-tools` for just the CLI and server. The original `gimbaldesk/tap/open-360-link` formula and release archives include all three programs. Use `brew install --HEAD gimbaldesk/tap/open-360-link` to compile the current `master` from source. If you installed the CLI or server, substitute `open-360-link-ctl` or `open-360-link-server` for the corresponding `cargo run -p … --` prefix below.
 
 ### Command-Line Interface (`open-360-link-ctl`)
 

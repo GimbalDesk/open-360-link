@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   dispatch:
-    name: Publish and verify the Homebrew formulas
+    name: Publish and verify the formulas and desktop cask
     if: github.repository == 'GimbalDesk/open-360-link' && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
     timeout-minutes: 100

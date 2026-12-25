@@ -366,7 +366,8 @@ pub(super) struct Installer {
     pub backend: Backend,
     // All running copies hold a shared lock. Only the last clean exit can
     // transfer an exclusive lock to a worker, which owns it through replacement.
-    guard: File,
+    pub(super) guard: File,
+    worker_started: bool,
     pub confirming: Option<String>,
     pub blocked: bool,
     pub pinned: bool,
@@ -376,6 +377,16 @@ pub(super) struct Installer {
     pub(super) handed_off: Option<(String, bool)>,
     #[cfg(test)]
     pub(super) brew_app: Option<PathBuf>,
+}
+
+impl Drop for Installer {
+    fn drop(&mut self) {
+        // An unrelated child may still hold a duplicate between fork and exec.
+        // Only a successfully spawned update worker should keep the lock.
+        if !self.worker_started {
+            let _ = self.guard.unlock();
+        }
+    }
 }
 
 impl Installer {
@@ -405,6 +416,7 @@ impl Installer {
             pinned,
             backend,
             guard,
+            worker_started: false,
             confirming: None,
             blocked: false,
             restart: None,
@@ -540,6 +552,7 @@ impl Updates {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
+        installer.worker_started = true;
         Ok(())
     }
 }

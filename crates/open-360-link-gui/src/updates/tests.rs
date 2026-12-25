@@ -544,6 +544,13 @@ mod installs {
         window
     }
 
+    // A concurrent fork can keep the same file description open until exec.
+    fn inherited_guard(window: &Window) -> std::fs::File {
+        let updates = window.app.state.updates.as_ref().unwrap();
+        let installer = updates.installer.as_ref().unwrap();
+        installer.guard.try_clone().unwrap()
+    }
+
     fn quit(window: &mut Window) -> Option<(String, bool)> {
         eframe::App::on_exit(&mut window.app, None);
         window
@@ -577,6 +584,7 @@ mod installs {
             window.click(action);
             window.click("Install now");
             window.see("Close other copies of Open 360 Link, then try again.");
+            let _inherited = inherited_guard(&other);
             drop(other);
             window.click("Install now");
             assert_eq!(quit(&mut window), Some((future(4), true)));
@@ -862,6 +870,7 @@ esac
             }
             if case == "consented" {
                 assert_eq!(quit(&mut window), Some((future(4), false)));
+                let _inherited = inherited_guard(&window);
                 drop(window);
                 let mut reopened = app(dir.path(), MAC);
                 reopened.about();

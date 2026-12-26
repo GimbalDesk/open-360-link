@@ -4,12 +4,12 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>Open 360 Link</title>
     <item>
-      <title>Open 360 Link 1.4.1</title>
-      <sparkle:version>1.4.1</sparkle:version>
-      <enclosure url="https://github.com/GimbalDesk/open-360-link/releases/download/v1.4.1/open-360-link-v1.4.1-macos-x86_64.dmg" length="6858240" type="application/octet-stream" sparkle:edSignature="sgAWjpf8ahFR3TUB/lbjy4+/YInknVsCmleaMxmNOo6ChGltHkqby3HMRe0OCQIno0+/z96qSio8s0FoVMRPBg=="></enclosure>
+      <title>Open 360 Link 1.5.0</title>
+      <sparkle:version>1.5.0</sparkle:version>
+      <enclosure url="https://github.com/GimbalDesk/open-360-link/releases/download/v1.5.0/open-360-link-v1.5.0-macos-x86_64.dmg" length="6858752" type="application/octet-stream" sparkle:edSignature="65J2ZMug+daxt64I1n1gZd3AnHseu0F50oSwjBun1y4TTGyo83QxzuQ84N69GK5dKGEttmxAnWCto/Vg7SiABQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: n2qpubp0D0XQ9WgrICMf96lSDsRQkmbxVzAtIBKNIxEa+Df8DudXRLXjf3yIH7teOmGzpYLVm4Dffq1KvV2eBw==
+edSignature: akPyJGL95l5WCCkMqqlAFFwkbtfsDZv1K0LjtjbrTM4v7tGyQ5djvUgxlgP6iiD1y4mCrwyzVXCExxwYAX2dCw==
 length: 857
 -->

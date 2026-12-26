@@ -1,4 +1,4 @@
-//! One bounded call to GitHub. Keep the system's TLS and proxy settings.
+//! Bounded GitHub requests. Keep the system's TLS and proxy settings.
 //! The caller only invokes this on a short-lived worker.
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
@@ -15,7 +15,7 @@ fn system_tool(name: &str) -> Command {
     command
 }
 
-pub(super) fn fetch(etag: Option<&str>) -> io::Result<Vec<u8>> {
+fn curl() -> Command {
     #[cfg(target_os = "windows")]
     let mut curl = system_tool("curl.exe");
     #[cfg(target_os = "macos")]
@@ -23,7 +23,7 @@ pub(super) fn fetch(etag: Option<&str>) -> io::Result<Vec<u8>> {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut curl = Command::new("curl");
 
-    // -q must be first. Do not load a user's curlrc or follow redirects.
+    // -q must be first. Ignore curlrc and opt into redirects only for downloads.
     curl.args([
         "-q",
         "--silent",
@@ -31,20 +31,49 @@ pub(super) fn fetch(etag: Option<&str>) -> io::Result<Vec<u8>> {
         "=https",
         "--connect-timeout",
         "4",
-        "--max-time",
-        "10",
-        "--include",
         "--suppress-connect-headers",
         "--user-agent",
         "Open-360-Link",
+    ]);
+    curl
+}
+
+pub(super) fn fetch(etag: Option<&str>) -> io::Result<Vec<u8>> {
+    let mut curl = curl();
+    curl.args([
+        "--max-time",
+        "10",
+        "--include",
         "--header",
         "Accept: application/vnd.github+json",
     ]);
     if let Some(value) = etag.filter(|s| valid_etag(s)) {
         curl.arg("--header").arg(format!("If-None-Match: {value}"));
     }
+    read_response(curl.arg(LATEST), LIMIT)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(super) fn download(url: &str, limit: u64) -> io::Result<Vec<u8>> {
+    // GitHub redirects release downloads to its asset host.
+    read_response(
+        curl().args([
+            "--fail",
+            "--location",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+            "--max-time",
+            "120",
+            url,
+        ]),
+        limit,
+    )
+}
+
+fn read_response(curl: &mut Command, limit: u64) -> io::Result<Vec<u8>> {
     let mut child = curl
-        .arg(LATEST)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -54,9 +83,9 @@ pub(super) fn fetch(etag: Option<&str>) -> io::Result<Vec<u8>> {
         .stdout
         .take()
         .unwrap()
-        .take(LIMIT + 1)
+        .take(limit + 1)
         .read_to_end(&mut raw);
-    if result.is_err() || raw.len() as u64 > LIMIT {
+    if result.is_err() || raw.len() as u64 > limit {
         let _ = child.kill();
         let _ = child.wait();
         result?;

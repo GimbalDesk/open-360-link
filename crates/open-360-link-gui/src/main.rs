@@ -849,7 +849,7 @@ impl Insta360App {
 
 impl eframe::App for Insta360App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_arch = "wasm32"))]
         self.handoff_update();
         self.clear_camera_interaction().finish(&self.controller);
     }
@@ -985,8 +985,8 @@ fn main() {}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
-    #[cfg(target_os = "macos")]
-    if updates::mac::run_worker() {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    if updates::run_worker() {
         return Ok(());
     }
     tracing_subscriber::fmt::init();

@@ -1,4 +1,19 @@
-//! Desktop release checks. Only supported Mac installations can opt into a handoff on quit.
+//! Desktop release checks and opt-in installation for supported packages.
+mod install;
+#[cfg(any(test, target_os = "linux", windows))]
+mod portable;
+#[cfg(test)]
+mod portable_tests;
+#[cfg(not(target_os = "macos"))]
+mod worker;
+use install::Installer;
+#[cfg(target_os = "macos")]
+use mac::Backend;
+
+#[cfg(target_os = "macos")]
+pub(crate) use mac::run_worker;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use worker::run_worker;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 mod net;
@@ -31,17 +46,20 @@ enum Channel {
 }
 
 impl Channel {
-    fn detect(exe: &Path) -> Self {
-        let Some(dir) = exe.parent() else {
-            return Self::ManualOnly;
-        };
-        let suffix = match (std::env::consts::OS, std::env::consts::ARCH) {
+    fn platform() -> Option<&'static str> {
+        Some(match (std::env::consts::OS, std::env::consts::ARCH) {
             ("macos", "aarch64") => "macos-arm64.dmg",
             ("macos", "x86_64") => "macos-x86_64.dmg",
             ("windows", "x86_64") => "windows-x86_64.zip",
             ("linux", "aarch64") => "linux-arm64.tar.gz",
             ("linux", "x86_64") => "linux-x86_64.tar.gz",
-            _ => return Self::ManualOnly,
+            _ => return None,
+        })
+    }
+
+    fn detect(exe: &Path) -> Self {
+        let (Some(dir), Some(suffix)) = (exe.parent(), Self::platform()) else {
+            return Self::ManualOnly;
         };
         let resources = if cfg!(target_os = "macos") && dir.ends_with("Contents/MacOS") {
             dir.parent().unwrap().join("Resources")
@@ -86,14 +104,12 @@ impl Channel {
 #[serde(default)]
 struct Preferences {
     auto: bool,
-    #[cfg(target_os = "macos")]
     install_on_quit: Option<PathBuf>,
-    #[cfg(target_os = "macos")]
     attempted: Option<String>,
-    #[cfg(target_os = "macos")]
     attempted_for: Option<PathBuf>,
-    #[cfg(target_os = "macos")]
     attempt_reported: bool,
+    #[cfg(not(target_os = "macos"))]
+    outcome: Option<String>,
     next_check: u64,
     retry_at: u64,
     skip: Option<String>,
@@ -104,7 +120,6 @@ struct Preferences {
 struct Cached {
     tag: String,
     etag: Option<String>,
-    #[cfg(target_os = "macos")]
     #[serde(default)]
     checked_at: u64,
 }
@@ -193,8 +208,7 @@ pub(crate) struct Updates {
     saving_error: bool,
     opener: Option<mpsc::Receiver<bool>>,
     open_failed: bool,
-    #[cfg(target_os = "macos")]
-    installer: Option<mac::Installer>,
+    installer: Option<Installer>,
     #[cfg(test)]
     fixture: Option<tests::Fixture>,
 }
@@ -210,7 +224,6 @@ impl Insta360App {
             updates.paused = paused;
             if !paused {
                 updates.poll(ctx);
-                #[cfg(target_os = "macos")]
                 if let Some((message, error)) = updates.take_install_notice() {
                     self.state.show_toast(message, error);
                 }
@@ -226,21 +239,16 @@ impl Updates {
             .map(|p| Channel::detect(&p))
             .unwrap_or(Channel::ManualOnly);
         let path = PersistedAppSettings::config_path().with_file_name(channel.file());
-        let updates = Self::new(path, channel);
-        #[cfg(target_os = "macos")]
-        let updates = {
-            let mut updates = updates;
-            match mac::Installer::detect(channel, &updates.path) {
-                Ok(installer) => updates.installer = installer,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    return Err(io::Error::other(
-                        "An update is in progress. Try again shortly.",
-                    ));
-                }
-                Err(error) => tracing::warn!(%error, "Cannot enable installation"),
+        let mut updates = Self::new(path, channel);
+        match Installer::detect(channel, &updates.path) {
+            Ok(installer) => updates.installer = installer,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::Error::other(
+                    "An update is in progress. Try again shortly.",
+                ));
             }
-            updates
-        };
+            Err(error) => tracing::warn!(%error, "Cannot enable installation"),
+        }
         Ok(updates)
     }
 
@@ -256,7 +264,6 @@ impl Updates {
             saving_error: false,
             opener: None,
             open_failed: false,
-            #[cfg(target_os = "macos")]
             installer: None,
             #[cfg(test)]
             fixture: None,
@@ -325,10 +332,7 @@ impl Updates {
             p.auto = on;
             if !on {
                 p.cached = None;
-                #[cfg(target_os = "macos")]
-                {
-                    p.install_on_quit = None;
-                }
+                p.install_on_quit = None;
             }
         }) {
             if !on {
@@ -370,7 +374,6 @@ impl Updates {
             }
         }
         let (send, reply) = mpsc::channel();
-        #[cfg(target_os = "macos")]
         if let Some(installer) = &mut self.installer {
             installer.confirming = None;
         }
@@ -411,7 +414,6 @@ impl Updates {
             200 => Cached {
                 tag: validate(response.body, self.channel)?,
                 etag: response.etag,
-                #[cfg(target_os = "macos")]
                 checked_at: now,
             },
             304 => {
@@ -421,12 +423,10 @@ impl Updates {
                     .clone()
                     .filter(|c| c.etag.is_some() && newer(&c.tag).is_some())
                     .ok_or(Status::Failed)?;
-                #[cfg(target_os = "macos")]
-                let cached = Cached {
+                Cached {
                     checked_at: now,
                     ..cached
-                };
-                cached
+                }
             }
             403 | 429 => {
                 let until = response.retry_at.clamp(now + 60, now + DAY);

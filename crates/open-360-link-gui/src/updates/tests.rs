@@ -9,7 +9,7 @@ const CHECK: &str = "Check for updates";
 const BREW: &str = "brew upgrade gimbaldesk/tap/open-360-link";
 
 // Keep the response newer than the running app across real release bumps.
-fn future(minor: u16) -> String {
+pub(super) fn future(minor: u16) -> String {
     let major = env!("CARGO_PKG_VERSION_MAJOR").parse::<u32>().unwrap() + 1;
     format!("v{major}.{minor}.0")
 }
@@ -70,7 +70,7 @@ pub(crate) fn enable_install(app: &mut Insta360App, dir: &Path) {
     let updates = app.state.updates.as_mut().unwrap();
     let backend = mac::Backend::Sparkle(dir.join("Example.app"));
     assert!(updates.persist(|p| p.install_on_quit = Some(backend.location())));
-    updates.installer = Some(mac::Installer::acquire(backend, &updates.path).unwrap());
+    updates.installer = Some(Installer::acquire(backend, &updates.path).unwrap());
 }
 
 #[cfg(target_os = "macos")]
@@ -525,9 +525,93 @@ fn two_windows_share_a_daily_check_and_handle_revalidation_and_rate_limits() {
     window.see("View release");
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn portable_folder_offers_separate_install_consent_and_manual_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let suffix = Channel::platform().unwrap();
+    let channel = Channel::Standalone(suffix);
+    let root = base.join("Open 360 Link");
+    super::portable_tests::write_package(&root, suffix);
+    let exe = root.join(if cfg!(windows) {
+        "open-360-link-gui.exe"
+    } else {
+        "open-360-link-gui"
+    });
+    let launch = || {
+        let mut window = Window::new(&base, channel);
+        let updates = window.app.state.updates.as_mut().unwrap();
+        updates.installer = Installer::detect_at(channel, &updates.path, &exe).unwrap();
+        window
+    };
+    let quit = |window: &mut Window| {
+        eframe::App::on_exit(&mut window.app, None);
+        window
+            .app
+            .state
+            .updates
+            .as_mut()
+            .unwrap()
+            .installer
+            .as_mut()
+            .unwrap()
+            .handed_off
+            .take()
+    };
+    let auto_install = "Automatically install updates on quit";
+    let mut window = launch();
+    window.about();
+    window.click(AUTO);
+    assert!(window
+        .requests
+        .try_recv()
+        .unwrap()
+        .finish(response(&future(4)).replace("macos-arm64.dmg", suffix)));
+    window.see("Install and restart");
+    assert_eq!(quit(&mut window), None);
+    drop(window);
+    let mut window = launch();
+    window.about();
+    window.click(auto_install);
+    drop(window);
+    let mut window = launch();
+    window.about();
+    window.click("Skip this version");
+    assert_eq!(quit(&mut window), None);
+    drop(window);
+    let mut window = launch();
+    window.about();
+    window.click("Show this version");
+    assert_eq!(quit(&mut window), Some((future(4), false)));
+    drop(window);
+    let mut window = launch();
+    window.about();
+    assert_eq!(quit(&mut window), None);
+    drop(window);
+    let mut window = launch();
+    window.about();
+    window.click("Install and restart");
+    window.click("Cancel");
+    let other = launch();
+    window.click("Install and restart");
+    window.click("Install now");
+    window.see("Close other copies of Open 360 Link, then try again.");
+    drop(other);
+    window.click("Install now");
+    assert_eq!(quit(&mut window), Some((future(4), true)));
+    drop(window);
+    std::fs::remove_file(root.join("install-manifest.json")).unwrap();
+    let mut plain = launch();
+    plain.about();
+    plain.see("View release");
+    plain.absent("Install and restart");
+    plain.absent(auto_install);
+}
+
 #[cfg(target_os = "macos")]
 mod installs {
-    use super::super::mac::{Backend, Installer};
+    use super::super::mac::Backend;
     use super::*;
 
     const AUTO_INSTALL: &str = "Automatically install updates on quit";

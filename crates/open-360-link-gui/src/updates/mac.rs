@@ -1,11 +1,9 @@
-//! Installation is macOS-only. The release API can supply a numeric version,
+//! Mac installation. The release API can supply a numeric version,
 //! never a command, binary, update feed or installation path.
-use super::{
-    newer, Channel, LocalPreference, PersistedAppSettings, Preferences, Status, Updates, INSTALLED,
-};
-use crate::Insta360App;
+use super::install::Installer;
+use super::{newer, Channel, LocalPreference, PersistedAppSettings, Preferences, INSTALLED};
 use std::ffi::CStr;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,7 +20,7 @@ pub(super) enum Backend {
 }
 
 impl Backend {
-    fn detect(exe: &Path, channel: Channel) -> Option<Self> {
+    pub(super) fn detect(exe: &Path, channel: Channel) -> Option<Self> {
         let app = exe.ancestors().nth(3)?;
         if !exe.ends_with("Contents/MacOS/open-360-link-gui")
             || app.extension()? != "app"
@@ -76,7 +74,7 @@ impl Backend {
     }
 }
 
-fn pinned(root: &Path) -> bool {
+pub(super) fn pinned(root: &Path) -> bool {
     root.join("var/homebrew/pinned/open-360-link")
         .symlink_metadata()
         .is_ok()
@@ -139,7 +137,7 @@ fn record(guard: &File, result: &str) {
     }
 }
 
-fn feedback(guard: &File, tag: &str) -> Option<(String, bool)> {
+pub(super) fn feedback(guard: &File, tag: &str) -> Option<(String, bool)> {
     let mut bytes = [0; 48];
     let len = guard.read_at(&mut bytes, 0).ok()?;
     let code = std::str::from_utf8(&bytes[..len]).ok()?;
@@ -362,214 +360,39 @@ pub(crate) fn run_worker() -> bool {
     true
 }
 
-pub(super) struct Installer {
-    pub backend: Backend,
-    // All running copies hold a shared lock. Only the last clean exit can
-    // transfer an exclusive lock to a worker, which owns it through replacement.
-    pub(super) guard: File,
-    worker_started: bool,
-    pub confirming: Option<String>,
-    pub blocked: bool,
-    pub pinned: bool,
-    pub feedback: Option<(String, bool)>,
-    restart: Option<String>,
-    #[cfg(test)]
-    pub(super) handed_off: Option<(String, bool)>,
-    #[cfg(test)]
-    pub(super) brew_app: Option<PathBuf>,
-}
-
-impl Drop for Installer {
-    fn drop(&mut self) {
-        // An unrelated child may still hold a duplicate between fork and exec.
-        // Only a successfully spawned update worker should keep the lock.
-        if !self.worker_started {
-            let _ = self.guard.unlock();
-        }
-    }
-}
-
 impl Installer {
-    pub(super) fn acquire(backend: Backend, path: &Path) -> io::Result<Self> {
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        let guard = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(path.with_extension("install-lock"))?;
-        guard.try_lock_shared()?;
-        let meta = guard.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 || path.with_extension("install-lock").is_symlink()
-        {
-            return Err(io::Error::other("Invalid update lock"));
-        }
-        let prefs = Preferences::load_from(path);
-        let feedback = prefs
-            .attempted
-            .as_deref()
-            .filter(|_| prefs.attempted_for.as_ref() == Some(&backend.location()))
-            .and_then(|tag| feedback(&guard, tag));
-        let pinned = matches!(&backend, Backend::Brew(root) if pinned(root));
-        Ok(Self {
-            feedback,
-            pinned,
-            backend,
-            guard,
-            worker_started: false,
-            confirming: None,
-            blocked: false,
-            restart: None,
-            #[cfg(test)]
-            handed_off: None,
-            #[cfg(test)]
-            brew_app: None,
-        })
-    }
-
-    pub(super) fn detect(channel: Channel, path: &Path) -> io::Result<Option<Self>> {
-        let exe = std::env::current_exe()?.canonicalize()?;
-        Backend::detect(&exe, channel)
-            .map(|backend| Self::acquire(backend, path))
-            .transpose()
-    }
-}
-
-impl Updates {
-    pub(super) fn take_install_notice(&mut self) -> Option<(String, bool)> {
-        if self.prefs.attempt_reported {
-            return None;
-        }
-        let feedback = self.installer.as_ref()?.feedback.clone()?;
-        let tag = self.prefs.attempted.clone();
-        self.prefs.attempt_reported = true;
-        self.persist(|p| {
-            if p.attempted == tag {
-                p.attempt_reported = true;
-                if !feedback.1 {
-                    p.attempted = None;
-                    p.attempted_for = None;
-                }
-            }
-        });
-        Some(feedback)
-    }
-
-    pub(super) fn install_on_quit(&self) -> bool {
-        self.automatic()
-            && self.installer.as_ref().is_some_and(|i| {
-                !i.pinned && self.prefs.install_on_quit.as_ref() == Some(&i.backend.location())
-            })
-    }
-
-    pub(super) fn request_restart(&mut self, tag: String, ctx: &egui::Context) {
-        if self.paused || self.pending.is_some() {
-            return;
-        }
-        if let Some(installer) = &mut self.installer {
-            if !installer.pinned && installer.confirming.as_ref() == Some(&tag) {
-                if installer.guard.try_lock().is_err() {
-                    // A failed conversion can drop the shared lock on BSD.
-                    let _ = installer.guard.try_lock_shared();
-                    installer.blocked = true;
-                    return;
-                }
-                installer.confirming = None;
-                installer.restart = Some(tag);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
-    }
-
-    fn handoff(&mut self) -> io::Result<()> {
-        let Some(installer) = &mut self.installer else {
-            return Ok(());
-        };
-        let Status::Available(tag) = &self.status else {
-            return Ok(());
-        };
-        if self.paused || self.pending.is_some() || newer(tag) != Some(true) {
-            return Ok(());
-        }
-        let tag = tag.clone();
-        let restart = installer.restart.take().as_ref() == Some(&tag);
-        let location = installer.backend.location();
-        if !restart && !self.install_on_quit() {
-            return Ok(());
-        }
-        let installer = self.installer.as_mut().unwrap();
-        installer.guard.try_lock()?;
-        #[cfg(not(test))]
-        {
-            let exe = std::env::current_exe()?.canonicalize()?;
-            if Backend::detect(&exe, self.channel).map(|b| b.location()) != Some(location.clone()) {
-                return Err(io::Error::other("Installation changed before shutdown"));
-            }
-        }
-        let mut allowed = false;
-        let now = self.now();
-        if !self.persist(|p| {
-            allowed = restart
-                || (p.auto
-                    && p.install_on_quit.as_ref() == Some(&location)
-                    && p.cached.as_ref().is_some_and(|c| {
-                        c.tag == tag && c.checked_at <= now && now - c.checked_at < super::DAY
-                    })
-                    && p.skip.as_ref() != Some(&tag)
-                    && p.attempted.as_ref() != Some(&tag));
-            if allowed {
-                p.attempted = Some(tag.clone());
-                p.attempted_for = Some(location);
-                p.attempt_reported = false;
-            }
-        }) || !allowed
-        {
-            return Ok(());
-        }
-        let installer = self.installer.as_mut().unwrap();
-        installer.guard.set_len(0)?;
+    pub(super) fn launch(
+        &mut self,
+        tag: String,
+        restart: bool,
+        _path: &Path,
+        _fixture: bool,
+    ) -> io::Result<()> {
+        self.guard.set_len(0)?;
         #[cfg(test)]
-        if self.fixture.is_some() {
-            if let (Backend::Brew(root), Some(old)) = (&installer.backend, &installer.brew_app) {
+        if _fixture {
+            if let (Backend::Brew(root), Some(old)) = (&self.backend, &self.brew_app) {
                 let result = upgrade(root, old, &tag[1..], |_| {});
                 record(
-                    &installer.guard,
+                    &self.guard,
                     result.as_ref().err().copied().unwrap_or("installed"),
                 );
                 result.map_err(io::Error::other)?;
             }
-            installer.handed_off = Some((tag, restart));
+            self.handed_off = Some((tag, restart));
             return Ok(());
         }
-        installer
-            .backend
+        self.backend
             .command()?
             .arg(std::process::id().to_string())
             .arg(&tag[1..])
             .arg(if restart { "restart" } else { "quit" })
             .current_dir("/")
-            .stdin(installer.guard.try_clone()?)
+            .stdin(self.guard.try_clone()?)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        installer.worker_started = true;
+        self.worker_started = true;
         Ok(())
-    }
-}
-
-impl Insta360App {
-    pub(crate) fn handoff_update(&mut self) {
-        if self.state.recording_busy()
-            || self.video_engine.is_recording()
-            || self.video_engine.is_saving_recording()
-            || self.video_engine.is_saving_screenshot()
-        {
-            return;
-        }
-        if let Some(updates) = &mut self.state.updates {
-            if let Err(error) = updates.handoff() {
-                tracing::warn!(%error,"Skipped update on quit");
-            }
-        }
     }
 }

@@ -48,6 +48,7 @@ cp docs/{development,recording,shortcuts,vendor-controls,vendor-shortcuts,PROTOC
 
 if [[ "$EXT" == zip ]]; then
   cp assets/fonts/Inter-LICENSE.txt "$STAGE_DIR/"
+  "$python" scripts/ci/portable-package.py write "$STAGE_DIR" "$VERSION" "$ASSET_SUFFIX.$EXT"
   "$python" scripts/ci/zip-release.py "$STAGE_DIR" "$archive"
   "$python" -m zipfile -e "$archive" "$stage/check"
   cmp assets/fonts/Inter-LICENSE.txt "$stage/check/$STAGE_NAME/Inter-LICENSE.txt"
@@ -58,6 +59,7 @@ else
     cp assets/orbit-lens.icns "$STAGE_DIR/assets/"
   else
     cp assets/open-360-link.{desktop,svg} "$STAGE_DIR/assets/"
+    "$python" scripts/ci/portable-package.py write "$STAGE_DIR" "$VERSION" "$ASSET_SUFFIX.$EXT"
   fi
   COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" "$STAGE_NAME"
   tar -xzf "$archive" -C "$stage/check"
@@ -65,6 +67,7 @@ fi
 unpacked="$stage/check/$STAGE_NAME"
 if [[ "$ASSET_SUFFIX" != macos-* ]]; then
   cmp "$STAGE_DIR/install-source" "$unpacked/install-source"
+  "$python" scripts/ci/portable-package.py check "$unpacked" "$VERSION" "$ASSET_SUFFIX.$EXT"
 fi
 cmp docs/images/open-360-link.webp "$unpacked/docs/images/open-360-link.webp"
 for guide in development recording shortcuts vendor-controls vendor-shortcuts PROTOCOL; do
@@ -77,6 +80,9 @@ for tool in gui ctl server; do
   fi
 done
 if [[ "$TARGET" == "$HOST" ]]; then
+  if [[ "$ASSET_SUFFIX" == linux-* || "$ASSET_SUFFIX" == windows-* ]]; then
+    "$unpacked/open-360-link-gui$exe" --verify-portable-update "v$VERSION"
+  fi
   for tool in ctl server; do
     version=$("$unpacked/open-360-link-$tool$exe" --version)
     if [[ "${version%$'\r'}" != "open-360-link-$tool $VERSION" ]]; then

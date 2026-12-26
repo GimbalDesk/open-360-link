@@ -103,7 +103,6 @@ impl Updates {
             .is_err();
     }
 
-    #[cfg(target_os = "macos")]
     fn install_confirmation(&mut self, ui: &mut Ui, tag: &str) -> bool {
         let Some(installer) = &mut self.installer else {
             return false;
@@ -113,6 +112,8 @@ impl Updates {
         }
         let message = if self.channel == Channel::Brew {
             "Quit and update with Homebrew? This refreshes Homebrew and may upgrade dependencies. The app will reopen afterward."
+        } else if cfg!(any(windows, target_os = "linux")) {
+            "Quit and update the app, CLI and server? The previous folder will be kept as a backup. The app will reopen afterward."
         } else {
             "Quit and install this signed update? Open 360 Link will reopen afterward."
         };
@@ -132,9 +133,6 @@ impl Updates {
     }
 
     fn release_actions(&mut self, ui: &mut Ui, theme: &InsTheme, tag: Option<&str>) {
-        #[cfg(not(target_os = "macos"))]
-        let _ = theme;
-        #[cfg(target_os = "macos")]
         if tag.is_some_and(|t| self.install_confirmation(ui, t)) {
             return;
         }
@@ -143,7 +141,6 @@ impl Updates {
             |tag| format!("{RELEASES}/tag/{tag}"),
         );
         ui.horizontal_wrapped(|ui| {
-            #[cfg(target_os = "macos")]
             if let (Some(installer), Some(tag)) =
                 (self.installer.as_mut().filter(|i| !i.pinned), tag)
             {
@@ -221,7 +218,6 @@ impl Updates {
         if clicked {
             self.start(ui.ctx(), true);
         }
-        #[cfg(target_os = "macos")]
         if let Some((message, error)) = self
             .installer
             .as_ref()
@@ -292,11 +288,9 @@ impl Updates {
             }
             ui.label(RichText::new("Once a day while the app is open. GitHub sees your IP address. No camera data is sent.").size(12.).color(theme.text03));
         }
-        #[cfg(target_os = "macos")]
         if self.brew_pinned() {
             ui.label("Homebrew has pinned this version. Manage the pin in Homebrew.");
         }
-        #[cfg(target_os = "macos")]
         if let Some(installer) = self.installer.as_ref().filter(|i| !i.pinned) {
             let mut on = self.install_on_quit();
             let location = installer.backend.location();
@@ -311,6 +305,8 @@ impl Updates {
             }
             let note = if self.channel == Channel::Brew {
                 "Homebrew refreshes its package list and may upgrade dependencies. Pinned versions stay unchanged."
+            } else if cfg!(any(windows, target_os = "linux")) {
+                "Updates the app, CLI and server. Keeps a backup and leaves the app closed."
             } else {
                 "Only signed updates are installed. The app stays closed."
             };
@@ -325,13 +321,6 @@ impl Updates {
     }
 
     fn brew_pinned(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            self.installer.as_ref().is_some_and(|i| i.pinned)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        self.installer.as_ref().is_some_and(|i| i.pinned)
     }
 }

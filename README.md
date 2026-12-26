@@ -1,6 +1,6 @@
 # Open 360 Link
 
-Set up your Insta360 Link webcam for calls, streams, or recordings. Open 360 Link is a free, open-source app for **macOS, Windows, and Linux**. Preview your shot, adjust the camera, and save settings you want to use again. Camera controls work offline over USB, desktop downloads are under 10 MiB.
+Set up your Insta360 Link webcam for calls, streams, or recordings. Open 360 Link is a free, open-source app for **macOS, Windows, and Linux**. Preview your shot, adjust the camera, and save settings you want to use again. Camera controls work offline over USB.
 
 **[Download the latest release](https://github.com/GimbalDesk/open-360-link/releases/latest)** · **[Try the interactive browser demo](https://gimbaldesk.github.io/open-360-link/)**
 
@@ -21,6 +21,12 @@ Use the **Downloads** table on the [latest release page](https://github.com/Gimb
 - **Linux** — Extract the `linux-x86_64.tar.gz` or `linux-arm64.tar.gz` file for your processor. Run `./open-360-link-gui` from the extracted folder.
 
 On **Windows and Linux**, live preview requires [FFmpeg 5.1 or later](docs/development.md#platform-notes). Check that `ffmpeg -version` works in a new terminal, then restart Open 360 Link. On **macOS**, preview works without FFmpeg. [MP4 recording](docs/recording.md) requires FFmpeg on all three platforms.
+
+### Update the desktop app
+
+Open **App settings → About** to check for a new release. Turn on **Check for updates automatically** for a daily check while the app is open. The app shows an **Update available** badge next to Settings. On supported installations, choose **Install and restart** or separately enable **Automatically install updates on quit**. Both automatic options start off.
+
+On **Windows and Linux**, versions through 1.4.1 need one manual upgrade to a package with the installer. Extract the whole download into its own writable folder and keep personal files outside it. Updates replace the app, CLI and server together. Close the CLI and server before updating. The previous folder stays beside the app with a `.previous-vX.Y.Z` suffix. You can remove that backup once you've checked the new version. If installation is unavailable, choose **View release** and extract the download into a fresh folder.
 
 ### Install with Homebrew on macOS
 

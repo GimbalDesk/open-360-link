@@ -1,4 +1,4 @@
-"""Verify the latest public release, sign both appcasts and advance the feed branch."""
+"""Verify the latest public release, sign desktop updates and advance the feed branch."""
 
 import argparse
 import base64
@@ -102,6 +102,23 @@ def verify_image(image, arch, version):
             run("hdiutil", "detach", mount)
 
 
+PORTABLE = "portable.json"
+SUFFIXES = ("linux-arm64.tar.gz", "linux-x86_64.tar.gz", "windows-x86_64.zip")
+
+
+def portable_message(tag, assets):
+    # Domain separate from Sparkle images and XML. Never sign arbitrary API text.
+    lines = ["Open 360 Link portable update v1", tag]
+    for suffix in SUFFIXES:
+        name = f"open-360-link-{tag}-{suffix}"
+        digest = assets.get(name, {}).get("digest") or ""
+        require(
+            re.fullmatch(r"sha256:[0-9a-f]{64}", digest), f"Invalid digest for {name}"
+        )
+        lines.append(f"{digest[7:]}  {name}")
+    return "\n".join(lines) + "\n"
+
+
 def prepare(directory, tag):
     run("git", "merge-base", "--is-ancestor", f"refs/tags/{tag}^{{commit}}", "HEAD")
     assets = latest(tag)
@@ -124,6 +141,7 @@ def prepare(directory, tag):
         "sha256:" + hashlib.sha256(expected).hexdigest() == assets[manifest]["digest"],
         "The release checksum manifest is inconsistent.",
     )
+    (directory / "portable.txt").write_bytes(portable_message(tag, assets).encode())
     for arch in FEEDS:
         name = image_name(tag, arch)
         image = directory / name
@@ -148,6 +166,18 @@ def prepare(directory, tag):
     download(directory / "sparkle.tar.xz")
 
 
+def openssl_path():
+    if sys.platform == "darwin":
+        return Path(output("brew", "--prefix", "openssl@3")) / "bin/openssl"
+    return "openssl"
+
+
+def private_der(secret):
+    return bytes.fromhex("302e020100300506032b657004220420") + base64.b64decode(
+        secret, validate=True
+    )
+
+
 def verified_key():
     # The release key never goes into argv, git, or an artifact.
     secret = os.environ.pop("OPEN360_SPARKLE_PRIVATE_KEY", "").strip()
@@ -160,10 +190,8 @@ def verified_key():
         ) from None
     require(len(seed) == 32, "Invalid signing key. Expected a Sparkle Ed25519 seed.")
     # PKCS#8 Ed25519 input. Compare the public key before signing either file.
-    der = bytes.fromhex("302e020100300506032b657004220420") + seed
-    openssl = "openssl"
-    if sys.platform == "darwin":
-        openssl = Path(output("brew", "--prefix", "openssl@3")) / "bin/openssl"
+    der = private_der(secret)
+    openssl = openssl_path()
     public = subprocess.check_output(
         [openssl, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"], input=der
     )
@@ -174,6 +202,51 @@ def verified_key():
         "The signing key does not match the application public key.",
     )
     return secret
+
+
+def portable_signature(message, secret=None, signature=None):
+    with tempfile.TemporaryDirectory() as work:
+        payload = Path(work) / "message"
+        payload.write_bytes(message.encode())
+        cmd = [
+            openssl_path(),
+            "pkeyutl",
+            "-rawin",
+            "-in",
+            payload,
+            "-inkey",
+            "/dev/stdin",
+            "-keyform",
+            "DER",
+        ]
+        if secret is not None:
+            signed = subprocess.check_output([*cmd, "-sign"], input=private_der(secret))
+            return base64.b64encode(signed).decode()
+        sigfile = Path(work) / "signature"
+        sigfile.write_bytes(base64.b64decode(signature, validate=True))
+        public = bytes.fromhex("302a300506032b6570032100") + base64.b64decode(
+            PUBLIC_KEY, validate=True
+        )
+        verified = subprocess.run(
+            [*cmd, "-verify", "-pubin", "-sigfile", sigfile],
+            input=public,
+            stdout=subprocess.DEVNULL,
+        )
+        require(verified.returncode == 0, "Invalid portable update signature.")
+
+
+def sign_portable(directory, tag):
+    secret = verified_key()
+    message = (directory / "portable.txt").read_bytes().decode()
+    pattern = "Open 360 Link portable update v1\n" + re.escape(tag) + "\n"
+    for suffix in SUFFIXES:
+        pattern += "[0-9a-f]{64}  " + re.escape(f"open-360-link-{tag}-{suffix}") + "\n"
+    require(re.fullmatch(pattern, message), "Unexpected portable signing input.")
+    signature = portable_signature(message, secret=secret)
+    portable_signature(message, signature=signature)
+    (directory / PORTABLE).write_text(
+        json.dumps(dict(message=message, signature=signature)) + "\n"
+    )
 
 
 def sign(directory, tag):
@@ -208,11 +281,15 @@ def publish(directory, tag):
         run(*git, "init", "-q")
         exists = output(*git, "ls-remote", "--heads", remote, ref)
         names = [f"{arch}.xml" for arch in FEEDS]
+        legacy = False
         if exists:
             run(*git, "fetch", "-q", "--depth=1", remote, ref)
+            tree = set(
+                output(*git, "ls-tree", "--name-only", "FETCH_HEAD").splitlines()
+            )
+            legacy = tree == set(names)
             require(
-                set(output(*git, "ls-tree", "--name-only", "FETCH_HEAD").splitlines())
-                == set(names),
+                legacy or tree == set(names + [PORTABLE]),
                 "Unexpected files on the feed branch.",
             )
             run(*git, "reset", "--soft", "FETCH_HEAD")
@@ -243,11 +320,32 @@ def publish(directory, tag):
                     "Refusing to overwrite an existing version or downgrade.",
                 )
             (Path(work) / name).write_bytes(data)
-        run(*git, "add", "--", *names)
+        data = (directory / PORTABLE).read_bytes()
+        feed = json.loads(data)
+        assets = latest(tag)
+        require(
+            feed["message"] == portable_message(tag, assets),
+            "Release changed during signing.",
+        )
+        portable_signature(feed["message"], signature=feed["signature"])
+        if exists and not legacy:
+            old = subprocess.check_output([*git, "show", f"HEAD:{PORTABLE}"])
+            previous = json.loads(old)["message"].splitlines()[1]
+            require(
+                re.fullmatch("v" + VERSION, previous),
+                "Invalid published portable version.",
+            )
+            require(
+                old == data
+                or tuple(map(int, previous[1:].split(".")))
+                < tuple(map(int, tag[1:].split("."))),
+                "Refusing to overwrite an existing version or downgrade.",
+            )
+        (Path(work) / PORTABLE).write_bytes(data)
+        run(*git, "add", "--", *names, PORTABLE)
         if exists and not output(*git, "diff", "--cached", "--name-only"):
             print(f"Feeds for {tag} already match.")
             return
-        assets = latest(tag)
         for arch in FEEDS:
             name = image_name(tag, arch)
             require(
@@ -264,13 +362,18 @@ def publish(directory, tag):
             "user.email=41898282+github-actions[bot]@users.noreply.github.com",
             "commit",
             "-qm",
-            f"Publish signed appcasts for {tag}",
+            f"Publish signed desktop updates for {tag}",
         )
         run(*git, "push", remote, f"HEAD:{ref}")
 
 
 if __name__ == "__main__":
-    commands = {"prepare": prepare, "sign": sign, "publish": publish}
+    commands = {
+        "prepare": prepare,
+        "sign": sign,
+        "sign-portable": sign_portable,
+        "publish": publish,
+    }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step", choices=["check-setup", *commands])
     args = parser.parse_args()

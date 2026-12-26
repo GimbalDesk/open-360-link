@@ -72,6 +72,20 @@ class SparklePublication(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.directory = self.root / "open360-feeds"
         self.directory.mkdir()
+        self.script = self.root / SCRIPT.name
+        for name in (SCRIPT.name, "sparkle_update.py"):
+            shutil.copy(SCRIPT.with_name(name), self.root)
+        der = subprocess.check_output(
+            ["openssl", "genpkey", "-algorithm", "ED25519", "-outform", "DER"]
+        )
+        self.seed = base64.b64encode(der[-32:]).decode()
+        public = subprocess.check_output(
+            ["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+            input=der,
+        )
+        (self.root / "sparkle-public-key.txt").write_bytes(
+            base64.b64encode(public[-32:])
+        )
         self.origin = self.root / "origin.git"
         self.env = dict(
             PATH=os.pathsep.join([str(self.root), os.environ["PATH"]]),
@@ -119,13 +133,32 @@ class SparklePublication(unittest.TestCase):
                 f'length="{len(content)}" sparkle:edSignature="fixture"/>'
                 "</item></channel></rss>"
             )
+        lines = ["Open 360 Link portable update v1", tag]
+        for suffix in (
+            "linux-arm64.tar.gz",
+            "linux-x86_64.tar.gz",
+            "windows-x86_64.zip",
+        ):
+            name = f"open-360-link-{tag}-{suffix}"
+            digest = hashlib.sha256(name.encode()).hexdigest()
+            assets.append({"name": name, "digest": "sha256:" + digest})
+            lines.append(f"{digest}  {name}")
+        (self.directory / "portable.txt").write_bytes(
+            ("\n".join(lines) + "\n").encode()
+        )
+        subprocess.run(
+            [sys.executable, "-B", self.script, "sign-portable"],
+            cwd=self.root,
+            env=dict(self.env, OPEN360_SPARKLE_PRIVATE_KEY=self.seed),
+            check=True,
+        )
         (self.root / "release.json").write_text(
             json.dumps(dict(tag_name=tag, prerelease=False, draft=False, assets=assets))
         )
 
     def publish(self, error=None):
         result = subprocess.run(
-            [sys.executable, "-B", SCRIPT, "publish"],
+            [sys.executable, "-B", self.script, "publish"],
             env=self.env,
             cwd=self.root,
             capture_output=True,
@@ -137,16 +170,55 @@ class SparklePublication(unittest.TestCase):
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_both_feeds_advance_together_and_retries_cannot_change_a_version(self):
+    def test_add_portable_manifest_to_an_existing_mac_feed_branch(self):
+        self.stage("1.4.1")
+        work = self.root / "legacy"
+        self.git("init", "-q", work)
+        for arch in ("arm64", "x86_64"):
+            shutil.copy(self.directory / f"{arch}.xml", work)
+        self.git("-C", work, "add", ".")
+        self.git(
+            "-C",
+            work,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "Existing Mac feeds",
+        )
+        self.git("-C", work, "push", self.origin, f"HEAD:{BRANCH}")
+        self.stage("1.4.2")
+        self.publish()
+        self.assertEqual(
+            self.git("-C", self.origin, "show", f"{BRANCH}:portable.json"),
+            (self.directory / "portable.json").read_text().strip(),
+        )
+
+    def test_feeds_advance_together_and_retries_cannot_change_a_version(self):
         self.stage("1.9.0")
         self.publish()
         self.publish()
+        portable = self.directory / "portable.json"
+        original = portable.read_bytes()
+        feed = json.loads(original)
+        feed["signature"] = base64.b64encode(bytes(64)).decode()
+        portable.write_text(json.dumps(feed))
+        self.publish("Invalid portable update signature")
+        portable.write_bytes(original)
         self.stage("1.8.0")
         self.publish("downgrade")
         self.stage("1.9.0")
         image_feed = self.directory / "arm64.xml"
         image_feed.write_text(image_feed.read_text() + "\n")
         self.publish("overwrite")
+        self.stage("1.10.0")
+        release = self.root / "release.json"
+        assets = json.loads(release.read_bytes())
+        assets["assets"][-1]["digest"] = "sha256:" + "0" * 64
+        release.write_text(json.dumps(assets))
+        self.publish("Release changed")
         self.stage("1.10.0")
         (self.directory / "open-360-link-v1.10.0-macos-x86_64.dmg").write_bytes(
             b"X" * len("open-360-link-v1.10.0-macos-x86_64.dmg")
@@ -165,6 +237,10 @@ class SparklePublication(unittest.TestCase):
         self.publish()
         self.assertEqual(
             self.git("-C", self.origin, "rev-list", "--count", BRANCH), "2"
+        )
+        self.assertEqual(
+            self.git("-C", self.origin, "show", f"{BRANCH}:portable.json"),
+            (self.directory / "portable.json").read_text().strip(),
         )
         for arch in ("arm64", "x86_64"):
             self.assertEqual(

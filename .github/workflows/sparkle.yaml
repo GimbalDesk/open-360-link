@@ -1,4 +1,4 @@
-name: Publish signed Mac updates
+name: Publish signed desktop updates
 
 on:
   push:
@@ -64,15 +64,19 @@ jobs:
           ref: master
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the published Mac downloads
+      - name: Verify the published desktop downloads
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/ci/publish-sparkle.py prepare
+      - name: Sign the Windows and Linux manifest
+        env:
+          OPEN360_SPARKLE_PRIVATE_KEY: ${{ secrets.OPEN360_SPARKLE_PRIVATE_KEY }}
+        run: python3 -B scripts/ci/publish-sparkle.py sign-portable
       - name: Sign both disk images and update feeds
         env:
           OPEN360_SPARKLE_PRIVATE_KEY: ${{ secrets.OPEN360_SPARKLE_PRIVATE_KEY }}
         run: python3 -B scripts/ci/publish-sparkle.py sign
-      - name: Publish both feeds in one commit
+      - name: Publish desktop updates in one commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/ci/publish-sparkle.py publish

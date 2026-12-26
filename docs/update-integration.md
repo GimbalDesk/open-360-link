@@ -10,7 +10,7 @@ For a local Mac build with the standalone marker, run these commands from the co
 
 ```sh
 cargo build --locked --release -p open-360-link-gui
-python3 scripts/ci/build-macos-app.py --prebuilt target/release/open-360-link-gui 1.4.1 --output "dist/updates/Open 360 Link.app"
+python3 scripts/ci/build-macos-app.py --prebuilt target/release/open-360-link-gui 1.5.0 --output "dist/updates/Open 360 Link.app"
 ```
 
 To enable signed updates in this local build, append `--sparkle-archive "$OPEN360_SPARKLE_ARCHIVE" --sparkle-production` to the Python command. Set the archive path to the official Sparkle 2.11.1 tar.xz file. The build needs only the public key. It cannot install a standalone release until signed feeds have been published.

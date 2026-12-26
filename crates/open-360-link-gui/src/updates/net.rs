@@ -3,7 +3,6 @@
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 
-const LATEST: &str = "https://api.github.com/repos/GimbalDesk/open-360-link/releases/latest";
 const LIMIT: u64 = 512 * 1024;
 
 #[cfg(target_os = "windows")]
@@ -45,20 +44,22 @@ pub(super) fn fetch(etag: Option<&str>) -> io::Result<Vec<u8>> {
         "10",
         "--include",
         "--header",
-        "Accept: application/vnd.github+json",
+        "Accept: application/json",
     ]);
     if let Some(value) = etag.filter(|s| valid_etag(s)) {
         curl.arg("--header").arg(format!("If-None-Match: {value}"));
     }
-    read_response(curl.arg(LATEST), LIMIT)
+    read_response(curl.arg(format!("{}/latest.json", super::PAGES)), LIMIT)
 }
 
 #[cfg(any(target_os = "linux", windows))]
-pub(super) fn download(url: &str, limit: u64) -> io::Result<Vec<u8>> {
-    // GitHub redirects release downloads to its asset host.
-    read_response(
-        curl().args([
-            "--fail",
+pub(super) fn download(url: &str, limit: u64) -> Result<Vec<u8>, &'static str> {
+    // Capture only the final HTTP status, never redirect headers in package data.
+    let mut command = curl();
+    if url.ends_with(".json") {
+        command.args(["--max-time", "12"]);
+    } else {
+        command.args([
             "--location",
             "--proto-redir",
             "=https",
@@ -66,10 +67,22 @@ pub(super) fn download(url: &str, limit: u64) -> io::Result<Vec<u8>> {
             "5",
             "--max-time",
             "120",
-            url,
-        ]),
-        limit,
+        ]);
+    }
+    let mut bytes = read_response(
+        command.args(["--write-out", "%{http_code}", url]),
+        limit + 3,
     )
+    .map_err(|_| "network")?;
+    let len = bytes.len().checked_sub(3).ok_or("network")?;
+    match &bytes[len..] {
+        b"200" => {
+            bytes.truncate(len);
+            Ok(bytes)
+        }
+        b"429" => Err("limited"),
+        _ => Err("network"),
+    }
 }
 
 fn read_response(curl: &mut Command, limit: u64) -> io::Result<Vec<u8>> {

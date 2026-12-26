@@ -253,6 +253,23 @@ fn disconnected_window_checks_once_and_opens_only_the_validated_tag() {
         .unwrap()
         .opened
         .is_none());
+    window.click("Download directly");
+    let tag = future(4);
+    assert_eq!(
+        window
+            .app
+            .state
+            .updates
+            .as_ref()
+            .unwrap()
+            .fixture
+            .as_ref()
+            .unwrap()
+            .opened,
+        Some(format!(
+            "{RELEASES}/download/{tag}/open-360-link-{tag}-macos-arm64.dmg"
+        ))
+    );
     window.click("View release");
     assert_eq!(
         window
@@ -286,7 +303,7 @@ fn disconnected_window_checks_once_and_opens_only_the_validated_tag() {
     window.absent("Update available");
     window.about();
     window.click(CHECK);
-    deliver(&window.requests);
+    window.quiet();
     window.see(&available(4));
     window.click("Skip this version");
     window.click("Done");
@@ -313,6 +330,9 @@ fn disabling_checks_drops_a_late_result_and_persists_without_a_camera() {
     window.absent(&available(4));
     window.absent("Update available");
     window.click(CHECK);
+    window.quiet();
+    window.advance(CHECK_COOLDOWN);
+    window.click(CHECK);
     deliver(&window.requests);
     window.see(&available(4));
     window.click("Done");
@@ -333,6 +353,11 @@ fn manual_check_rejects_bad_releases_and_can_retry_after_worker_failure() {
     drop(window.requests.try_recv().unwrap());
     window.absent("Could not check for updates");
     window.quiet();
+    drop(window);
+    let mut window = Window::new(dir.path(), MAC);
+    window.advance(DAY - 1);
+    window.quiet();
+    window.about();
     window.click(AUTO);
     let good = response(&future(4));
     for raw in [
@@ -347,6 +372,7 @@ fn manual_check_rejects_bad_releases_and_can_retry_after_worker_failure() {
         Some(good.replace("uploaded", "new")),
         Some(good.replace("4600000", "0")),
     ] {
+        window.advance(CHECK_COOLDOWN);
         window.click(CHECK);
         let request = window.requests.try_recv().unwrap();
         if let Some(raw) = raw {
@@ -358,15 +384,25 @@ fn manual_check_rejects_bad_releases_and_can_retry_after_worker_failure() {
         window.absent("View release");
     }
     for tag in ["v0.0.0", concat!("v", env!("CARGO_PKG_VERSION"))] {
+        window.advance(CHECK_COOLDOWN);
         window.click(CHECK);
         assert!(window.requests.try_recv().unwrap().finish(response(tag)));
         window.see("You’re up to date");
         window.absent("View release");
     }
+    window.advance(CHECK_COOLDOWN);
     window.click(CHECK);
     deliver(&window.requests);
     window.see("View release");
     window.absent("Could not check for updates");
+    let mut reopened = Window::new(dir.path(), MAC);
+    let elapsed = window.app.state.updates.as_ref().unwrap().now()
+        - reopened.app.state.updates.as_ref().unwrap().now();
+    reopened.advance(elapsed);
+    reopened.about();
+    reopened.click(CHECK);
+    reopened.quiet();
+    reopened.see(&available(4));
 }
 
 #[test]
@@ -507,6 +543,18 @@ fn two_windows_share_a_daily_check_and_handle_revalidation_and_rate_limits() {
     assert!(request.raw("HTTP/2 304\r\n\r\n"));
     window.click("Update available");
     window.see(&available(4));
+    // The successful conditional request must also cover manual clicks
+    // and new processes sharing this preferences directory.
+    window.click(CHECK);
+    window.quiet();
+    let mut reopened = Window::new(dir.path(), MAC);
+    reopened.advance(DAY);
+    reopened.about();
+    reopened.click(CHECK);
+    reopened.quiet();
+    reopened.see(&available(4));
+    window.advance(CHECK_COOLDOWN);
+    other.about();
     for status in [403, 429] {
         window.click(CHECK);
         assert!(window
@@ -515,6 +563,11 @@ fn two_windows_share_a_daily_check_and_handle_revalidation_and_rate_limits() {
             .unwrap()
             .raw(&format!("HTTP/2 {status}\r\nRetry-After: 120\r\n\r\n")));
         window.see("GitHub has limited requests. Please try again later.");
+        other.advance(CHECK_COOLDOWN);
+        other.click(CHECK);
+        other.quiet();
+        other.see("GitHub has limited requests. Please try again later.");
+        other.advance(CHECK_COOLDOWN);
         window.advance(119);
         window.click(CHECK);
         window.quiet();
@@ -591,6 +644,9 @@ fn portable_folder_offers_separate_install_consent_and_manual_restart() {
     drop(window);
     let mut window = launch();
     window.about();
+    window.click("Install and restart");
+    window.absent("Install now");
+    window.advance(CHECK_COOLDOWN);
     window.click("Install and restart");
     window.click("Cancel");
     let other = launch();
@@ -872,6 +928,35 @@ esac
     }
 
     #[test]
+    fn limited_install_reopens_with_a_direct_download_and_a_persistent_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut window = app(dir.path(), MAC);
+        window.about();
+        window.click(CHECK);
+        deliver(&window.requests);
+        window.click("Install and restart");
+        window.click("Install now");
+        assert_eq!(quit(&mut window), Some((future(4), true)));
+        drop(window);
+        std::fs::write(
+            dir.path().join(MAC.file()).with_extension("install-lock"),
+            b"limited",
+        )
+        .unwrap();
+
+        let mut reopened = app(dir.path(), MAC);
+        reopened.about();
+        reopened.see(install::LIMITED);
+        reopened.click("Install and restart");
+        reopened.absent("Install now");
+        reopened.click("Download directly");
+        reopened.quiet();
+        reopened.advance(CHECK_COOLDOWN);
+        reopened.click("Install and restart");
+        reopened.see("Install now");
+    }
+
+    #[test]
     fn verified_update_confirms_the_running_version_once_and_only_in_the_right_copy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(MAC.file());
@@ -932,7 +1017,10 @@ esac
             match case {
                 "off" => window.click(AUTO),
                 "skipped" => window.click("Skip this version"),
-                "pending" => window.click(CHECK),
+                "pending" => {
+                    window.advance(CHECK_COOLDOWN);
+                    window.click(CHECK);
+                }
                 "stale after network failure" => {
                     window.advance(DAY);
                     window

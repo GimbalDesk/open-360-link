@@ -113,7 +113,9 @@ fn signed_portable_update_replaces_the_whole_package_and_recovers_on_failed_laun
                 &tag,
                 &public,
                 |url, limit| {
-                    let feed_url = "https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/portable.json";
+                    let feed_url = format!(
+                        "https://gimbaldesk.github.io/open-360-link/updates/{tag}/portable.json"
+                    );
                     let bytes = if url == feed_url {
                         metadata
                     } else {
@@ -156,7 +158,48 @@ fn signed_portable_update_replaces_the_whole_package_and_recovers_on_failed_laun
         assert_eq!(apply(&signed, &archive, false), Err("probe"));
         check(&root, &old);
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
-        let previous = apply(&signed, &archive, true).unwrap();
+        let primary =
+            format!("https://gimbaldesk.github.io/open-360-link/updates/{tag}/portable.json");
+        let mirror =
+            "https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/portable.json";
+        let asset = format!("https://github.com/GimbalDesk/open-360-link/releases/download/{tag}/open-360-link-{tag}-{suffix}");
+        let mut requests = Vec::new();
+        if suffix.ends_with(".zip") {
+            let failed = portable::install(
+                &root,
+                suffix,
+                &tag,
+                &public,
+                |url, _| {
+                    requests.push(url.to_owned());
+                    Err("limited")
+                },
+                |_| panic!("failed feeds must not start a package"),
+            );
+            assert_eq!(failed, Err("limited"));
+            assert_eq!(requests, [primary.as_str(), mirror]);
+            check(&root, &old);
+            requests.clear();
+        }
+        let previous = portable::install(
+            &root,
+            suffix,
+            &tag,
+            &public,
+            |url, _| {
+                requests.push(url.to_owned());
+                if url == primary {
+                    Err("network")
+                } else if url == mirror {
+                    Ok(signed.clone())
+                } else {
+                    Ok(archive.clone())
+                }
+            },
+            |exe| exe.is_file(),
+        )
+        .unwrap();
+        assert_eq!(requests, [primary.as_str(), mirror, asset.as_str()]);
         check(&previous, &old);
         check(&root, &new);
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 2);

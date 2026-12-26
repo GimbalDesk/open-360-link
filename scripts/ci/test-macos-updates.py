@@ -66,8 +66,25 @@ def test(root, archive):
     )
     web = root / "web"
     web.mkdir()
+    requests = []
+    limited = set()
+    stalled = set()
+
+    class FeedHandler(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path in stalled:
+                time.sleep(20)
+                return
+            if self.path in limited:
+                self.send_error(429)
+                return
+            if self.path.startswith("/updates/"):
+                self.path = "/feed.xml"
+            super().do_GET()
+
     service = ThreadingHTTPServer(
-        ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(web))
+        ("127.0.0.1", 0), partial(FeedHandler, directory=str(web))
     )
     threading.Thread(target=service.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{service.server_port}"
@@ -130,6 +147,7 @@ def test(root, archive):
     run(tools / "bin/sign_update", "--ed-key-file", key, feed)
 
     def install(expected, outcome, mode="quit"):
+        requests.clear()
         success = outcome == "installed"
         with (root / "guard").open("w+") as lock:
             result = subprocess.run(
@@ -162,10 +180,21 @@ def test(root, archive):
             assert not marker.exists()
         run("codesign", "--verify", "--strict", "--deep", app)
 
+    primary = f"/updates/v1.4.0/{arch}.xml"
+    limited.update([primary, "/feed.xml"])
+    install("1.4.0", "limited", mode="restart")
+    assert requests == [primary, "/feed.xml"], requests
+    limited.remove(primary)
+    stalled.add(primary)
+    install("1.4.0", "limited")
+    assert requests == [primary, "/feed.xml"], requests
+    limited.clear()
+    stalled.clear()
     install("1.5.0", "release", mode="restart")
     good_feed = feed.read_bytes()
     feed.write_bytes(good_feed.replace(b"Link 1.4.0", b"Link 1.4.1"))
     install("1.4.0", "signature")
+    assert requests == [primary], requests
     feed.write_bytes(good_feed)
     with dmg.open("r+b") as f:
         first = f.read(1)
@@ -179,10 +208,13 @@ def test(root, archive):
     original = root / "original"
     shutil.copytree(app, original, symlinks=True)
     install("1.4.0", "installed")
+    assert requests == [primary, f"/{dmg.name}"], requests
     app.rename(root / "updated")
     original.rename(app)
     time.sleep(2)
+    limited.add(primary)
     install("1.4.0", "installed", mode="restart")
+    assert requests == [primary, "/feed.xml", f"/{dmg.name}"], requests
     service.shutdown()
 
 

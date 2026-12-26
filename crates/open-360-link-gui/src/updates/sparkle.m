@@ -15,6 +15,11 @@
 @property(nonatomic) uint64_t expected;
 @property(nonatomic) uint64_t received;
 @property(nonatomic, copy) NSString *failure;
+@property(nonatomic, copy) NSString *primaryFeed;
+@property(nonatomic, copy) NSString *mirrorFeed;
+@property(nonatomic) BOOL usingMirror;
+@property(nonatomic) BOOL checking;
+@property(nonatomic) BOOL rateLimited;
 @end
 
 @implementation UpdateDriver
@@ -36,6 +41,10 @@
     exit(success ? 0 : 1);
 }
 
+- (NSString *)feedURLStringForUpdater:(SPUUpdater *)updater {
+    return self.usingMirror ? self.mirrorFeed : self.primaryFeed;
+}
+
 - (BOOL)accept:(SUAppcastItem *)item {
     return item.signingValidationStatus == SPUAppcastSigningValidationStatusSucceeded &&
            [item.versionString isEqualToString:self.version] &&
@@ -46,6 +55,7 @@
 
 - (BOOL)updater:(SPUUpdater *)updater shouldProceedWithUpdate:(SUAppcastItem *)item
     updateCheck:(SPUUpdateCheck)check error:(NSError **)error {
+    self.checking = NO;
     if ([self accept:item]) return YES;
     self.failure = @"release";
     NSLog(@"Unexpected update %@ or invalid feed signature", item.versionString);
@@ -55,6 +65,7 @@
 
 - (void)showUpdateFoundWithAppcastItem:(SUAppcastItem *)item state:(SPUUserUpdateState *)state
                                 reply:(void (^)(SPUUserUpdateChoice))reply {
+    self.checking = NO;
     if (![self accept:item]) [self finish:NO];
     reply(SPUUserUpdateChoiceInstall);
 }
@@ -77,6 +88,9 @@
     for (NSError *cause = error; cause; cause = cause.userInfo[NSUnderlyingErrorKey]) {
         if ([cause.domain isEqualToString:NSURLErrorDomain]) self.failure = @"network";
         if (![cause.domain isEqualToString:SUSparkleErrorDomain]) continue;
+        // Sparkle 2.11 includes the HTTP status only in the nested description.
+        // Use it for diagnostics only, never for deciding what to install.
+        if ([cause.localizedDescription containsString:@"(429)"]) self.rateLimited = YES;
         switch (cause.code) {
             case SUAppcastParseError: case SUSignatureError: case SUValidationError:
             case SUNotValidUpdateError: self.failure = @"signature"; return;
@@ -91,7 +105,6 @@
     [self recordFailure:error];
     NSLog(@"Update failed: %@", error);
     ack();
-    [self finish:NO];
 }
 - (void)showUpdateNotFoundWithError:(NSError *)error acknowledgement:(void (^)(void))ack {
     [self showUpdaterError:error acknowledgement:ack];
@@ -99,10 +112,41 @@
 - (void)updater:(SPUUpdater *)updater didAbortWithError:(NSError *)error {
     [self recordFailure:error];
     NSLog(@"Aborted: %@", error);
+}
+
+- (void)updater:(SPUUpdater *)updater didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)check
+          error:(NSError *)error {
+    if (!error && !self.failure) return;
+    [self recordFailure:error];
+    BOOL network = [self.failure isEqualToString:@"network"];
+    // Let Sparkle finish the first cycle before attempting the other host.
+    // Never switch sources on a signature error, wrong version or DMG failure.
+    if (self.checking && network && !self.usingMirror && self.mirrorFeed) {
+        self.usingMirror = YES;
+        self.failure = nil;
+        open360_progress_set("Trying the backup update feed…", -1);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [updater checkForUpdates];
+        });
+        return;
+    }
+    if (network && self.checking) self.failure = @"feed";
+    if (network && self.rateLimited) self.failure = @"limited";
     [self finish:NO];
 }
-- (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancel {}
+
+- (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancel {
+    BOOL mirror = self.usingMirror;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (self.checking && self.usingMirror == mirror && !self.failure) {
+            self.failure = @"network";
+            cancel();
+        }
+    });
+}
 - (void)showDownloadInitiatedWithCancellation:(void (^)(void))cancel {
+    self.checking = NO;
+    self.rateLimited = NO;
     self.expected = self.received = 0;
     open360_progress_set("Downloading the update…", -1);
 }
@@ -151,12 +195,27 @@ int main(int argc, const char *argv[]) {
             driver.version, info[@"Open360UpdateArch"]];
         driver.expectedURL = [NSString stringWithFormat:
             @"https://github.com/GimbalDesk/open-360-link/releases/download/v%@/%@", driver.version, stem];
+        driver.checking = YES;
+        NSString *arch = info[@"Open360UpdateArch"];
+        if (![arch isEqual:@"arm64"] && ![arch isEqual:@"x86_64"]) return 2;
+        NSString *relative = [NSString stringWithFormat:@"updates/v%@/%@.xml", driver.version, arch];
 #ifdef OPEN360_LOCAL_TEST
         if (![info[@"SUFeedURL"] hasPrefix:@"http://127.0.0.1:"]) return 2;
+        driver.mirrorFeed = info[@"SUFeedURL"];
+        driver.primaryFeed = [NSURL URLWithString:relative relativeToURL:
+            [NSURL URLWithString:driver.mirrorFeed]].absoluteString;
         driver.expectedURL = [NSURL URLWithString:stem relativeToURL:
             [NSURL URLWithString:info[@"SUFeedURL"]]].absoluteString;
 #else
         if (![info[@"SUFeedURL"] hasPrefix:@"https://"]) return 2;
+        driver.primaryFeed = info[@"SUFeedURL"];
+        // Keep SUFeedURL compatible with older releases and custom builds.
+        NSString *raw = [NSString stringWithFormat:
+            @"https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/%@.xml", arch];
+        if ([driver.primaryFeed isEqualToString:raw]) {
+            driver.mirrorFeed = raw;
+            driver.primaryFeed = [@"https://gimbaldesk.github.io/open-360-link/" stringByAppendingString:relative];
+        }
 #endif
         [NSApplication sharedApplication];
         if (driver.restart) {

@@ -35,6 +35,8 @@ use std::{
 };
 
 const DAY: u64 = 86_400;
+const CHECK_COOLDOWN: u64 = 60;
+const PAGES: &str = "https://gimbaldesk.github.io/open-360-link/updates";
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/GimbalDesk/open-360-link/releases";
 
@@ -111,7 +113,9 @@ struct Preferences {
     #[cfg(not(target_os = "macos"))]
     outcome: Option<String>,
     next_check: u64,
+    check_after: u64,
     retry_at: u64,
+    install_after: u64,
     skip: Option<String>,
     cached: Option<Cached>,
 }
@@ -190,6 +194,7 @@ enum Status {
     Failed,
     Missing,
     Limited,
+    Recent,
 }
 
 type Reply = io::Result<Vec<u8>>;
@@ -335,7 +340,9 @@ impl Updates {
                 p.install_on_quit = None;
             }
         }) {
-            if !on {
+            if on {
+                self.display_cached(false);
+            } else {
                 self.pending = None;
                 self.status = Status::Idle;
                 self.open_failed = false;
@@ -349,29 +356,43 @@ impl Updates {
             return;
         }
         let now = self.now();
-        if self.prefs.retry_at > now {
-            self.status = Status::Limited;
+        // A crash, a second window or a discarded in-flight response must
+        // not create a burst. Reserve before spawning, even for manual checks.
+        let mut reserved = false;
+        if !self.persist(|p| {
+            if (manual || (p.auto && p.next_check <= now)) && p.check_after.max(p.retry_at) <= now {
+                p.check_after = now + CHECK_COOLDOWN;
+                if p.auto {
+                    p.next_check = now + DAY;
+                }
+                reserved = true;
+            }
+        }) {
+            self.prefs.next_check = now + CHECK_COOLDOWN;
+            ctx.request_repaint_after(Duration::from_secs(CHECK_COOLDOWN));
             return;
         }
-        if !manual {
-            let mut reserved = false;
-            if !self.persist(|p| {
-                if p.auto && p.next_check.max(p.retry_at) <= now {
-                    p.next_check = now + DAY;
-                    reserved = true;
+        if !reserved {
+            if manual && self.prefs.retry_at > now {
+                self.status = Status::Limited;
+            } else if manual {
+                if self
+                    .prefs
+                    .cached
+                    .as_ref()
+                    .is_some_and(|c| c.checked_at <= now && now - c.checked_at < CHECK_COOLDOWN)
+                {
+                    self.display_cached(true);
+                } else if !matches!(self.status, Status::Failed | Status::Missing) {
+                    self.status = Status::Recent;
                 }
-            }) {
-                self.prefs.next_check = now + 60;
-                ctx.request_repaint_after(Duration::from_secs(60));
-                return;
+            } else if self.automatic() {
+                self.display_cached(false);
+            } else {
+                self.status = Status::Idle;
             }
-            if !reserved {
-                if !self.automatic() {
-                    self.status = Status::Idle;
-                }
-                ctx.request_repaint();
-                return;
-            }
+            ctx.request_repaint();
+            return;
         }
         let (send, reply) = mpsc::channel();
         if let Some(installer) = &mut self.installer {
@@ -394,6 +415,7 @@ impl Updates {
         if std::thread::Builder::new()
             .name("release-check".into())
             .spawn(move || {
+                tracing::info!(manual, "Requesting the desktop release index");
                 let _ = send.send(net::fetch(etag.as_deref()));
                 ctx.request_repaint();
             })
@@ -429,27 +451,28 @@ impl Updates {
                 }
             }
             403 | 429 => {
-                let until = response.retry_at.clamp(now + 60, now + DAY);
-                self.persist(|p| p.retry_at = until);
-                self.prefs.retry_at = until;
+                let until = response.retry_at.clamp(now + CHECK_COOLDOWN, now + DAY);
+                if !self.persist(|p| p.retry_at = p.retry_at.max(until)) {
+                    self.prefs.retry_at = until;
+                }
                 return Err(Status::Limited);
             }
             _ => return Err(Status::Failed),
         };
-        if self.automatic() {
-            if !self.persist(|p| {
-                if p.auto {
-                    p.cached = Some(cached.clone());
-                    p.next_check = now + DAY;
-                }
-            }) && !manual
-            {
-                return Ok(());
+        // A manual check also shares its validated result with another
+        // window. Reusing the result never renews its installation eligibility.
+        if !self.persist(|p| {
+            if p.auto || manual {
+                p.cached = Some(cached.clone());
+                p.next_check = now + DAY;
             }
-            if !self.automatic() && !manual {
-                self.status = Status::Idle;
-                return Ok(());
-            }
+        }) && !manual
+        {
+            return Ok(());
+        }
+        if !self.automatic() && !manual {
+            self.status = Status::Idle;
+            return Ok(());
         }
         self.prefs.cached = Some(cached);
         self.display_cached(manual);
@@ -485,6 +508,7 @@ impl Updates {
                 .prefs
                 .next_check
                 .max(self.prefs.retry_at)
+                .max(self.prefs.check_after)
                 .saturating_sub(self.now());
             if wait == 0 {
                 self.start(ctx, false);

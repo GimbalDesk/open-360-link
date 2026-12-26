@@ -1,4 +1,4 @@
-//! Mac installation. The release API can supply a numeric version,
+//! Mac installation. The release index can supply a numeric version,
 //! never a command, binary, update feed or installation path.
 use super::install::Installer;
 use super::{newer, Channel, LocalPreference, PersistedAppSettings, Preferences, INSTALLED};
@@ -162,7 +162,9 @@ pub(super) fn feedback(guard: &File, tag: &str) -> Option<(String, bool)> {
             "Homebrew couldn’t install the update. Run brew upgrade gimbaldesk/tap/open-360-link in Terminal for details."
         }
         "brew-verify" => "The updated app failed verification. Reinstall it through Homebrew.",
-        "network" => "Couldn’t download the update. Check your connection and try again.",
+        "network" => super::install::DOWNLOAD_ERROR,
+        "limited" => super::install::LIMITED,
+        "feed" => super::install::FEED_ERROR,
         "signature" => "Update verification failed. Check for a new signed release.",
         "release" => "The signed release doesn’t match this update. Check again before installing.",
         "access" => "Move the app to a writable Applications folder and try again.",

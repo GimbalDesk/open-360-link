@@ -116,6 +116,13 @@ impl Installer {
     }
 }
 
+pub(super) const FEED_ERROR: &str =
+    "Couldn’t load the signed update details. Try later or download the update directly.";
+pub(super) const LIMITED: &str =
+    "The update service is limiting requests. Try later or download the update directly.";
+pub(super) const DOWNLOAD_ERROR: &str =
+    "The update download failed. Try later or download the update directly.";
+
 impl Updates {
     pub(super) fn take_install_notice(&mut self) -> Option<(String, bool)> {
         if self.prefs.attempt_reported {
@@ -124,6 +131,13 @@ impl Updates {
         let feedback = self.installer.as_ref()?.feedback.clone()?;
         let tag = self.prefs.attempted.clone();
         let location = self.prefs.attempted_for.clone();
+        // With automatic checks off we normally start idle. Keep a direct
+        // download available for the approved version after a failed handoff.
+        if feedback.1 && !self.automatic() && matches!(self.channel, Channel::Standalone(_)) {
+            if let Some(tag) = tag.as_ref().filter(|tag| newer(tag) == Some(true)) {
+                self.status = Status::Available(tag.clone());
+            }
+        }
         self.prefs.attempt_reported = true;
         self.persist(|p| {
             if p.attempted == tag && p.attempted_for == location {
@@ -144,8 +158,16 @@ impl Updates {
             })
     }
 
+    pub(super) fn install_wait(&self, tag: &str) -> u64 {
+        if self.prefs.attempted.as_deref() == Some(tag) {
+            self.prefs.install_after.saturating_sub(self.now())
+        } else {
+            0
+        }
+    }
+
     pub(super) fn request_restart(&mut self, tag: String, ctx: &egui::Context) {
-        if self.paused || self.pending.is_some() {
+        if self.paused || self.pending.is_some() || self.install_wait(&tag) > 0 {
             return;
         }
         if let Some(installer) = &mut self.installer {
@@ -192,7 +214,11 @@ impl Updates {
         }
         let mut allowed = false;
         let now = self.now();
+        let standalone = matches!(self.channel, Channel::Standalone(_));
         if !self.persist(|p| {
+            if p.attempted.as_ref() == Some(&tag) && p.install_after > now {
+                return;
+            }
             allowed = restart
                 || (p.auto
                     && p.install_on_quit.as_ref() == Some(&location)
@@ -206,6 +232,11 @@ impl Updates {
                 {
                     p.outcome = None;
                 }
+                p.install_after = if standalone {
+                    now + super::CHECK_COOLDOWN
+                } else {
+                    0
+                };
                 p.attempted = Some(tag.clone());
                 p.attempted_for = Some(location);
                 p.attempt_reported = false;

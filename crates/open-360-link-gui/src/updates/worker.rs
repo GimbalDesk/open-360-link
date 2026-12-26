@@ -48,7 +48,9 @@ pub(super) fn feedback(prefs: &Preferences, tag: &str) -> Option<(String, bool)>
     }
     let text = match prefs.outcome.as_deref() {
         Some("probe") => "The updated app couldn’t start. The previous version was restored.",
-        Some("network") => "Couldn’t download the update. Check your connection and try again.",
+        Some("network") => super::install::DOWNLOAD_ERROR,
+        Some("limited") => super::install::LIMITED,
+        Some("feed") => super::install::FEED_ERROR,
         Some("signature" | "archive") => {
             "Couldn’t verify this release. Check for a signed update later."
         }

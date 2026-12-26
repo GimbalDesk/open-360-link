@@ -1,5 +1,5 @@
 //! Install only a complete, authenticated portable release. No path, URL or
-//! command from the release API or feed is used as an installation destination.
+//! command from the release index or feed is used as an installation destination.
 use super::{newer, INSTALLED, RELEASES};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const FEED: &str =
+const FALLBACK_FEED: &str =
     "https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/portable.json";
 const MANIFEST: &str = "install-manifest.json";
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
@@ -275,7 +275,7 @@ pub(super) fn install(
     suffix: &str,
     tag: &str,
     public_key: &str,
-    download: impl Fn(&str, u64) -> io::Result<Vec<u8>>,
+    mut download: impl FnMut(&str, u64) -> Result<Vec<u8>>,
     probe: impl FnOnce(&Path) -> bool,
 ) -> Result<PathBuf> {
     if newer(tag) != Some(true) || !eligible(root, suffix) {
@@ -303,10 +303,21 @@ pub(super) fn install(
             .map_err(|_| "access")?;
     }
     let asset = format!("open-360-link-{tag}-{suffix}");
-    let feed = download(FEED, 16 * 1024).map_err(|_| "network")?;
+    let primary = format!("{}/{tag}/portable.json", super::PAGES);
+    let feed = download(&primary, 16 * 1024).or_else(|first| {
+        // One delayed request to the mirror. Invalid signed data and package
+        // downloads are never retried or accepted from a different source.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        download(FALLBACK_FEED, 16 * 1024).map_err(|second| {
+            if first == "limited" || second == "limited" {
+                "limited"
+            } else {
+                "feed"
+            }
+        })
+    })?;
     let expected = signed_hash(&feed, public_key, tag, &asset).ok_or("signature")?;
-    let data = download(&format!("{RELEASES}/download/{tag}/{asset}"), MAX_ARCHIVE)
-        .map_err(|_| "network")?;
+    let data = download(&format!("{RELEASES}/download/{tag}/{asset}"), MAX_ARCHIVE)?;
     if format!("{:x}", Sha256::digest(&data)) != expected {
         return Err("signature");
     }

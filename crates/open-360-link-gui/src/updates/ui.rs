@@ -140,6 +140,12 @@ impl Updates {
             || RELEASES.to_owned(),
             |tag| format!("{RELEASES}/tag/{tag}"),
         );
+        let wait = tag.map_or(0, |tag| self.install_wait(tag));
+        if wait > 0 {
+            ui.small(format!("Installation can be retried in {wait} s."));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
         ui.horizontal_wrapped(|ui| {
             if let (Some(installer), Some(tag)) =
                 (self.installer.as_mut().filter(|i| !i.pinned), tag)
@@ -150,7 +156,8 @@ impl Updates {
                     "Install and restart"
                 };
                 if ui
-                    .add(
+                    .add_enabled(
+                        wait == 0,
                         Button::new(RichText::new(action).color(theme.bg02))
                             .fill(theme.brand_text)
                             .min_size(vec2(130., 30.)),
@@ -170,6 +177,17 @@ impl Updates {
             let view = Button::new(text).min_size(vec2(108., 30.));
             if ui.add_enabled(self.opener.is_none(), view).clicked() {
                 self.open(ui.ctx(), url.clone());
+            }
+            if let (Some(tag), Channel::Standalone(suffix)) = (tag, self.channel) {
+                if ui
+                    .add_enabled(self.opener.is_none(), Button::new("Download directly"))
+                    .clicked()
+                {
+                    self.open(
+                        ui.ctx(),
+                        format!("{RELEASES}/download/{tag}/open-360-link-{tag}-{suffix}"),
+                    );
+                }
             }
             if let Some(tag) = tag.filter(|_| self.automatic()) {
                 if ui.button("Skip this version").clicked()
@@ -246,7 +264,7 @@ impl Updates {
                 if self.paused {
                     help(ui, "Checks resume when camera setup and recording have finished.");
                 } else if checking {
-                    ui.horizontal(|ui| {ui.spinner(); help(ui,"Looking for the latest stable release on GitHub…");});
+                    ui.horizontal(|ui| {ui.spinner(); help(ui,"Looking for the latest stable release…");});
                 } else {
                     match &self.status {
                         Status::Available(tag) => {
@@ -265,9 +283,10 @@ impl Updates {
                         }
                         Status::Current => {
                             title(ui,"You’re up to date");
-                            help(ui,"This app is current with the latest stable release on GitHub.");
+                            help(ui,"This app is current with the latest published update.");
                         }
-                        Status::Idle => help(ui,"Check GitHub for a newer version of Open 360 Link. You choose when to download and install it."),
+                        Status::Idle => help(ui,"Check for a newer version of Open 360 Link. You choose when to download and install it."),
+                        Status::Recent => help(ui,"A check ran recently. Try again in a minute."),
                         Status::Failed | Status::Limited | Status::Missing => {
                             title(ui,"Could not check for updates");
                             help(ui,match self.status {
@@ -286,7 +305,7 @@ impl Updates {
             if ui.checkbox(&mut on, AUTO).changed() {
                 self.set_automatic(ui.ctx(), on);
             }
-            ui.label(RichText::new("Once a day while the app is open. GitHub sees your IP address. No camera data is sent.").size(12.).color(theme.text03));
+            ui.label(RichText::new("Automatic checks run once a day. Manual checks and installs are separate. GitHub sees your IP address. No camera data is sent.").size(12.).color(theme.text03));
         }
         if self.brew_pinned() {
             ui.label("Homebrew has pinned this version. Manage the pin in Homebrew.");

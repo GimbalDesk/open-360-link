@@ -2,6 +2,17 @@
 
 **App settings → About** offers manual release checks. Packaged apps can also check daily. Supported installations offer a confirmed update and restart, plus a separate **Automatically install updates on quit** option. Both automatic settings start off. The updater runs only when the app is in use or finishing an approved installation.
 
+## Requests and retries
+
+Starting with 1.5.1, the desktop app reads a small [release index](https://gimbaldesk.github.io/open-360-link/updates/latest.json) on GitHub Pages. The Pages build reads the GitHub Releases API once for the signed tag. Desktop clients make no requests to that API. The index describes available downloads and cannot authorize installation.
+
+- **Automatic checks** reserve one attempt per 24 hours per user and installation channel before starting the request. All app windows share this reservation. It survives restarts and failed checks. An HTTP 304 still counts as a request.
+- **Check for updates** requests a fresh index on demand. A second click within a minute reuses a recent result or waits for the cooldown. The checker respects a longer rate-limit delay in seconds up to 24 hours. Successful manual checks postpone the next automatic check. Reading cached data never refreshes its timestamp.
+- **Install and restart** and approved installations on quit fetch a separate signed feed for the chosen version, then the package. Standalone installations try the versioned feed on Pages first. On a network failure they wait one second and try the original feed once. There is no mirror retry after an invalid signature, an unexpected version or a failed package download. The same standalone version has a one-minute cooldown between install attempts.
+- **Download directly** opens the official file in the browser. The app builds this link from the validated version and local platform. If the index itself is unavailable, **All releases** opens the GitHub Releases page.
+
+A 429 from an installation feed does not indicate how often the version check ran. On macOS, the feed check times out after 15 seconds per host. On Windows and Linux each feed request has a 12-second limit. Existing builds through 1.5.0 still use the original feed. If those builds cannot retrieve it, install a newer package manually once.
+
 ## Local build
 
 The [native checker](../crates/open-360-link-gui/src/updates.rs) uses [system curl](../crates/open-360-link-gui/src/updates/net.rs) with a 10-second limit and a 512 KiB response cap. A missing or unavailable curl leaves a link to browse releases. [About](../crates/open-360-link-gui/src/updates/ui.rs) opens the validated tag only on request. Standalone Mac bundles built without Sparkle and portable builds without an installation manifest use manual installation.
@@ -10,7 +21,7 @@ For a local Mac build with the standalone marker, run these commands from the co
 
 ```sh
 cargo build --locked --release -p open-360-link-gui
-python3 scripts/ci/build-macos-app.py --prebuilt target/release/open-360-link-gui 1.5.0 --output "dist/updates/Open 360 Link.app"
+python3 scripts/ci/build-macos-app.py --prebuilt target/release/open-360-link-gui 1.5.1 --output "dist/updates/Open 360 Link.app"
 ```
 
 To enable signed updates in this local build, append `--sparkle-archive "$OPEN360_SPARKLE_ARCHIVE" --sparkle-production` to the Python command. Set the archive path to the official Sparkle 2.11.1 tar.xz file. The build needs only the public key. It cannot install a standalone release until signed feeds have been published.
@@ -25,7 +36,7 @@ The [shutdown checks](../crates/open-360-link-gui/src/updates/install.rs) apply 
 
 The [worker](../crates/open-360-link-gui/src/updates/worker.rs) waits for the GUI to exit. Windows runs a temporary copy from the app's configuration directory so it can move the original executable. Linux can run the existing executable during replacement. The worker does not elevate privileges. On Linux the installation directory and its parent must belong to the current user and must not be writable by the group or others.
 
-1. The worker retrieves [the portable manifest](https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/portable.json) and checks its Ed25519 signature with the embedded public key. It requires the exact approved stable tag and the archive name for the running architecture. It constructs the download URL locally.
+1. The worker retrieves the versioned portable manifest from Pages or the [backup feed](https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/portable.json) and checks its Ed25519 signature with the embedded public key. It requires the exact approved stable tag and the archive name for the running architecture. It constructs the download URL locally.
 2. The [installer](../crates/open-360-link-gui/src/updates/portable.rs) checks the SHA-256 of the entire download before extraction. It unpacks only regular files in the expected release directory, with limits on file count and total size. It checks the new inventory and rechecks the old files before replacement. Extra files, edits, links and busy tools can block the update. Keep recordings outside the installation.
 3. The app keeps its original path. Linux uses an atomic directory exchange. Windows moves the old folder to a sibling backup before moving the new one into place. A failed second move restores the backup. A short startup check runs the installed GUI without a window or camera and checks the version. Failure rolls back to the old folder. Manual installs reopen the app. Updates on quit leave it closed.
 4. The next launch reports the outcome. After a successful update, remove the sibling backup ending in `.previous-vX.Y.Z` when you no longer need it. Existing backups are never overwritten. If Windows loses power between moves, restore the previous folder by renaming that backup to the original folder name while the app and tools are closed. To retry a failed update, check again and confirm manually.
@@ -67,7 +78,9 @@ The next stable release signs automatically. The workflow token needs write acce
 
 Publishing a stable release starts [Publish signed desktop updates](../.github/workflows/sparkle.yaml). The workflow uses the trusted scripts from master and checks that the tag belongs to its history. It verifies the seven published asset digests against the checksum manifest, downloads both DMGs and checks their bytes, code signatures, architecture, bundle version, public key and feed settings. Only the signing steps receive the private key during publication. They check the derived public key, sign and verify the Mac DMGs and feeds, and sign a separate message containing a portable update identifier, the release tag and the three portable archive hashes and filenames. The same protected signing environment and enable flag cover all three platforms.
 
-The [publisher](../scripts/ci/publish-sparkle.py) writes both Mac feeds and `portable.json` in a single non-force push to `update-feeds`. The app uses the [Apple Silicon feed](https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/arm64.xml) or the [Intel feed](https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/x86_64.xml). These URLs are populated by the first successful signing run. The seven downloads and checksum file stay unchanged.
+The [publisher](../scripts/ci/publish-sparkle.py) writes both Mac feeds and `portable.json` in a single non-force push to `update-feeds`. Older apps and the fallback use the [Apple Silicon feed](https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/arm64.xml) or the [Intel feed](https://raw.githubusercontent.com/GimbalDesk/open-360-link/update-feeds/x86_64.xml). These URLs are populated by the first successful signing run. The seven downloads and checksum file stay unchanged.
+
+The [Pages workflow](../.github/workflows/pages.yaml) rebuilds the site after signing completes and on master pushes. It checks out a single snapshot of the feed branch, verifies the portable signature, matches the three feeds to the release metadata and publishes the index and original signed files together. For example, clients use the version in the index to construct the directory `updates/v1.5.1/`. The site includes only the current version. If a deployment fails, the previous site stays live. Retry **GitHub Pages** on master after correcting the cause.
 
 If signing fails, the previous feeds remain available. Rerun [the workflow](https://github.com/GimbalDesk/open-360-link/actions/workflows/sparkle.yaml) on master with the latest published stable tag including its `v` prefix. Identical feeds are a no-op. The publisher rejects a downgrade or changed files for an already published version. Fix a bad release with a higher version. To pause future signing and embedding, set `OPEN360_SPARKLE_ENABLED=false`. This does not revoke published updates.
 

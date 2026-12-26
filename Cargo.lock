@@ -2531,7 +2531,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "open-360-link-cli"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "clap",
  "open-360-link-protocol",
@@ -2542,7 +2542,7 @@ dependencies = [
 
 [[package]]
 name = "open-360-link-gui"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "base64",
  "cc",
@@ -2578,7 +2578,7 @@ dependencies = [
 
 [[package]]
 name = "open-360-link-protocol"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "open-360-link-server"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "axum",
  "clap",

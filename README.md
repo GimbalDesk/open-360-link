@@ -26,6 +26,8 @@ On **Windows and Linux**, live preview requires [FFmpeg 5.1 or later](docs/devel
 
 Open **App settings → About** to check for a new release. Turn on **Check for updates automatically** for a daily check while the app is open. The app shows an **Update available** badge next to Settings. On supported installations, choose **Install and restart** or separately enable **Automatically install updates on quit**. Both automatic options start off.
 
+Automatic checks run at most once every 24 hours per installation channel. Manual checks reuse a recent result for one minute. Installing an update separately downloads its signed details and the package. If installation fails, choose **Download directly** or use the [release page](https://github.com/GimbalDesk/open-360-link/releases/latest).
+
 On **Windows and Linux**, versions through 1.4.1 need one manual upgrade to a package with the installer. Extract the whole download into its own writable folder and keep personal files outside it. Updates replace the app, CLI and server together. Close the CLI and server before updating. The previous folder stays beside the app with a `.previous-vX.Y.Z` suffix. You can remove that backup once you've checked the new version. If installation is unavailable, choose **View release** and extract the download into a fresh folder.
 
 ### Install with Homebrew on macOS

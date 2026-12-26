@@ -102,7 +102,7 @@ class SparklePublication(unittest.TestCase):
         gh = self.root / "gh"
         gh.write_text(
             "#!/bin/sh\nset -eu\n"
-            'test "$*" = "api repos/GimbalDesk/open-360-link/releases/latest"\n'
+            'case "$*" in "api repos/GimbalDesk/open-360-link/releases/latest"|"api repos/GimbalDesk/open-360-link/releases/tags/$RELEASE_TAG") ;; *) exit 1 ;; esac\n'
             'cat "$RUNNER_TEMP/release.json"\n'
         )
         gh.chmod(0o700)
@@ -123,6 +123,8 @@ class SparklePublication(unittest.TestCase):
             assets.append(
                 {
                     "name": name,
+                    "state": "uploaded",
+                    "size": len(content),
                     "digest": "sha256:" + hashlib.sha256(content).hexdigest(),
                 }
             )
@@ -141,7 +143,14 @@ class SparklePublication(unittest.TestCase):
         ):
             name = f"open-360-link-{tag}-{suffix}"
             digest = hashlib.sha256(name.encode()).hexdigest()
-            assets.append({"name": name, "digest": "sha256:" + digest})
+            assets.append(
+                {
+                    "name": name,
+                    "digest": "sha256:" + digest,
+                    "size": len(name),
+                    "state": "uploaded",
+                }
+            )
             lines.append(f"{digest}  {name}")
         (self.directory / "portable.txt").write_bytes(
             ("\n".join(lines) + "\n").encode()
@@ -195,6 +204,35 @@ class SparklePublication(unittest.TestCase):
             self.git("-C", self.origin, "show", f"{BRANCH}:portable.json"),
             (self.directory / "portable.json").read_text().strip(),
         )
+
+    def test_pages_serves_only_matching_signed_packages_and_a_small_index(self):
+        self.stage("1.5.0")
+        self.publish()
+        source = self.root / "dist/signed-updates"
+        self.git("clone", "-q", "--branch", "update-feeds", self.origin, source)
+        site = self.root / "dist/pages/updates"
+        command = [sys.executable, "-B", self.script, "stage-pages"]
+        signed = (source / "portable.json").read_bytes()
+        (source / "portable.json").write_bytes(signed.replace(b"1.5.0", b"1.5.1"))
+        result = subprocess.run(
+            command, cwd=self.root, env=self.env, capture_output=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(site.exists())
+        (source / "portable.json").write_bytes(signed)
+        (source / "unexpected.html").write_text("do not publish")
+        subprocess.run(command, cwd=self.root, env=self.env, check=True)
+        index = json.loads((site / "latest.json").read_bytes())
+        self.assertEqual(index["tag_name"], "v1.5.0")
+        self.assertEqual(len(index["assets"]), 5)
+        self.assertEqual(set(index["assets"][0]), {"name", "state", "size"})
+        target = site / "v1.5.0"
+        self.assertEqual(
+            {p.name for p in target.iterdir()},
+            {"arm64.xml", "x86_64.xml", "portable.json"},
+        )
+        for file in target.iterdir():
+            self.assertEqual(file.read_bytes(), (source / file.name).read_bytes())
 
     def test_feeds_advance_together_and_retries_cannot_change_a_version(self):
         self.stage("1.9.0")

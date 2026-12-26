@@ -57,6 +57,19 @@ def image_name(tag, arch):
     return f"open-360-link-{tag}-macos-{arch}.dmg"
 
 
+def check_image_feed(data, arch, tag, size):
+    items = ET.fromstring(data).findall("channel/item")
+    enclosures = items[0].findall("enclosure") if len(items) == 1 else []
+    require(
+        len(enclosures) == 1
+        and items[0].findtext(f"{{{NS}}}version") == tag[1:]
+        and enclosures[0].get("url") == f"{RELEASES}/{tag}/{image_name(tag, arch)}"
+        and enclosures[0].get("length") == str(size)
+        and enclosures[0].get(f"{{{NS}}}edSignature"),
+        f"Unexpected feed for {arch} {tag}.",
+    )
+
+
 def verify_image(image, arch, version):
     with tempfile.TemporaryDirectory() as mount:
         run(
@@ -296,17 +309,8 @@ def publish(directory, tag):
         for arch in FEEDS:
             name = f"{arch}.xml"
             data = (directory / name).read_bytes()
-            items = ET.fromstring(data).findall("channel/item")
             image = directory / image_name(tag, arch)
-            enclosures = items[0].findall("enclosure") if len(items) == 1 else []
-            require(
-                len(enclosures) == 1
-                and items[0].findtext(f"{{{NS}}}version") == tag[1:]
-                and enclosures[0].get("url") == f"{RELEASES}/{tag}/{image.name}"
-                and enclosures[0].get("length") == str(image.stat().st_size)
-                and enclosures[0].get(f"{{{NS}}}edSignature"),
-                f"Unexpected feed for {arch} {tag}.",
-            )
+            check_image_feed(data, arch, tag, image.stat().st_size)
             if exists:
                 old = subprocess.check_output([*git, "show", f"HEAD:{name}"])
                 previous = (
@@ -367,6 +371,52 @@ def publish(directory, tag):
         run(*git, "push", remote, f"HEAD:{ref}")
 
 
+def stage_pages():
+    # Keep application requests off the GitHub API. Never copy a checkout or
+    # serve arbitrary release metadata (notes, URLs, etc.) as website content.
+    source = Path("dist/signed-updates")
+    files = {}
+    for name in [PORTABLE, *(f"{arch}.xml" for arch in FEEDS)]:
+        path = source / name
+        require(
+            path.is_file() and not path.is_symlink() and path.stat().st_size <= 16384,
+            f"Invalid update file: {name}",
+        )
+        files[name] = path.read_bytes()
+    feed = json.loads(files[PORTABLE])
+    portable_signature(feed["message"], signature=feed["signature"])
+    tag = feed["message"].splitlines()[1]
+    require(re.fullmatch("v" + VERSION, tag), "Invalid signed tag.")
+    # A new release may already be visible while signing is still running.
+    # Only advertise the version for which we have a complete set of feeds.
+    release = json.loads(output("gh", "api", f"repos/{REPO}/releases/tags/{tag}"))
+    require(
+        release["tag_name"] == tag
+        and not release["draft"]
+        and not release["prerelease"],
+        "Expected a published stable release.",
+    )
+    assets = {asset["name"]: asset for asset in release["assets"]}
+    require(feed["message"] == portable_message(tag, assets), "Release changed.")
+    names = [f"open-360-link-{tag}-{suffix}" for suffix in SUFFIXES]
+    for arch in FEEDS:
+        name = image_name(tag, arch)
+        names.append(name)
+        check_image_feed(files[f"{arch}.xml"], arch, tag, assets[name]["size"])
+    entries = []
+    for name in names:
+        asset = assets[name]
+        require(asset["state"] == "uploaded" and asset["size"] > 0, f"Missing {name}")
+        entries.append(dict(name=name, state="uploaded", size=asset["size"]))
+    index = dict(tag_name=tag, prerelease=False, draft=False, assets=entries)
+    site = Path("dist/pages/updates")
+    (site / tag).mkdir(parents=True)
+    for name, data in files.items():
+        # Copy signed bytes verbatim. Versioned paths avoid a cached older feed.
+        (site / tag / name).write_bytes(data)
+    (site / "latest.json").write_text(json.dumps(index) + "\n")
+
+
 if __name__ == "__main__":
     commands = {
         "prepare": prepare,
@@ -375,8 +425,11 @@ if __name__ == "__main__":
         "publish": publish,
     }
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=["check-setup", *commands])
+    parser.add_argument("step", choices=["check-setup", "stage-pages", *commands])
     args = parser.parse_args()
+    if args.step == "stage-pages":
+        stage_pages()
+        raise SystemExit(0)
     if args.step == "check-setup":
         require(
             os.environ.get("OPEN360_SPARKLE_ENABLED") == "true",

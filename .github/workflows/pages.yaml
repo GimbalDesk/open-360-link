@@ -6,16 +6,31 @@ on:
     branches:
       - master
   workflow_dispatch:
+  # Pushes by the signing workflow's GITHUB_TOKEN don't trigger push workflows.
+  workflow_run:
+    workflows:
+      - Publish signed desktop updates
+    types:
+      - completed
 
 permissions:
   contents: read
 
 concurrency:
-  group: pages-${{ github.event.pull_request.number || github.ref }}
+  # A skipped signing setup check must not cancel the deployment for its push.
+  group: >-
+    pages-${{ github.event.pull_request.number ||
+      (github.event_name == 'workflow_run' &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.conclusion != 'success')
+        && github.run_id) || github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event != 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -24,6 +39,18 @@ jobs:
           persist-credentials: false
       - name: Stage landing page files
         run: bash scripts/ci/build-pages.sh
+      - name: Check out one snapshot of the public update feeds
+        if: github.repository == 'GimbalDesk/open-360-link' && github.ref == 'refs/heads/master'
+        uses: actions/checkout@v7
+        with:
+          ref: update-feeds
+          path: dist/signed-updates
+          persist-credentials: false
+      - name: Publish the release index and signed feeds together
+        if: github.repository == 'GimbalDesk/open-360-link' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/publish-sparkle.py stage-pages
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
